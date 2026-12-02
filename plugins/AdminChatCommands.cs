@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.16.1")]
+    [Info("Admin Chat Commands", "Alex", "1.17.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -178,10 +178,11 @@ namespace Oxide.Plugins
                 Section("Footprint (Plugin FootprintTester)").TrimStart('\n') +
                 HelpLine("/foot save Name", "Auswahl starten, 2 Ecken-Foundations mit Hammer schlagen") +
                 HelpLine("/foot setpos1|2", "Ecke auf Foundation setzen, auf die du schaust") +
-                HelpLine("/foot confirm 1|2|3", "speichern: 1 ignoriert Terrain, 2 passt Höhe an, 3 nur eben") +
-                HelpLine("/footload [Name]", "Liste oder Werkzeug (Linksklick bauen, R höher)") +
+                HelpLine("/foot confirm", "Auswahl speichern") +
+                HelpLine("/footload [Name] [1|2|3]", "Werkzeug: 1 ignoriert Terrain, 2 passt Höhe an, 3 nur eben") +
                 HelpLine("/footdelete Name", "Footprint löschen (max. 5)") +
-                HelpLine("/foot snap 1-100", "Snap-Umkreis (Standard 20); Leertaste halten = besten Platz suchen") +
+                HelpLine("/foot snap [1-100|off]", "Snap an/aus, Vorschau springt auf besten Platz (Standard 20)") +
+                HelpLine("/foot keys", "Pfeiltasten: drehen, schieben, mit R gehalten Höhe") +
                 Section("Natur (Plugin Lorax)") +
                 HelpLine("/lorax Was [1-500]", "nodes, trees, farm, animals oder all schneller (Standard 50x)") +
                 HelpLine("/lorax off | status | list", "alles normal, Werte anzeigen, Spawn-Gruppen anzeigen") +
@@ -652,8 +653,12 @@ namespace Oxide.Plugins
             TopUpAmmo(player, projectile);
             string type;
             ulong id = player.userID;
-            // one rocket per trigger pull, also for shotguns with many pellets
-            if (_rambo.TryGetValue(id, out type)) FireRocket(player, RocketPrefab(type));
+            if (!_rambo.TryGetValue(id, out type)) return;
+            string prefab = RocketPrefab(type);
+            // one rocket per bullet, so buckshot fires a rocket per pellet, each along its own spread
+            if (projectiles == null || projectiles.projectiles == null || projectiles.projectiles.Count == 0) { FireRocket(player, prefab, player.eyes.HeadForward()); return; }
+            foreach (var shot in projectiles.projectiles)
+                FireRocket(player, prefab, shot.startVel.sqrMagnitude > 0.01f ? shot.startVel.normalized : player.eyes.HeadForward());
         }
 
         private void OnRocketLaunched(BasePlayer player, BaseEntity entity)
@@ -677,10 +682,9 @@ namespace Oxide.Plugins
         }
 
         // spawned like the launcher does it: creator set, speed from the rocket itself (HV flies faster)
-        private static void FireRocket(BasePlayer player, string prefab)
+        private static void FireRocket(BasePlayer player, string prefab, Vector3 direction)
         {
             if (prefab == null || player == null || player.IsDead()) return;
-            Vector3 direction = player.eyes.HeadForward();
             Vector3 start = player.eyes.position + direction * 1.5f;
             var rocket = GameManager.server.CreateEntity(prefab, start, Quaternion.LookRotation(direction), true);
             if (rocket == null) return;
