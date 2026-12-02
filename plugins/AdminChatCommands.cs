@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.13.0")]
+    [Info("Admin Chat Commands", "Alex", "1.13.1")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -144,6 +144,12 @@ namespace Oxide.Plugins
                 HelpLine("/farbe", "Container-Teile auf eine Farbe bringen") +
                 HelpLine("/merge", "eigene Bauteile (40 m) zu einem Gebäude verbinden") +
                 HelpLine("Map-Marker", "Teleport dorthin") +
+                Section("Footprint (Plugin FootprintTester)") +
+                HelpLine("/foot save Name", "Auswahl starten, 2 Ecken-Foundations mit Hammer schlagen") +
+                HelpLine("/foot setpos1|2", "Ecke auf Foundation setzen, auf die du schaust") +
+                HelpLine("/foot confirm 1|2|3", "speichern: 1 ignoriert Terrain, 2 passt Höhe an, 3 nur eben") +
+                HelpLine("/footload [Name]", "Liste oder Werkzeug (Linksklick bauen, R höher)") +
+                HelpLine("/footdelete Name", "Footprint löschen (max. 5)") +
                 Section("Server") +
                 HelpLine("/time hh:mm", "Uhrzeit setzen, z. B. /time 10:00") +
                 HelpLine("/save", "sofort speichern") +
