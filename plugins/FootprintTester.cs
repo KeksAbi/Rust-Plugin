@@ -89,7 +89,7 @@ namespace Oxide.Plugins
         {
             _groundMask = LayerMask.GetMask("Terrain", "World");
             _constructionMask = LayerMask.GetMask("Construction");
-            _noBuildMask = LayerMask.GetMask("Prevent Building");
+            _noBuildMask = Rust.Layers.Mask.Prevent_Building;
             try { _saves = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<Footprint>>>(Name); }
             catch (System.Exception e) { PrintWarning("Could not read footprints, starting empty: " + e.Message); }
             if (_saves == null) _saves = new Dictionary<ulong, List<Footprint>>();
@@ -497,7 +497,7 @@ namespace Oxide.Plugins
                 for (int i = 0; i < fp.Foundations.Count; i++)
                 {
                     var p = fp.Foundations[i];
-                    DrawFoundation(player, plan.Positions[i], plan.Rotations[i], p.Corners, p.Top, plan.Bad[i] ? Color.red : good, duration);
+                    DrawFoundation(player, plan.Positions[i], plan.Rotations[i], p.Corners, p.Top, plan.Bad[i] ? Color.red : LevelColour(plan, i, good), duration);
                     centre += plan.Positions[i] + Vector3.up * p.Top;
                 }
                 centre /= Mathf.Max(1, fp.Foundations.Count);
@@ -517,6 +517,7 @@ namespace Oxide.Plugins
             public List<Vector3> CupboardPositions = new List<Vector3>();
             public List<Quaternion> CupboardRotations = new List<Quaternion>();
             public bool[] Bad;                         // per foundation: cannot be built there
+            public int[] Levels;                       // per foundation: half-wall steps up or down
             public Vector3 Ring;                       // the aimed point (with nudges), centre of the snap circle
             public FootLevels.Status Status;
             public string Reason;
@@ -575,9 +576,9 @@ namespace Oxide.Plugins
             if (!BaseAim(player, state, out aim, out rotation)) return null;
             float raise = state.Raise;
             int count = fp.Foundations.Count;
-            var plan = new Plan { Ring = aim, Bad = new bool[count] };
-            if (snap != null) aim = snap.Point;
             var levels = new int[count];
+            var plan = new Plan { Ring = aim, Bad = new bool[count], Levels = levels };
+            if (snap != null) aim = snap.Point;
 
             if (snap != null)
             {
@@ -608,7 +609,16 @@ namespace Oxide.Plugins
                 if (plan.Status == FootLevels.Status.Blocked)
                 {
                     plan.Reason = mode == 3 ? "nicht alles auf einer Ebene möglich" : "Terrain zu steil oder zu tief";
-                    for (int i = 0; i < count; i++) plan.Bad[i] = !FootLevels.Fits(grounds[i], tops[i] + levels[i] * FootLevels.Step);
+                    // mark only the foundations that cannot fit; mode 2 shows the others at their own nearest level
+                    for (int i = 0; i < count; i++)
+                    {
+                        levels[i] = 0;
+                        plan.Bad[i] = true;
+                        for (int k = 0; k <= FootLevels.MaxLevels && plan.Bad[i]; k++)
+                            foreach (int level in new[] { k, -k })
+                                if (mode == 2 || level == 0)
+                                    if (FootLevels.Fits(grounds[i], tops[i] + level * FootLevels.Step)) { levels[i] = level; plan.Bad[i] = false; break; }
+                    }
                 }
             }
 
@@ -619,14 +629,13 @@ namespace Oxide.Plugins
                 var q = rotation * Quaternion.Euler(0f, p.Yaw, 0f);
                 plan.Positions.Add(pivot);
                 plan.Rotations.Add(q);
-                // mode 2 and 3 also respect what is already built there
-                string reason = NoBuild(player, pivot, q, p);
+                // no-build zones are shown in every mode; modes 2 and 3 also refuse them and what is already built there
+                string reason = InNoBuildZone(pivot, q, p) ? "No-Build-Zone" : null;
                 if (reason == null && mode != 1 && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) reason = "da steht schon etwas";
                 if (reason != null)
                 {
                     plan.Bad[i] = true;
-                    plan.Status = FootLevels.Status.Blocked;
-                    plan.Reason = reason;
+                    if (mode != 1) { plan.Status = FootLevels.Status.Blocked; plan.Reason = reason; }
                 }
             }
             if (state.SnapOn && snap == null)
@@ -666,13 +675,10 @@ namespace Oxide.Plugins
             return false;
         }
 
-        // the game's no-build volumes (monuments, roads, ...) and other players' cupboards
-        private string NoBuild(BasePlayer player, Vector3 pivot, Quaternion q, Piece p)
+        // the game's no-build volumes (monuments, roads, ...)
+        private bool InNoBuildZone(Vector3 pivot, Quaternion q, Piece p)
         {
-            Vector3 centre = pivot + q * new Vector3(0f, p.Top - 0.5f, 0f);
-            if (Physics.CheckSphere(centre, 1.4f, _noBuildMask, QueryTriggerInteraction.Collide)) return "No-Build-Zone";
-            if (player.IsBuildingBlocked(pivot, q, new Bounds(new Vector3(0f, p.Top - 0.5f, 0f), new Vector3(3f, 1f, 3f)))) return "fremder TC";
-            return null;
+            return Physics.CheckSphere(pivot + q * new Vector3(0f, p.Top - 0.5f, 0f), 1.4f, _noBuildMask, QueryTriggerInteraction.Collide);
         }
 
         // ---------- snap: /foot snap turns it on, then the preview always sits on the best spot nearby ----------
@@ -827,6 +833,16 @@ namespace Oxide.Plugins
                 case FootLevels.Status.Forced: return "orange: gesnappt, eine Ebene, so wenig wie möglich im Boden";
                 default: return "Terrain ignoriert";
             }
+        }
+
+        // mode 2 with steps: each foundation shows its own step (green = lowest level, yellow = one up, blue = two or more)
+        private static Color LevelColour(Plan plan, int i, Color fallback)
+        {
+            if (plan.Status != FootLevels.Status.OneStep && plan.Status != FootLevels.Status.MultiStep) return fallback;
+            int min = int.MaxValue;
+            foreach (int level in plan.Levels) min = Mathf.Min(min, level);
+            int up = plan.Levels[i] - min;
+            return up == 0 ? Color.green : up == 1 ? Color.yellow : new Color(0.2f, 0.5f, 1f);
         }
 
         private static void Line(BasePlayer player, float duration, Color colour, Vector3 a, Vector3 b)

@@ -73,9 +73,10 @@ Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (
      Preview colour: green = all one height, yellow = one level difference, blue = two or more (a whole wall).
    - **3**: only places when every foundation fits on one common level, otherwise red.
    Hold the tool: every foundation is drawn as a box (top edge, inner edge, posts) that follows your aim and view,
-   with a label showing name, mode and status. Each foundation that cannot go there is red on its own (no-build
-   zone, another player's TC, already built there in modes 2 and 3, floating or buried). No-build volumes within
-   60 m are drawn as red boxes. Left click builds.
+   with a label showing name, mode and status. In mode 2 each foundation shows its own step (green = lowest,
+   yellow = one up, blue = two or more). A foundation that cannot go there is red on its own (no-build zone, or in
+   modes 2 and 3: already built there, floating or buried). No-build volumes within 60 m are drawn as red boxes;
+   mode 1 shows them but still builds. Left click builds.
 4. Arrow keys fine-tune the preview. The server cannot see arrow keys, so bind them once in the F1 console
    (`/foot keys` prints the lines): `bind leftarrow foot.nudge left`, `rightarrow ... right`, `uparrow ... up`,
    `downarrow ... down`, `backspace ... reset`. Left/right turns 5°, up/down moves 0.5 m forward/back; while
