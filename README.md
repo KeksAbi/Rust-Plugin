@@ -67,28 +67,32 @@ Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (
    use `/foot setpos1` / `/foot setpos2`. Every foundation in the rectangle between them gets an outline.
 2. `/foot confirm` saves it.
 3. `/footload` lists your saves (max 5). `/footload <name> [1|2|3]` gives you a named rock as the tool, with the
-   placement mode chosen here (default 2). All modes aim for one common level first: the level where the fewest
-   foundations misfit (floating, or more of the top surface under the ground than the tolerance), nearest the aim on ties.
+   placement mode chosen here (default 2). Modes 2 and 3 first look for one common height for everything, as low
+   as it goes: the lowest height where the fewest foundations misfit (floating, or more of the top surface under
+   the ground than the tolerance), 1 cm above the tolerated ground. The menu height moves it from there.
    - **1**: ignores the terrain, places exactly where you aim (misfits still show red).
-   - **2**: one common level; only foundations that do not fit there step up or down to their nearest fitting level.
-   - **3**: one common level for everything; misfits stay on it, show red and are still built.
+   - **2**: one common height; only foundations that do not fit there step up or down to their nearest fitting level.
+   - **3**: one common height for everything; misfits stay on it, show red and are still built.
    Hold the tool: each foundation is drawn as an outline with fill lines. Colours: green = main level, yellow = one
    step off it (small glow), blue = two or more, red = does not fit the ground or is in a no-build zone (big glow).
    Every foundation also gets a coloured text marker (`OK`, `+1`, `-1` ...), since the client draws distant lines
-   black; red ones show their reason (`schwebt`, `zu tief 60%`, `No-Build-Zone`, `schon bebaut`). The label above
-   shows name, mode, tolerance and a count of the reasons. No-build volumes within 60 m are drawn as red boxes.
+   black; red ones show their reason (`schwebt`, `zu tief 60%`, `No-Build-Zone`, `schon bebaut`). A box at the top
+   of the screen shows name, mode, tolerance and a count of the reasons. No-build volumes within 60 m are drawn as red boxes.
    Terrain never stops a build; modes 2 and 3 only refuse no-build zones and spots that are already built on, and
    name how many foundations are affected. Left click builds. The preview is only recalculated when you move or
-   turn (at most every 0.5 s); standing still it is redrawn every 3 s.
+   turn (at most every 0.5 s); standing still it is redrawn every 2 s.
 4. Middle mouse with the tool opens a menu: mode 1/2/3, turn (±5°, ±45°), move (0.5 m forward/back/left/right),
-   height (±0.25 m), tolerance (±10%), snap, build here, reset, close.
+   height (±0.25 m), tolerance (±10%), snap, build here, lock, reset, close.
+   Lock (or `/foot lock`) keeps the hologram where it is, also when you put the tool away, until you build it
+   (left click with the tool or the menu) or unlock it.
    `/foot tol 0-100` sets the tolerance directly: how much of a foundation's top surface may be under the ground
    (default 20%). The surface is sampled at the centre plus halfway and near every corner.
 5. `/footdelete <name>` removes a save.
 6. `/foot snap [1-100]` (or the menu button), with the tool in hand: searches the circle around your aim (radius in
-   foundations, default 20, remembered) and builds right away at the best spot. Best = fewest foundations that do
-   not fit on one common level (floating counts most), then the least buried, then the nearest. Water and
-   no-build zones are skipped; on land there is always a spot, misfits show red for a few seconds.
+   foundations, default 20, remembered) once and locks the hologram at the best spot; build it with left click or
+   the menu. Best = fewest foundations that do not fit on one common height (floating counts most), then the
+   flattest (least wall above the ground), then the nearest. Water and no-build zones are skipped; on land there
+   is always a spot.
 
 Saves are in `carbon/data/FootprintTester.json`. The terrain thresholds are constants at the top of the plugin
 and in `FootLevels`; `powershell -File tools/test-footlevels.ps1` checks the level logic without a server.
