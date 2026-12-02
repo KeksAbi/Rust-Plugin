@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.18.0")]
+    [Info("Admin Chat Commands", "Alex", "1.18.1")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -1604,6 +1604,20 @@ namespace Oxide.Plugins
                 if (best > 0) return best;
             }
             return state.ContainerColour;
+        }
+
+        // For other plugins (FootprintTester): the player's container colour. 0 = none decided yet; then a
+        // non-zero fallback (the colour the game just rolled) becomes the locked colour.
+        private uint ContainerColourFor(BasePlayer player, uint fallback)
+        {
+            var state = StateOf(player);
+            if (state.ContainerColour > 0) return state.ContainerColour;
+            uint colour = BuildingBlock.GetShippingContainerBlockColourForPlayer(player);
+            if (colour == 0) colour = fallback;
+            if (colour == 0) return 0;
+            state.ContainerColour = colour;
+            SaveBuildStates();
+            return colour;
         }
 
         [ChatCommand("farbe")]

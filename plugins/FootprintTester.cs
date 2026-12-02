@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Footprint Tester", "Alex", "1.5.0")]
+    [Info("Footprint Tester", "Alex", "1.5.1")]
     [Description("Save the foundation footprint of a base and test-place it anywhere with a preview")]
     public class FootprintTester : RustPlugin
     {
@@ -841,6 +841,9 @@ namespace Oxide.Plugins
             var roots = new Dictionary<int, BuildingBlock>();
             ulong owner = player.userID;
             int placed = 0;
+            // one container colour for the whole footprint: the player's locked colour from AdminChatCommands,
+            // else the first one the game rolls (which then gets locked there too)
+            uint colour = ColourFor(player, 0);
             for (int i = 0; i < fp.Foundations.Count; i++)
             {
                 var p = fp.Foundations[i];
@@ -851,7 +854,8 @@ namespace Oxide.Plugins
                 BuildingBlock root;
                 if (roots.TryGetValue(p.Group, out root)) block.AttachToBuilding(root);
                 else roots[p.Group] = block;
-                block.ChangeGradeAndSkin((BuildingGrade.Enum)p.Grade, p.Skin, false, true, (uint?)null);
+                block.ChangeGradeAndSkin((BuildingGrade.Enum)p.Grade, p.Skin, false, true, colour > 0 ? (uint?)colour : null);
+                if (colour == 0 && block.customColour > 0) colour = ColourFor(player, block.customColour);
                 block.SetHealthToMax();
                 block.SendNetworkUpdate();
                 placed++;
@@ -867,6 +871,14 @@ namespace Oxide.Plugins
                 if (decay != null && roots.TryGetValue(fp.Cupboards[i].Group, out root)) decay.AttachToBuilding(root);
             }
             return placed;
+        }
+
+        [PluginReference] private Oxide.Core.Plugins.Plugin AdminChatCommands;
+
+        private uint ColourFor(BasePlayer player, uint fallback)
+        {
+            object result = AdminChatCommands != null ? AdminChatCommands.Call("ContainerColourFor", player, fallback) : null;
+            return result is uint ? (uint)result : fallback;
         }
 
         private void SetTolerance(BasePlayer player, string text)
