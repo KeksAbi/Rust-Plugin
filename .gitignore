@@ -1,0 +1,12 @@
+# live start script holds the real RCON password
+StartServer.bat
+
+# maps, server state, logs and binaries never belong here
+*.map
+*.log
+serverlog.txt
+server/
+carbon/
+*.dll
+*.exe
+*.zip

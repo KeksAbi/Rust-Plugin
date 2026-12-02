@@ -1,0 +1,1214 @@
+using System.Collections.Generic;
+using System.Text;
+using HarmonyLib;
+using Oxide.Core;
+using Oxide.Game.Rust.Cui;
+using UnityEngine;
+
+namespace Oxide.Plugins
+{
+    [Info("Admin Chat Commands", "Alex", "1.12.0")]
+    [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
+    public class AdminChatCommands : RustPlugin
+    {
+        private const float MarkerTeleportHeightOffset = 3f;
+        private const float RaycastStartHeight = 1000f;
+        private const float HammerRemoveRange = 10f;
+        private const string HarmonyId = "alex.adminchatcommands";
+
+        private static AdminChatCommands _instance;
+        private Harmony _harmony;
+        private int _removeMask;
+
+        private readonly HashSet<ulong> _godPlayers = new HashSet<ulong>();
+        // players who switched to legit mode with /creative; saved so it survives restarts
+        private HashSet<ulong> _legitPlayers = new HashSet<ulong>();
+        private int _groundMask;
+
+        // ---------- setup ----------
+
+        private void Init()
+        {
+            // trees left out on purpose so you land on the ground or a building, not a treetop
+            _groundMask = LayerMask.GetMask("Terrain", "World", "Construction", "Deployed", "Default");
+            _removeMask = LayerMask.GetMask("Construction", "Deployed");
+            _legitPlayers = Interface.Oxide.DataFileSystem.ReadObject<HashSet<ulong>>(Name) ?? new HashSet<ulong>();
+            LoadBuildStates();
+
+            // workbench level 3 for buffed players: the game derives crafting, research and the
+            // client's workbench flags from this one getter
+            _instance = this;
+            _harmony = new Harmony(HarmonyId);
+            _harmony.Patch(AccessTools.PropertyGetter(typeof(BasePlayer), "currentCraftLevel"),
+                postfix: new HarmonyMethod(typeof(AdminChatCommands), nameof(CraftLevelPostfix)));
+        }
+
+        private void Unload()
+        {
+            if (_harmony != null) _harmony.UnpatchAll(HarmonyId);
+            SaveBuildStates();
+            foreach (var player in BasePlayer.activePlayerList) CuiHelper.DestroyUi(player, MenuUi);
+            _instance = null;
+        }
+
+        private static void CraftLevelPostfix(BasePlayer __instance, ref float __result)
+        {
+            if (_instance != null && _instance.HasBuffs(__instance)) __result = 3f;
+        }
+
+        private void SaveLegit() => Interface.Oxide.DataFileSystem.WriteObject(Name, _legitPlayers);
+
+        private void OnServerInitialized()
+        {
+            // serverauto.cfg can reset these to false, so enforce them here
+            ConVar.Creative.freeBuild = true;
+            ConVar.Creative.freeRepair = true;
+            LoadGradeOptions();
+            foreach (var player in BasePlayer.activePlayerList) ApplyMode(player);
+        }
+
+        private void OnPlayerConnected(BasePlayer player) => ApplyMode(player);
+
+        private void OnPlayerDisconnected(BasePlayer player, string reason)
+        {
+            ulong id = player.userID;
+            _godPlayers.Remove(id);
+        }
+
+        // Everyone gets creative mode unless they switched it off; admins in creative also get all blueprints.
+        private void ApplyMode(BasePlayer player)
+        {
+            if (player == null) return;
+            ulong id = player.userID;
+            bool creative = !_legitPlayers.Contains(id);
+            SetCreative(id, creative);
+            if (creative && player.IsAdmin) player.blueprints.UnlockAll();
+        }
+
+        private static void SetCreative(ulong id, bool on)
+        {
+            ConsoleSystem.Run(ConsoleSystem.Option.Server.Quiet(), "creative.togglecreativemodeuser", id.ToString(), on ? "true" : "false");
+        }
+
+        // ---------- permission helpers ----------
+
+        private bool HasBuffs(BasePlayer player)
+        {
+            if (player == null || !player.IsAdmin) return false;
+            ulong id = player.userID;
+            return !_legitPlayers.Contains(id);
+        }
+
+        private bool IsAllowed(BasePlayer player)
+        {
+            if (player == null) return false;
+            if (player.IsAdmin) return true;
+            SendReply(player, "Nur für Admins.");
+            return false;
+        }
+
+        private bool IsBuffAllowed(BasePlayer player)
+        {
+            if (!IsAllowed(player)) return false;
+            if (HasBuffs(player)) return true;
+            SendReply(player, "Du spielst legit. Mit /creative schaltest du die Admin-Buffs wieder an.");
+            return false;
+        }
+
+        private static BasePlayer PlayerOf(Component component)
+        {
+            return component == null ? null : component.GetComponent<BasePlayer>();
+        }
+
+        // ---------- chat commands ----------
+
+        [ChatCommand("help")]
+        private void CmdHelp(BasePlayer player, string command, string[] args)
+        {
+            if (!IsAllowed(player)) return;
+            SendReply(player,
+                "<color=#ffb400>Admin-Befehle</color>\n" +
+                "/creative - Admin-Buffs an/aus (legit spielen)\n" +
+                "/noclip - Fliegen an/aus\n" +
+                "/god - God Mode an/aus\n" +
+                "/heal - Leben, Essen, Wasser auffüllen\n" +
+                "/unlockall - alle Blueprints freischalten\n" +
+                "/giveadmin [SteamID] - Admin vergeben\n" +
+                "/adminlist - alle Admins anzeigen\n" +
+                "/save - Server sofort speichern\n" +
+                "/merge - eigene Bauteile im Umkreis von 40 m mit dem Gebäude unter dir verbinden\n" +
+                "/farbe - alle Container-Teile der Base auf eine Farbe bringen\n" +
+                "/time [hh:mm] - Uhrzeit setzen, z. B. /time 10:00\n" +
+                "/help - diese Liste\n" +
+                "Marker auf der Map setzen - Teleport dorthin\n" +
+                "/menu oder mittlere Maustaste (Hammer/Bauplan) - Bau-Menü: Upgrade, Skin, Symmetrie\n" +
+                "Hammer + R - Gebäudeteil vor dir entfernen (10 m)\n" +
+                "Mit Buffs automatisch: Insta-Craft, Craften und Bauen gratis, keine Workbench nötig, unendlich Munition, alle Blueprints");
+        }
+
+        [ChatCommand("creative")]
+        private void CmdCreative(BasePlayer player, string command, string[] args)
+        {
+            if (!IsAllowed(player)) return;
+            ulong id = player.userID;
+            bool nowLegit = _legitPlayers.Add(id);
+            if (!nowLegit) _legitPlayers.Remove(id);
+            SaveLegit();
+            if (nowLegit) _godPlayers.Remove(id);
+            ApplyMode(player);
+            SendReply(player, nowLegit
+                ? "Legit-Modus: Creative und Admin-Buffs AUS. Noclip ggf. mit /noclip vorher ausschalten."
+                : "Creative-Modus: Admin-Buffs AN.");
+        }
+
+        [ChatCommand("noclip")]
+        private void CmdNoclip(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            // noclip is a client-side admin command, so the server asks the client to run it
+            player.SendConsoleCommand("noclip");
+        }
+
+        [ChatCommand("god")]
+        private void CmdGod(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            ulong id = player.userID;
+            bool on = _godPlayers.Add(id);
+            if (!on) _godPlayers.Remove(id);
+            SendReply(player, on ? "God Mode AN" : "God Mode AUS");
+        }
+
+        [ChatCommand("heal")]
+        private void CmdHeal(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            player.health = player.MaxHealth();
+            player.metabolism.calories.SetValue(player.metabolism.calories.max);
+            player.metabolism.hydration.SetValue(player.metabolism.hydration.max);
+            player.metabolism.bleeding.SetValue(0f);
+            player.metabolism.radiation_poison.SetValue(0f);
+            player.SendNetworkUpdateImmediate();
+            SendReply(player, "Geheilt.");
+        }
+
+        [ChatCommand("unlockall")]
+        private void CmdUnlockAll(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            player.blueprints.UnlockAll();
+            SendReply(player, "Alle Blueprints freigeschaltet.");
+        }
+
+        [ChatCommand("time")]
+        private void CmdTime(BasePlayer player, string command, string[] args)
+        {
+            if (!IsAllowed(player)) return;
+            // accepts 10, 1:00, 01:00, 24:00 (= midnight)
+            var match = args.Length == 1 ? System.Text.RegularExpressions.Regex.Match(args[0], @"^(\d{1,2})(?::(\d{2}))?$") : System.Text.RegularExpressions.Match.Empty;
+            int hours = match.Success ? int.Parse(match.Groups[1].Value) : -1;
+            int minutes = match.Success && match.Groups[2].Success ? int.Parse(match.Groups[2].Value) : 0;
+            if (hours < 0 || hours > 24 || minutes > 59 || (hours == 24 && minutes > 0))
+            {
+                SendReply(player, "Benutzung: /time [0:00 bis 24:00], z. B. /time 10:00");
+                return;
+            }
+            float time = (hours % 24) + minutes / 60f;
+            ConsoleSystem.Run(ConsoleSystem.Option.Server.Quiet(), "env.time", time.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            SendReply(player, string.Format("Uhrzeit auf {0:00}:{1:00} gesetzt.", hours, minutes));
+        }
+
+        [ChatCommand("save")]
+        private void CmdSave(BasePlayer player, string command, string[] args)
+        {
+            if (!IsAllowed(player)) return;
+            ConsoleSystem.Run(ConsoleSystem.Option.Server, "server.save");
+            SendReply(player, "Server gespeichert.");
+            Puts(string.Format("{0} saved the server", player.displayName));
+        }
+
+        [ChatCommand("giveadmin")]
+        private void CmdGiveAdmin(BasePlayer player, string command, string[] args)
+        {
+            if (!IsAllowed(player)) return;
+            const string usage = "Benutzung: /giveadmin [Steam-Name aus dem Profil-Link, z. B. StumblyPenguin] oder [SteamID64]";
+            if (args.Length != 1)
+            {
+                SendReply(player, usage);
+                return;
+            }
+
+            // accepts a SteamID64, a profile link, or the custom name from steamcommunity.com/id/<name>
+            string input = args[0].Trim().TrimEnd('/');
+            var link = System.Text.RegularExpressions.Regex.Match(input, @"steamcommunity\.com/(id|profiles)/([^/?#]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (link.Success) input = link.Groups[2].Value;
+
+            ulong targetId;
+            if (IsSteamId64(input, out targetId))
+            {
+                GiveAdmin(player, targetId);
+                return;
+            }
+            if (!System.Text.RegularExpressions.Regex.IsMatch(input, @"^[A-Za-z0-9_-]{2,32}$"))
+            {
+                SendReply(player, usage);
+                return;
+            }
+
+            SendReply(player, string.Format("Suche Steam-Profil '{0}'...", input));
+            webrequest.Enqueue("https://steamcommunity.com/id/" + input + "/?xml=1", null, (code, body) =>
+            {
+                if (player == null || !player.IsConnected) return;
+                var found = code == 200 && body != null
+                    ? System.Text.RegularExpressions.Regex.Match(body, @"<steamID64>(\d{17})</steamID64>")
+                    : System.Text.RegularExpressions.Match.Empty;
+                ulong resolvedId;
+                if (!found.Success || !IsSteamId64(found.Groups[1].Value, out resolvedId))
+                {
+                    SendReply(player, string.Format("Kein Steam-Profil mit dem Namen '{0}' gefunden.", input));
+                    return;
+                }
+                GiveAdmin(player, resolvedId);
+            }, this);
+        }
+
+        private static bool IsSteamId64(string value, out ulong id)
+        {
+            id = 0;
+            return value.Length == 17 && value.StartsWith("7656") && ulong.TryParse(value, out id);
+        }
+
+        private void GiveAdmin(BasePlayer player, ulong targetId)
+        {
+            if (ServerUsers.Is(targetId, ServerUsers.UserGroup.Owner))
+            {
+                SendReply(player, string.Format("{0} ist schon Admin.", targetId));
+                return;
+            }
+
+            var target = BasePlayer.FindByID(targetId) ?? BasePlayer.FindSleeping(targetId);
+            string name = target != null ? target.displayName : "unknown";
+            ServerUsers.Set(targetId, ServerUsers.UserGroup.Owner, name, "giveadmin by " + player.displayName, -1L);
+            ServerUsers.Save();
+
+            if (target != null && target.IsConnected)
+            {
+                target.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);
+                if (target.net != null && target.net.connection != null) target.net.connection.authLevel = 2;
+                target.SendNetworkUpdateImmediate();
+                ApplyMode(target);
+                SendReply(target, "Du bist jetzt Admin. Befehle: /help");
+            }
+            SendReply(player, string.Format("Admin vergeben: {0} ({1})", name, targetId));
+            Puts(string.Format("{0} gave admin to {1} ({2})", player.displayName, name, targetId));
+        }
+
+        [ChatCommand("adminlist")]
+        private void CmdAdminList(BasePlayer player, string command, string[] args)
+        {
+            if (!IsAllowed(player)) return;
+            var sb = new StringBuilder("<color=#ffb400>Admins</color>");
+            int count = 0;
+            foreach (var user in ServerUsers.GetAll(ServerUsers.UserGroup.Owner))
+            {
+                var p = BasePlayer.FindByID(user.steamid) ?? BasePlayer.FindSleeping(user.steamid);
+                string name = p != null ? p.displayName : user.username;
+                if (string.IsNullOrEmpty(name) || name == "unnamed") name = "unbekannt";
+                sb.Append('\n').Append(name).Append(" - ").Append(user.steamid);
+                if (p != null && p.IsConnected) sb.Append(" (online)");
+                count++;
+            }
+            if (count == 0) sb.Append("\nkeine");
+            SendReply(player, sb.ToString());
+        }
+
+        // ---------- teleport to map marker ----------
+
+        private void OnMapMarkerAdded(BasePlayer player, ProtoBuf.MapNote note)
+        {
+            if (note == null || !HasBuffs(player)) return;
+            Vector3 target = FindTopPosition(note.worldPosition);
+            // teleport on the next tick, outside the marker RPC
+            NextTick(() =>
+            {
+                if (player == null || !player.IsConnected) return;
+                player.EnsureDismounted();
+                player.SetParent(null, true, true);
+                player.Teleport(target);
+                player.SendNetworkUpdateImmediate();
+                SendReply(player, string.Format("Teleportiert zu {0:0} / {1:0} / {2:0}", target.x, target.y, target.z));
+            });
+        }
+
+        // Highest solid point at x/z (terrain, rocks, monuments, buildings), never below the water surface.
+        private Vector3 FindTopPosition(Vector3 marker)
+        {
+            var start = new Vector3(marker.x, RaycastStartHeight, marker.z);
+            float top = TerrainMeta.HeightMap.GetHeight(start);
+            RaycastHit hit;
+            if (Physics.Raycast(start, Vector3.down, out hit, RaycastStartHeight + 500f, _groundMask, QueryTriggerInteraction.Ignore))
+                top = hit.point.y;
+            top = Mathf.Max(top, TerrainMeta.WaterMap.GetHeight(start));
+            return new Vector3(marker.x, top + MarkerTeleportHeightOffset, marker.z);
+        }
+
+        // ---------- god mode ----------
+
+        private object OnEntityTakeDamage(BaseCombatEntity entity, HitInfo info)
+        {
+            var player = entity as BasePlayer;
+            if (player == null) return null;
+            ulong id = player.userID;
+            return _godPlayers.Contains(id) ? (object)true : null;
+        }
+
+        // ---------- crafting perks ----------
+
+        // craft without the resources in the inventory
+        private object CanCraft(ItemCrafter itemCrafter, ItemBlueprint bp, int amount, bool free)
+        {
+            return HasBuffs(PlayerOf(itemCrafter)) ? (object)true : null;
+        }
+
+        // craft without blueprint or workbench
+        private object CanCraft(PlayerBlueprints playerBlueprints, ItemDefinition itemDefinition, int skinItemId)
+        {
+            return HasBuffs(PlayerOf(playerBlueprints)) ? (object)true : null;
+        }
+
+        // do not take the ingredients
+        private object OnIngredientsCollect(ItemCrafter itemCrafter, ItemBlueprint blueprint, ItemCraftTask task, int amount, BasePlayer player)
+        {
+            return HasBuffs(player) ? (object)true : null;
+        }
+
+        // instant craft: an end time in the past finishes the task on the next crafter update
+        private void OnItemCraft(ItemCraftTask task, BasePlayer player, Item fromTempBlueprint)
+        {
+            if (HasBuffs(player)) task.endTime = 1f;
+        }
+
+        // ---------- infinite ammo ----------
+
+        private readonly Dictionary<string, List<ItemDefinition>> _ammoByWeapon = new Dictionary<string, List<ItemDefinition>>();
+
+        private void OnWeaponFired(BaseProjectile projectile, BasePlayer player, ItemModProjectile mod, ProtoBuf.ProjectileShoot projectiles)
+        {
+            if (!HasBuffs(player)) return;
+            RefillMagazine(projectile);
+            TopUpAmmo(player, projectile);
+        }
+
+        private void OnRocketLaunched(BasePlayer player, BaseEntity entity)
+        {
+            if (!HasBuffs(player)) return;
+            var item = player.GetActiveItem();
+            var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
+            RefillMagazine(weapon);
+            TopUpAmmo(player, weapon);
+        }
+
+        private void OnActiveItemChanged(BasePlayer player, Item oldItem, Item newItem)
+        {
+            if (newItem == null || !HasBuffs(player)) return;
+            TopUpAmmo(player, newItem.GetHeldEntity() as BaseProjectile);
+        }
+
+        // the hold-R ammo menu only lists ammo in the inventory, so keep one reload of every compatible type there
+        private void TopUpAmmo(BasePlayer player, BaseProjectile weapon)
+        {
+            if (player == null || weapon == null || weapon.primaryMagazine == null) return;
+            int wanted = Mathf.Max(weapon.primaryMagazine.capacity, 1);
+            foreach (var ammo in CompatibleAmmo(weapon))
+            {
+                int missing = wanted - player.inventory.GetAmount(ammo, false);
+                if (missing > 0) player.GiveItem(ItemManager.Create(ammo, missing));
+            }
+        }
+
+        private List<ItemDefinition> CompatibleAmmo(BaseProjectile weapon)
+        {
+            List<ItemDefinition> list;
+            if (_ammoByWeapon.TryGetValue(weapon.ShortPrefabName, out list)) return list;
+            list = new List<ItemDefinition>();
+            var types = weapon.primaryMagazine.definition.ammoTypes;
+            foreach (var def in ItemManager.GetItemDefinitions())
+            {
+                var mod = def.GetComponent<ItemModProjectile>();
+                if (mod != null && (mod.ammoType & types) != 0) list.Add(def);
+            }
+            _ammoByWeapon[weapon.ShortPrefabName] = list;
+            return list;
+        }
+
+        private static void RefillMagazine(BaseProjectile weapon)
+        {
+            if (weapon == null || weapon.primaryMagazine == null) return;
+            weapon.primaryMagazine.contents = weapon.primaryMagazine.capacity;
+            weapon.SendNetworkUpdateImmediate();
+        }
+
+        // ---------- hammer + reload removes what you look at ----------
+
+        private void OnPlayerInput(BasePlayer player, InputState input)
+        {
+            if (input == null) return;
+            bool reload = input.WasJustPressed(BUTTON.RELOAD);
+            bool middle = input.WasJustPressed(BUTTON.FIRE_THIRD);
+            if ((!reload && !middle) || !HasBuffs(player)) return;
+            var item = player.GetActiveItem();
+            string shortname = item != null ? item.info.shortname : null;
+
+            // middle mouse with hammer or building plan opens the build menu
+            if (middle && (shortname == "hammer" || shortname == "building.planner"))
+            {
+                ShowMenu(player);
+                return;
+            }
+            if (!reload || shortname != "hammer") return;
+
+            RaycastHit hit;
+            if (!Physics.Raycast(player.eyes.HeadRay(), out hit, HammerRemoveRange, _removeMask, QueryTriggerInteraction.Ignore)) return;
+            var entity = hit.GetEntity();
+            if (entity == null || entity.IsDestroyed || entity is BasePlayer) return;
+
+            string name = entity.ShortPrefabName;
+            // collect the symmetric twins before the original is gone
+            var twins = entity is BuildingBlock ? SymmetricTwins((BuildingBlock)entity, StateOf(player)) : new List<BuildingBlock>();
+            entity.Kill(BaseNetworkable.DestroyMode.Gib);
+            foreach (var twin in twins) if (!twin.IsDestroyed) twin.Kill(BaseNetworkable.DestroyMode.Gib);
+            SendReply(player, "Entfernt: " + name + (twins.Count > 0 ? " (+" + twins.Count + " symmetrisch)" : ""));
+        }
+
+        // the same piece rotated around the symmetry centre; only exact matches (same prefab, same slot) count
+        private List<BuildingBlock> SymmetricTwins(BuildingBlock source, BuildState state)
+        {
+            var twins = new List<BuildingBlock>();
+            int order = state.ActiveOrder;
+            if (order == 0) return twins;
+            Vector3 sourceCenter = WorldCenter(source);
+            for (int k = 1; k < order; k++)
+            {
+                Vector3 slot = state.Center + Quaternion.Euler(0f, 360f * k / order, 0f) * (sourceCenter - state.Center);
+                slot.y = sourceCenter.y;
+                var found = new List<BuildingBlock>();
+                Vis.Entities(slot, 2f, found, LayerMask.GetMask("Construction"));
+                foreach (var block in found)
+                    if (block != source && !block.IsDestroyed && block.prefabID == source.prefabID
+                        && SameSlot(WorldCenter(block), slot) && !twins.Contains(block))
+                        twins.Add(block);
+            }
+            return twins;
+        }
+
+        // ---------- build menu: auto-upgrade grade/skin and symmetry ----------
+
+        private const string MenuUi = "AdminChatCommands.Menu";
+        private const string FoundationPrefab = "assets/prefabs/building core/foundation/foundation.prefab";
+        private const float SymmetryTolerance = 0.35f;
+        private const float CenterSearchRadius = 6f;
+        private static readonly int[] SymmetryOrders = { 2, 3, 4, 6 };
+
+        private class GradeOption
+        {
+            public BuildingGrade.Enum Grade;
+            public ulong Skin;
+            public string Name;
+        }
+
+        // saved to data/AdminChatCommands_Build.json, so menu choices survive plugin reloads and restarts
+        private class BuildState
+        {
+            public int GradeType = -1;      // BuildingGrade.Enum as int, -1 = no auto-upgrade
+            public ulong SkinId;
+            public bool HasCenter;
+            public float CenterX, CenterY, CenterZ;
+            public string CenterInfo = "";
+            public List<int> Orders = new List<int>(); // symmetry orders the base around the center allows
+            public int Order;               // index into Orders
+            public bool Enabled;            // "Toggle Symmetry" keeps the centre but pauses copying
+            public uint ContainerColour;    // locked container colour, 0 = not decided yet
+
+            [Newtonsoft.Json.JsonIgnore]
+            public Vector3 Center
+            {
+                get { return new Vector3(CenterX, CenterY, CenterZ); }
+                set { CenterX = value.x; CenterY = value.y; CenterZ = value.z; }
+            }
+
+            [Newtonsoft.Json.JsonIgnore]
+            public int ActiveOrder => HasCenter && Enabled && Order >= 0 && Order < Orders.Count ? Orders[Order] : 0;
+        }
+
+        private const string BuildDataFile = "AdminChatCommands_Build";
+
+        private void LoadBuildStates()
+        {
+            try { _build = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, BuildState>>(BuildDataFile); }
+            catch (System.Exception e) { PrintWarning("Could not read build data, starting empty: " + e.Message); }
+            if (_build == null) _build = new Dictionary<ulong, BuildState>();
+        }
+
+        private void SaveBuildStates() => Interface.Oxide.DataFileSystem.WriteObject(BuildDataFile, _build);
+
+        private readonly List<BuildingGrade.Enum> _grades = new List<BuildingGrade.Enum>();
+        private readonly Dictionary<BuildingGrade.Enum, List<GradeOption>> _skins = new Dictionary<BuildingGrade.Enum, List<GradeOption>>();
+        private Dictionary<ulong, BuildState> _build = new Dictionary<ulong, BuildState>();
+
+        // read grades and skins from the game so names and skin ids always match the current build
+        private void LoadGradeOptions()
+        {
+            _grades.Clear();
+            _skins.Clear();
+            var construction = PrefabAttribute.server.Find<Construction>(StringPool.Get(FoundationPrefab));
+            if (construction == null || construction.grades == null) return;
+            foreach (var grade in construction.grades)
+            {
+                if (grade == null || grade.gradeBase == null || grade.gradeBase.type == BuildingGrade.Enum.Twigs) continue;
+                var phrase = grade.gradeBase.upgradeMenu.name;
+                string name = phrase != null && !string.IsNullOrEmpty(phrase.english) ? phrase.english : grade.gradeBase.type.ToString();
+                List<GradeOption> list;
+                if (!_skins.TryGetValue(grade.gradeBase.type, out list))
+                {
+                    list = new List<GradeOption>();
+                    _skins[grade.gradeBase.type] = list;
+                    _grades.Add(grade.gradeBase.type);
+                }
+                list.Add(new GradeOption { Grade = grade.gradeBase.type, Skin = grade.gradeBase.skin, Name = name });
+            }
+            _grades.Sort();
+            foreach (var list in _skins.Values) list.Sort((a, b) => a.Skin.CompareTo(b.Skin));
+        }
+
+        private BuildState StateOf(BasePlayer player)
+        {
+            ulong id = player.userID;
+            BuildState state;
+            if (!_build.TryGetValue(id, out state)) _build[id] = state = new BuildState();
+            return state;
+        }
+
+        private GradeOption ChosenGrade(BuildState state)
+        {
+            List<GradeOption> skins;
+            if (state.GradeType < 0 || !_skins.TryGetValue((BuildingGrade.Enum)state.GradeType, out skins)) return null;
+            foreach (var option in skins) if (option.Skin == state.SkinId) return option;
+            return skins[0];
+        }
+
+        [ChatCommand("menu")]
+        private void CmdMenu(BasePlayer player, string command, string[] args)
+        {
+            if (IsBuffAllowed(player)) ShowMenu(player);
+        }
+
+        [ChatCommand("bgrade")]
+        private void CmdBgrade(BasePlayer player, string command, string[] args) => CmdMenu(player, command, args);
+
+        private void ShowMenu(BasePlayer player)
+        {
+            if (_grades.Count == 0) LoadGradeOptions();
+            var state = StateOf(player);
+            SaveBuildStates(); // every menu change ends here, so this is the one save point
+            CuiHelper.DestroyUi(player, MenuUi);
+
+            var chosen = ChosenGrade(state);
+            string gradeText = chosen == null ? "Aus" : _skins[chosen.Grade][0].Name;
+            string skinText = chosen == null ? "-" : (chosen.Skin == 0 ? "Standard" : chosen.Name + " (" + chosen.Skin + ")");
+            int shown = state.HasCenter && state.Orders.Count > 0 ? state.Orders[Mathf.Clamp(state.Order, 0, state.Orders.Count - 1)] : 0;
+            string symText = !state.HasCenter ? "Symmetry Not Set"
+                : state.Enabled ? "Normal " + shown + " Sided"
+                : "Symmetry Off\n(" + shown + " Sided)";
+
+            var ui = new CuiElementContainer();
+            ui.Add(new CuiPanel
+            {
+                Image = { Color = "0.12 0.12 0.12 0.97" },
+                RectTransform = { AnchorMin = "0.30 0.22", AnchorMax = "0.70 0.78" },
+                CursorEnabled = true
+            }, "Overlay", MenuUi);
+            AddLabel(ui, "Bau-Menü", 0.93f, 0.99f, 16, "1 0.7 0 1");
+            AddButton(ui, "X", "menu.close", "0.92 0.93", "0.985 0.99", "0.6 0.2 0.2 1");
+
+            // symmetry preview: outline of the base shape, blue marks for every symmetric side
+            const string preview = MenuUi + ".Preview";
+            ui.Add(new CuiPanel
+            {
+                Image = { Color = "0.18 0.18 0.18 1" },
+                RectTransform = { AnchorMin = "0.03 0.40", AnchorMax = "0.56 0.91" }
+            }, MenuUi, preview);
+            DrawSymmetryShape(ui, preview, state.HasCenter ? shown : 0, state.HasCenter && state.Enabled);
+            ui.Add(new CuiLabel
+            {
+                Text = { Text = symText, FontSize = 18, Align = TextAnchor.MiddleCenter, Color = "1 1 1 1" },
+                RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" }
+            }, preview);
+
+            AddButton(ui, "<", "menu.sym -1", "0.58 0.66", "0.66 0.91", "0.2 0.2 0.2 1");
+            AddButton(ui, ">", "menu.sym 1", "0.58 0.40", "0.66 0.65", "0.2 0.2 0.2 1");
+            AddButton(ui, "Set\nSymmetry", "menu.center", "0.68 0.75", "0.97 0.91", "0.2 0.2 0.2 1");
+            AddButton(ui, "Toggle\nSymmetry", "menu.toggle", "0.68 0.575", "0.97 0.735", state.HasCenter && state.Enabled ? "0.1 0.35 0.8 1" : "0.2 0.2 0.2 1");
+            AddButton(ui, "Delete\nSymmetry", "menu.delete", "0.68 0.40", "0.97 0.56", "0.2 0.2 0.2 1");
+            AddLabel(ui, state.HasCenter ? state.CenterInfo : "Stell dich ins Zentrum deiner Base und drück Set Symmetry", 0.31f, 0.38f, 11, "0.75 0.75 0.75 1", "0.03", "0.97");
+
+            AddSelector(ui, "Upgrade", gradeText, "menu.grade", 0.17f);
+            AddSelector(ui, "Skin", skinText, "menu.skin", 0.04f);
+            CuiHelper.AddUi(player, ui);
+        }
+
+        // Draws a regular outline with dots (CUI has no rotated lines). Preview box is ~1.32x wider than tall.
+        private static void DrawSymmetryShape(CuiElementContainer ui, string parent, int sides, bool active)
+        {
+            const float aspect = 1.32f;
+            var vertices = new List<Vector2>();
+            if (sides == 2 || sides == 0)
+            {
+                // 2-sided: wide rectangle; not set: plain square
+                float hx = sides == 2 ? 0.42f : 0.36f / aspect;
+                float hy = sides == 2 ? 0.30f : 0.36f;
+                vertices.Add(new Vector2(0.5f - hx, 0.5f + hy));
+                vertices.Add(new Vector2(0.5f + hx, 0.5f + hy));
+                vertices.Add(new Vector2(0.5f + hx, 0.5f - hy));
+                vertices.Add(new Vector2(0.5f - hx, 0.5f - hy));
+            }
+            else if (sides == 4)
+            {
+                float hy = 0.38f, hx = hy / aspect;
+                vertices.Add(new Vector2(0.5f - hx, 0.5f + hy));
+                vertices.Add(new Vector2(0.5f + hx, 0.5f + hy));
+                vertices.Add(new Vector2(0.5f + hx, 0.5f - hy));
+                vertices.Add(new Vector2(0.5f - hx, 0.5f - hy));
+            }
+            else
+            {
+                const float radius = 0.42f;
+                for (int i = 0; i < sides; i++)
+                {
+                    float angle = (90f - 360f * i / sides) * Mathf.Deg2Rad;
+                    vertices.Add(new Vector2(0.5f + radius * Mathf.Cos(angle) / aspect, 0.5f + radius * Mathf.Sin(angle) - (sides == 3 ? 0.08f : 0f)));
+                }
+            }
+
+            int every = sides > 0 ? vertices.Count / sides : int.MaxValue; // rectangle: every 2nd edge for 2-sided
+            const int steps = 22;
+            const float dot = 0.009f;
+            for (int e = 0; e < vertices.Count; e++)
+            {
+                Vector2 a = vertices[e], b = vertices[(e + 1) % vertices.Count];
+                bool highlighted = active && e % every == 0;
+                for (int s = 0; s <= steps; s++)
+                {
+                    float t = (float)s / steps;
+                    bool blue = highlighted && t >= 0.08f && t <= 0.5f;
+                    float w = blue ? dot * 2.2f : dot;
+                    Vector2 p = Vector2.Lerp(a, b, t);
+                    ui.Add(new CuiPanel
+                    {
+                        Image = { Color = blue ? "0.1 0.45 1 1" : (sides == 0 ? "1 1 1 0.35" : "1 1 1 0.9") },
+                        RectTransform =
+                        {
+                            AnchorMin = (p.x - w / 2f) + " " + (p.y - w * aspect / 2f),
+                            AnchorMax = (p.x + w / 2f) + " " + (p.y + w * aspect / 2f)
+                        }
+                    }, parent);
+                }
+            }
+        }
+
+        private static void AddLabel(CuiElementContainer ui, string text, float yMin, float yMax, int size, string color, string xMin = "0", string xMax = "1")
+        {
+            ui.Add(new CuiLabel
+            {
+                Text = { Text = text, FontSize = size, Align = TextAnchor.MiddleCenter, Color = color },
+                RectTransform = { AnchorMin = xMin + " " + yMin, AnchorMax = xMax + " " + yMax }
+            }, MenuUi);
+        }
+
+        private static void AddButton(CuiElementContainer ui, string text, string command, string min, string max, string color)
+        {
+            ui.Add(new CuiButton
+            {
+                Button = { Command = command, Color = color },
+                Text = { Text = text, FontSize = 14, Align = TextAnchor.MiddleCenter, Color = "1 1 1 1" },
+                RectTransform = { AnchorMin = min, AnchorMax = max }
+            }, MenuUi);
+        }
+
+        // "Name   <  value  >"
+        private static void AddSelector(CuiElementContainer ui, string title, string value, string command, float yMin)
+        {
+            float yMax = yMin + 0.11f;
+            AddLabel(ui, title, yMin, yMax, 14, "0.9 0.9 0.9 1", "0.03", "0.3");
+            AddButton(ui, "<", command + " -1", "0.32 " + yMin, "0.42 " + yMax, "0.25 0.25 0.25 1");
+            AddLabel(ui, value, yMin, yMax, 14, "1 1 1 1", "0.43", "0.86");
+            AddButton(ui, ">", command + " 1", "0.87 " + yMin, "0.97 " + yMax, "0.25 0.25 0.25 1");
+        }
+
+        private static int Cycle(int value, int delta, int min, int max)
+        {
+            int range = max - min + 1;
+            if (range <= 0) return min;
+            return ((value - min + delta) % range + range) % range + min;
+        }
+
+        private BasePlayer MenuPlayer(ConsoleSystem.Arg arg)
+        {
+            var player = arg.Player();
+            return player != null && HasBuffs(player) ? player : null;
+        }
+
+        [ConsoleCommand("menu.grade")]
+        private void ConMenuGrade(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            if (_grades.Count == 0) LoadGradeOptions();
+            int index = state.GradeType < 0 ? -1 : _grades.IndexOf((BuildingGrade.Enum)state.GradeType);
+            index = Cycle(index, arg.GetInt(0, 1), -1, _grades.Count - 1);
+            state.GradeType = index < 0 ? -1 : (int)_grades[index];
+            state.SkinId = 0;
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.skin")]
+        private void ConMenuSkin(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            var chosen = ChosenGrade(state);
+            if (chosen != null)
+            {
+                var skins = _skins[chosen.Grade];
+                state.SkinId = skins[Cycle(skins.IndexOf(chosen), arg.GetInt(0, 1), 0, skins.Count - 1)].Skin;
+            }
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.sym")]
+        private void ConMenuSym(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            if (state.HasCenter && state.Orders.Count > 0) state.Order = Cycle(state.Order, arg.GetInt(0, 1), 0, state.Orders.Count - 1);
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.toggle")]
+        private void ConMenuToggle(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            if (state.HasCenter) state.Enabled = !state.Enabled;
+            else SendReply(player, "Erst Set Symmetry drücken.");
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.delete")]
+        private void ConMenuDelete(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            state.HasCenter = false;
+            state.Enabled = false;
+            state.Orders.Clear();
+            state.Order = 0;
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.center")]
+        private void ConMenuCenter(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            SetCenter(player, StateOf(player));
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.close")]
+        private void ConMenuClose(ConsoleSystem.Arg arg)
+        {
+            var player = arg.Player();
+            if (player != null) CuiHelper.DestroyUi(player, MenuUi);
+        }
+
+        // ---------- symmetry analysis ----------
+
+        private static bool IsFoundation(BuildingBlock block)
+        {
+            return block != null && !block.IsDestroyed && block.ShortPrefabName.StartsWith("foundation") && !block.ShortPrefabName.Contains("steps");
+        }
+
+        // centre of a foundation: the mean of its corner sockets (triangle pivots sit on an edge, not the centre)
+        private static Vector3 FoundationCenter(BuildingBlock block)
+        {
+            var sockets = block.blockDefinition != null ? block.blockDefinition.allSockets : null;
+            if (sockets == null) return block.transform.position;
+            Vector3 sum = Vector3.zero;
+            int count = 0;
+            foreach (var socket in sockets)
+            {
+                if (socket.socketName == null || !socket.socketName.Contains("/corner/")) continue;
+                sum += socket.position;
+                count++;
+            }
+            if (count == 0) return block.transform.position;
+            Vector3 local = sum / count;
+            local.y = 0f;
+            return block.transform.TransformPoint(local);
+        }
+
+        private void SetCenter(BasePlayer player, BuildState state)
+        {
+            state.HasCenter = false;
+            state.Enabled = false;
+            state.Orders.Clear();
+            state.Order = 0;
+
+            var nearby = new List<BuildingBlock>();
+            Vis.Entities(player.transform.position, CenterSearchRadius, nearby, LayerMask.GetMask("Construction"));
+            BuildingBlock anchor = null;
+            foreach (var block in nearby)
+                if (IsFoundation(block) && (anchor == null || Dist2D(block.transform.position, player.transform.position) < Dist2D(anchor.transform.position, player.transform.position)))
+                    anchor = block;
+            if (anchor == null)
+            {
+                SendReply(player, "Keine Foundation in der Nähe gefunden.");
+                return;
+            }
+
+            int merged = MergeOwnBlocks(player, anchor);
+            if (merged > 0) SendReply(player, merged + " abgetrennte Bauteile mit deinem Gebäude verbunden.");
+
+            var building = anchor.GetBuilding();
+            var foundations = new List<BuildingBlock>();
+            if (building != null) foreach (var block in building.buildingBlocks) if (IsFoundation(block)) foundations.Add(block);
+            if (foundations.Count == 0) foundations.Add(anchor);
+            var centers = new List<Vector3>(foundations.Count);
+            var corners = new List<List<Vector3>>(foundations.Count);
+            foreach (var f in foundations)
+            {
+                centers.Add(FoundationCenter(f));
+                corners.Add(FoundationCorners(f));
+            }
+
+            // candidate centres: foundation centres plus every socket (corners and edge midpoints) near the player
+            var candidates = new List<Vector3>();
+            for (int i = 0; i < foundations.Count; i++)
+            {
+                if (Dist2D(centers[i], player.transform.position) > CenterSearchRadius) continue;
+                candidates.Add(centers[i]);
+                var sockets = foundations[i].blockDefinition != null ? foundations[i].blockDefinition.allSockets : null;
+                if (sockets == null) continue;
+                foreach (var socket in sockets) candidates.Add(foundations[i].transform.TransformPoint(socket.position));
+            }
+            candidates.Sort((a, b) => Dist2D(a, player.transform.position).CompareTo(Dist2D(b, player.transform.position)));
+
+            // nearest candidate the base is actually symmetric around wins; this snaps small standing offsets
+            foreach (var candidate in candidates)
+            {
+                var orders = ValidOrders(candidate, foundations, centers, corners);
+                if (orders.Count == 0) continue;
+                state.HasCenter = true;
+                state.Enabled = true;
+                state.Center = new Vector3(candidate.x, anchor.transform.position.y, candidate.z);
+                state.Orders = orders;
+                state.Order = orders.Count - 1;
+                break;
+            }
+
+            if (!state.HasCenter)
+            {
+                SendReply(player, "Um diesen Punkt ist die Base nicht symmetrisch. Stell dich näher ans Zentrum.");
+                return;
+            }
+            var names = new List<string>();
+            foreach (var n in state.Orders) names.Add(n + "x");
+            state.CenterInfo = string.Format("Zentrum {0:0.0} / {1:0.0}\n{2} Foundations, möglich: {3}", state.Center.x, state.Center.z, foundations.Count, string.Join(", ", names.ToArray()));
+            player.SendConsoleCommand("ddraw.sphere", 15f, Color.green, state.Center + Vector3.up * 0.3f, 0.35f);
+            SendReply(player, "Zentrum gesetzt. Symmetrie: " + string.Join(", ", names.ToArray()));
+        }
+
+        private const float MergeRadius = 40f;
+
+        // Copies made before v1.9 ended up as separate buildings, which blocks placing next to them
+        // ("too close to foundation") and leaves them outside the TC. Re-attach the player's own pieces around the anchor.
+        private static int MergeOwnBlocks(BasePlayer player, DecayEntity anchor)
+        {
+            ulong owner = player.userID;
+            var nearby = new List<DecayEntity>();
+            Vis.Entities(anchor.transform.position, MergeRadius, nearby, LayerMask.GetMask("Construction", "Deployed"));
+            int merged = 0;
+            foreach (var entity in nearby)
+            {
+                if (entity == null || entity.IsDestroyed || entity == anchor || entity.OwnerID != owner) continue;
+                if (entity.buildingID == anchor.buildingID) continue;
+                entity.AttachToBuilding(anchor);
+                merged++;
+            }
+            return merged;
+        }
+
+        [ChatCommand("merge")]
+        private void CmdMerge(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            var nearby = new List<BuildingBlock>();
+            Vis.Entities(player.transform.position, CenterSearchRadius, nearby, LayerMask.GetMask("Construction"));
+            BuildingBlock anchor = null;
+            foreach (var block in nearby)
+                if (IsFoundation(block) && (anchor == null || Dist2D(block.transform.position, player.transform.position) < Dist2D(anchor.transform.position, player.transform.position)))
+                    anchor = block;
+            if (anchor == null)
+            {
+                SendReply(player, "Stell dich auf eine Foundation deiner Base.");
+                return;
+            }
+            SendReply(player, MergeOwnBlocks(player, anchor) + " Bauteile mit deinem Gebäude verbunden (" + MergeRadius + " m Umkreis).");
+        }
+
+        // world corners of a foundation (each corner socket appears twice, so deduplicate)
+        private static List<Vector3> FoundationCorners(BuildingBlock block)
+        {
+            var result = new List<Vector3>();
+            var sockets = block.blockDefinition != null ? block.blockDefinition.allSockets : null;
+            if (sockets == null) return result;
+            foreach (var socket in sockets)
+            {
+                if (socket.socketName == null || !socket.socketName.Contains("/corner/")) continue;
+                Vector3 p = block.transform.TransformPoint(new Vector3(socket.position.x, 0f, socket.position.z));
+                bool known = false;
+                foreach (var q in result) if (Dist2D(p, q) < 0.05f) { known = true; break; }
+                if (!known) result.Add(p);
+            }
+            return result;
+        }
+
+        // n-fold symmetry holds when rotating every foundation by 360/n lands exactly on a foundation of the
+        // same kind, corners included: a lone triangle turned by 60° keeps its centre but not its corners, so it only allows 3x
+        private static List<int> ValidOrders(Vector3 center, List<BuildingBlock> foundations, List<Vector3> centers, List<List<Vector3>> corners)
+        {
+            var result = new List<int>();
+            foreach (int n in SymmetryOrders)
+            {
+                var rotation = Quaternion.Euler(0f, 360f / n, 0f);
+                bool symmetric = true;
+                for (int i = 0; i < foundations.Count && symmetric; i++)
+                {
+                    Vector3 rotated = center + rotation * (centers[i] - center);
+                    bool match = false;
+                    for (int j = 0; j < foundations.Count && !match; j++)
+                        match = foundations[j].prefabID == foundations[i].prefabID
+                                && Dist2D(centers[j], rotated) < SymmetryTolerance
+                                && Mathf.Abs(centers[j].y - centers[i].y) < 1f
+                                && CornersMatch(corners[i], corners[j], center, rotation);
+                    symmetric = match;
+                }
+                if (symmetric) result.Add(n);
+            }
+            return result;
+        }
+
+        private static bool CornersMatch(List<Vector3> source, List<Vector3> target, Vector3 center, Quaternion rotation)
+        {
+            foreach (var corner in source)
+            {
+                Vector3 rotated = center + rotation * (corner - center);
+                bool hit = false;
+                foreach (var t in target) if (Dist2D(rotated, t) < SymmetryTolerance) { hit = true; break; }
+                if (!hit) return false;
+            }
+            return true;
+        }
+
+        private static float Dist2D(Vector3 a, Vector3 b)
+        {
+            float dx = a.x - b.x, dz = a.z - b.z;
+            return Mathf.Sqrt(dx * dx + dz * dz);
+        }
+
+        // ---------- placing: auto-upgrade and symmetric copies ----------
+
+        private void OnEntityBuilt(Planner planner, GameObject go)
+        {
+            var player = planner != null ? planner.GetOwnerPlayer() : null;
+            if (!HasBuffs(player)) return;
+            var block = go != null ? go.ToBaseEntity() as BuildingBlock : null;
+            if (block == null) return;
+            ulong ownerId = player.userID;
+            var state = StateOf(player);
+            var chosen = ChosenGrade(state);
+            int order = state.ActiveOrder;
+            Vector3 center = state.Center;
+            if (chosen == null && order == 0) return;
+
+            NextTick(() =>
+            {
+                if (block == null || block.IsDestroyed) return;
+                // skip grades/skins this block has no variant for (the game would refuse that upgrade too)
+                if (chosen != null && block.blockDefinition != null && block.blockDefinition.GetGrade(chosen.Grade, chosen.Skin) != null)
+                {
+                    uint wanted = ResolveColour(player, block, state, chosen.Skin);
+                    // 0 lets the game roll one; that roll then becomes the locked colour for this player
+                    block.ChangeGradeAndSkin(chosen.Grade, chosen.Skin, false, true, wanted > 0 ? (uint?)wanted : null);
+                    block.SetHealthToMax();
+                    block.SendNetworkUpdate();
+                    if (block.customColour > 0 && state.ContainerColour != block.customColour)
+                    {
+                        state.ContainerColour = block.customColour;
+                        SaveBuildStates();
+                    }
+                }
+                // copies take the exact colour of the player's piece
+                uint colour = block.customColour;
+                var reserved = new List<Vector3> { WorldCenter(block) };
+                for (int k = 1; k < order; k++) SpawnCopy(block, center, 360f * k / order, ownerId, colour, reserved);
+            });
+        }
+
+        // Container skins get a colour index; 0 means "random" and the game rolls a new one per block.
+        // Order: colour chosen in the game's settings, else the colour most of this building already has, else the locked one.
+        private static uint ResolveColour(BasePlayer player, BuildingBlock block, BuildState state, ulong skin)
+        {
+            uint fromSettings = BuildingBlock.GetShippingContainerBlockColourForPlayer(player);
+            if (fromSettings > 0) return fromSettings;
+            var building = block.GetBuilding();
+            if (building != null)
+            {
+                var counts = new Dictionary<uint, int>();
+                foreach (var b in building.buildingBlocks)
+                {
+                    if (b == null || b == block || b.IsDestroyed || b.skinID != skin || b.customColour == 0) continue;
+                    int n;
+                    counts.TryGetValue(b.customColour, out n);
+                    counts[b.customColour] = n + 1;
+                }
+                uint best = 0;
+                int bestCount = 0;
+                foreach (var pair in counts) if (pair.Value > bestCount) { best = pair.Key; bestCount = pair.Value; }
+                if (best > 0) return best;
+            }
+            return state.ContainerColour;
+        }
+
+        [ChatCommand("farbe")]
+        private void CmdFarbe(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            var nearby = new List<BuildingBlock>();
+            Vis.Entities(player.transform.position, CenterSearchRadius, nearby, LayerMask.GetMask("Construction"));
+            BuildingBlock anchor = null;
+            foreach (var b in nearby) if (anchor == null || Dist2D(b.transform.position, player.transform.position) < Dist2D(anchor.transform.position, player.transform.position)) anchor = b;
+            var building = anchor != null ? anchor.GetBuilding() : null;
+            if (building == null)
+            {
+                SendReply(player, "Stell dich auf deine Base.");
+                return;
+            }
+            var state = StateOf(player);
+            var chosen = ChosenGrade(state);
+            uint colour = ResolveColour(player, anchor, state, chosen != null && chosen.Skin != 0 ? chosen.Skin : anchor.skinID);
+            if (colour == 0)
+            {
+                SendReply(player, "Keine Container-Farbe gefunden. Bau oder sprüh erst ein Container-Teil.");
+                return;
+            }
+            int changed = 0;
+            foreach (var b in building.buildingBlocks)
+            {
+                if (b == null || b.IsDestroyed || b.customColour == 0 || b.customColour == colour) continue;
+                b.SetCustomColour(colour);
+                b.SendNetworkUpdate();
+                changed++;
+            }
+            state.ContainerColour = colour;
+            SaveBuildStates();
+            SendReply(player, changed + " Container-Teile auf eine Farbe gebracht.");
+        }
+
+        private void SpawnCopy(BuildingBlock source, Vector3 center, float angle, ulong ownerId, uint colour, List<Vector3> reserved)
+        {
+            var rotation = Quaternion.Euler(0f, angle, 0f);
+            Vector3 position = center + rotation * (source.transform.position - center);
+            position.y = source.transform.position.y;
+            Vector3 copyCenter = center + rotation * (WorldCenter(source) - center);
+            copyCenter.y = WorldCenter(source).y;
+            if (SlotTaken(copyCenter, reserved)) return;
+
+            var copy = GameManager.server.CreateEntity(source.PrefabName, position, rotation * source.transform.rotation, true) as BuildingBlock;
+            if (copy == null) return;
+            copy.OwnerID = ownerId;
+            copy.Spawn();
+            // only works once spawned (it checks isServer); joins the source's building so the same TC covers it
+            copy.AttachToBuilding(source);
+            copy.ChangeGradeAndSkin(source.grade, source.skinID, false, true, colour);
+            copy.SetHealthToMax();
+            copy.SendNetworkUpdate();
+            reserved.Add(copyCenter);
+        }
+
+        // centre of the block's volume; unlike the pivot it is the same for every rotation of a piece on the axis
+        private static Vector3 WorldCenter(BaseEntity entity)
+        {
+            return entity.transform.TransformPoint(entity.bounds.center);
+        }
+
+        // A slot is taken when any building block already fills that spot, whatever its type:
+        // a wall is blocked by a half wall in the same frame, a centre triangle by itself rotated.
+        private static bool SlotTaken(Vector3 slotCenter, List<Vector3> reserved)
+        {
+            foreach (var other in reserved)
+                if (SameSlot(other, slotCenter)) return true;
+            var found = new List<BuildingBlock>();
+            Vis.Entities(slotCenter, 2f, found, LayerMask.GetMask("Construction"));
+            foreach (var block in found)
+                if (block != null && !block.IsDestroyed && SameSlot(WorldCenter(block), slotCenter)) return true;
+            return false;
+        }
+
+        // same footprint centre (within 0.5 m) and roughly the same height band; a floor above or stairs on a foundation stay separate
+        private static bool SameSlot(Vector3 a, Vector3 b)
+        {
+            return Dist2D(a, b) < 0.5f && Mathf.Abs(a.y - b.y) < 1.6f;
+        }
+
+        // RCON-only check of the foundation geometry the symmetry relies on
+        [ConsoleCommand("acc.inspect")]
+        private void ConInspect(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            foreach (var path in new[] { FoundationPrefab, "assets/prefabs/building core/foundation.triangle/foundation.triangle.prefab" })
+            {
+                var c = PrefabAttribute.server.Find<Construction>(StringPool.Get(path));
+                if (c == null) { arg.ReplyWith(path + ": not found"); return; }
+                Vector3 sum = Vector3.zero;
+                var sb = new StringBuilder(path + " sockets=" + c.allSockets.Length);
+                foreach (var s in c.allSockets) { sum += s.position; sb.Append("\n  " + s.socketName + " " + s.position); }
+                sb.Append("\n  mean " + (sum / c.allSockets.Length));
+                Puts(sb.ToString());
+            }
+            arg.ReplyWith("inspect written to log; grades: " + _grades.Count);
+        }
+
+        // ---------- building perks ----------
+
+        private object OnPayForPlacement(BasePlayer player, Planner planner, Construction construction)
+        {
+            return HasBuffs(player) ? (object)true : null;
+        }
+
+        private object CanAffordUpgrade(BasePlayer player, BuildingBlock block, BuildingGrade.Enum grade)
+        {
+            return HasBuffs(player) ? (object)true : null;
+        }
+
+        private object OnPayForUpgrade(BasePlayer player, BuildingBlock block, ConstructionGrade gradeTarget)
+        {
+            return HasBuffs(player) ? (object)true : null;
+        }
+    }
+}
