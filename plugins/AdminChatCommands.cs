@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.12.1")]
+    [Info("Admin Chat Commands", "Alex", "1.13.1")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -47,6 +47,7 @@ namespace Oxide.Plugins
         {
             if (_harmony != null) _harmony.UnpatchAll(HarmonyId);
             SaveBuildStates();
+            foreach (var boost in UnityEngine.Object.FindObjectsOfType<VehicleSpeedBoost>()) UnityEngine.Object.Destroy(boost);
             foreach (var player in BasePlayer.activePlayerList) CuiHelper.DestroyUi(player, MenuUi);
             _instance = null;
         }
@@ -73,6 +74,7 @@ namespace Oxide.Plugins
         {
             ulong id = player.userID;
             _godPlayers.Remove(id);
+            _speed.Remove(id);
         }
 
         // Everyone gets creative mode unless they switched it off; admins in creative also get all blueprints.
@@ -134,6 +136,7 @@ namespace Oxide.Plugins
                 HelpLine("/noclip", "Fliegen an/aus") +
                 HelpLine("/god", "God Mode an/aus") +
                 HelpLine("/heal", "Leben, Essen, Wasser auffüllen") +
+                HelpLine("/speed 0.1-10", "Fahrzeug-Tempo (Auto, Heli, Boot, Pferd), /speed 1 = normal") +
                 HelpLine("/unlockall", "alle Blueprints freischalten") +
                 Section("Bauen") +
                 HelpLine("/menu", "Bau-Menü (auch mittlere Maustaste mit Hammer/Bauplan)") +
@@ -141,6 +144,12 @@ namespace Oxide.Plugins
                 HelpLine("/farbe", "Container-Teile auf eine Farbe bringen") +
                 HelpLine("/merge", "eigene Bauteile (40 m) zu einem Gebäude verbinden") +
                 HelpLine("Map-Marker", "Teleport dorthin") +
+                Section("Footprint (Plugin FootprintTester)") +
+                HelpLine("/foot save Name", "Auswahl starten, 2 Ecken-Foundations mit Hammer schlagen") +
+                HelpLine("/foot setpos1|2", "Ecke auf Foundation setzen, auf die du schaust") +
+                HelpLine("/foot confirm 1|2|3", "speichern: 1 ignoriert Terrain, 2 passt Höhe an, 3 nur eben") +
+                HelpLine("/footload [Name]", "Liste oder Werkzeug (Linksklick bauen, R höher)") +
+                HelpLine("/footdelete Name", "Footprint löschen (max. 5)") +
                 Section("Server") +
                 HelpLine("/time hh:mm", "Uhrzeit setzen, z. B. /time 10:00") +
                 HelpLine("/save", "sofort speichern") +
@@ -161,7 +170,7 @@ namespace Oxide.Plugins
             bool nowLegit = _legitPlayers.Add(id);
             if (!nowLegit) _legitPlayers.Remove(id);
             SaveLegit();
-            if (nowLegit) _godPlayers.Remove(id);
+            if (nowLegit) { _godPlayers.Remove(id); _speed.Remove(id); }
             ApplyMode(player);
             SendReply(player, nowLegit
                 ? "Legit-Modus: Creative und Admin-Buffs AUS. Noclip ggf. mit /noclip vorher ausschalten."
@@ -327,6 +336,118 @@ namespace Oxide.Plugins
             }
             if (count == 0) sb.Append("\nkeine");
             SendReply(player, sb.ToString());
+        }
+
+        // ---------- vehicle speed ----------
+
+        private const float MinSpeed = 0.1f;
+        private const float MaxSpeed = 10f;
+        private readonly Dictionary<ulong, float> _speed = new Dictionary<ulong, float>();
+
+        [ChatCommand("speed")]
+        private void CmdSpeed(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            ulong id = player.userID;
+            float value;
+            if (args.Length == 0)
+            {
+                SendReply(player, string.Format("Fahrzeug-Tempo: {0:0.##}x. Benutzung: /speed [0.1-10], /speed 1 = normal", SpeedOf(id)));
+                return;
+            }
+            if (args.Length != 1 || !float.TryParse(args[0].Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value)
+                || value < MinSpeed || value > MaxSpeed)
+            {
+                SendReply(player, "Benutzung: /speed [0.1-10], z. B. /speed 2.5 (1 = normal)");
+                return;
+            }
+            if (Mathf.Approximately(value, 1f)) _speed.Remove(id);
+            else _speed[id] = value;
+            var vehicle = player.GetMountedVehicle();
+            if (vehicle != null) AttachSpeed(player, vehicle);
+            SendReply(player, string.Format("Fahrzeug-Tempo {0:0.##}x{1}", value, vehicle != null ? "" : " (gilt ab dem nächsten Einsteigen)"));
+        }
+
+        private float SpeedOf(ulong id)
+        {
+            float value;
+            return _speed.TryGetValue(id, out value) ? value : 1f;
+        }
+
+        private void OnEntityMounted(BaseMountable mountable, BasePlayer player)
+        {
+            if (player == null || !_speed.ContainsKey(player.userID) || !HasBuffs(player)) return;
+            // the mount hook fires before the seat is fully set up, so look up the vehicle on the next tick
+            NextTick(() =>
+            {
+                var vehicle = player != null ? player.GetMountedVehicle() : null;
+                if (vehicle != null) AttachSpeed(player, vehicle);
+            });
+        }
+
+        private static void AttachSpeed(BasePlayer player, BaseVehicle vehicle)
+        {
+            // no ?? here: Unity's destroyed-object null does not work with it
+            var boost = vehicle.GetComponent<VehicleSpeedBoost>();
+            if (boost == null) boost = vehicle.gameObject.AddComponent<VehicleSpeedBoost>();
+            boost.Init(player, vehicle);
+        }
+
+        // Works for any vehicle without touching type-specific fields: each physics step the vehicle moves by its own
+        // physics as usual, then gets pushed (mult - 1) times that step further (or pulled back for mult < 1).
+        // Engine, steering and speed limits stay untouched, so the vehicle feels the same, it just covers more ground.
+        private class VehicleSpeedBoost : MonoBehaviour
+        {
+            private const float MaxStep = 5f;   // a bigger jump in one step is a teleport, not driving
+            private const float Skin = 0.15f;   // gap kept to walls so the push never ends inside them
+
+            private BasePlayer _driver;
+            private BaseVehicle _vehicle;
+            private Rigidbody _body;
+            private Vector3 _last;
+
+            public void Init(BasePlayer driver, BaseVehicle vehicle)
+            {
+                _driver = driver;
+                _vehicle = vehicle;
+                _body = vehicle.GetComponent<Rigidbody>();
+                _last = vehicle.transform.position;
+            }
+
+            private void FixedUpdate()
+            {
+                var plugin = _instance;
+                if (plugin == null || _vehicle == null || _vehicle.IsDestroyed || _driver == null || !_driver.IsConnected
+                    || _driver.GetMountedVehicle() != _vehicle || !plugin.HasBuffs(_driver))
+                {
+                    Destroy(this);
+                    return;
+                }
+                float mult = plugin.SpeedOf(_driver.userID);
+                if (Mathf.Approximately(mult, 1f))
+                {
+                    Destroy(this);
+                    return;
+                }
+
+                Vector3 position = _vehicle.transform.position;
+                Vector3 step = position - _last;
+                float length = step.magnitude;
+                if (length > 0.001f && length < MaxStep)
+                {
+                    Vector3 extra = step * (mult - 1f);
+                    float distance = extra.magnitude;
+                    Vector3 direction = extra / distance;
+                    RaycastHit hit;
+                    // forward pushes stop short of anything solid instead of tunnelling through it
+                    if (mult > 1f && _body != null && _body.SweepTest(direction, out hit, distance + Skin, QueryTriggerInteraction.Ignore))
+                        distance = Mathf.Max(0f, hit.distance - Skin);
+                    position += direction * distance;
+                    if (_body != null && !_body.isKinematic) _body.position = position;
+                    else _vehicle.transform.position = position;
+                }
+                _last = position;
+            }
         }
 
         // ---------- teleport to map marker ----------

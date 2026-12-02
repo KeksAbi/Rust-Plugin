@@ -31,6 +31,7 @@ Type `/help` in game for the full list. Highlights:
 
 - `/creative` toggles all admin buffs (legit mode vs. creative)
 - `/noclip`, `/god`, `/heal`, `/unlockall`, `/time hh:mm`, `/save`
+- `/speed 0.1-10` multiplies the speed of the vehicle you ride (car, heli, boat, horse); `/speed 1` resets
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`
 - Build menu (`/menu` or middle mouse with hammer/building plan): auto-upgrade grade and skin, rotational
   symmetry (2/3/4/6 sided, detected from the foundations), symmetric delete
@@ -40,3 +41,22 @@ Type `/help` in game for the full list. Highlights:
 - `/merge` reconnects your own pieces to one building, `/farbe` unifies container skin colours
 
 Menu choices are stored in `carbon/data/AdminChatCommands_Build.json` and survive reloads and restarts.
+
+## Footprint Tester (`plugins/FootprintTester.cs`, admins)
+
+Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (plus TCs) of a base and test-places it elsewhere.
+
+1. `/foot save <name>`, then hit two corner foundations with the hammer (hit again to unselect), or look at one and
+   use `/foot setpos1` / `/foot setpos2`. Every foundation in the rectangle between them gets an outline.
+2. `/foot confirm 1|2|3` saves it with a placement mode:
+   - **1**: ignores the terrain completely, places exactly where you aim.
+   - **2**: each foundation steps up or down in half-wall levels until it is less than 50% buried and not floating.
+     Preview colour: green = all one height, yellow = one level difference, blue = two or more (a whole wall).
+   - **3**: only places when every foundation fits on one common level, otherwise red.
+   Modes 2 and 3 also turn red when something is already built there.
+3. `/footload` lists your saves (max 5), `/footload <name>` gives you a named rock as the tool. Hold it: the outline
+   follows your aim and view direction, R raises it (wraps back after 6 m), left click builds it.
+4. `/footdelete <name>` removes a save.
+
+Saves are in `carbon/data/FootprintTester.json`. The terrain thresholds are constants at the top of the plugin
+and in `FootLevels`; `powershell -File tools/test-footlevels.ps1` checks the level logic without a server.
