@@ -41,6 +41,32 @@ namespace Oxide.Plugins
             _harmony = new Harmony(HarmonyId);
             _harmony.Patch(AccessTools.PropertyGetter(typeof(BasePlayer), "currentCraftLevel"),
                 postfix: new HarmonyMethod(typeof(AdminChatCommands), nameof(CraftLevelPostfix)));
+
+            // Steam rejects tickets with NetworkIdentityFailure when a friend joins over the
+            // Tailscale IP instead of the public IP. Accept that one error for Tailscale peers only.
+            _harmony.Patch(AccessTools.Method(typeof(Auth_Steam), "ValidateConnecting"),
+                prefix: new HarmonyMethod(typeof(AdminChatCommands), nameof(SteamAuthPrefix)));
+        }
+
+        private static readonly System.Reflection.FieldInfo AuthWaitingList = AccessTools.Field(typeof(Auth_Steam), "waitingList");
+
+        private static void SteamAuthPrefix(ulong steamid, ref AuthResponse response)
+        {
+            if (response != AuthResponse.NetworkIdentityFailure) return;
+            var waiting = AuthWaitingList?.GetValue(null) as List<Network.Connection>;
+            var connection = waiting?.Find(c => c.userid == steamid);
+            if (connection == null || !IsTailscaleAddress(connection.ipaddress)) return;
+            Debug.LogWarning($"[AdminChatCommands] Steam NetworkIdentityFailure for {steamid} from Tailscale {connection.ipaddress} - accepted");
+            response = AuthResponse.OK;
+        }
+
+        // Tailscale hands out addresses from 100.64.0.0/10
+        private static bool IsTailscaleAddress(string address)
+        {
+            var parts = (address ?? "").Split(':')[0].Split('.');
+            int a, b;
+            return parts.Length == 4 && int.TryParse(parts[0], out a) && int.TryParse(parts[1], out b)
+                && a == 100 && b >= 64 && b <= 127;
         }
 
         private void Unload()
@@ -699,6 +725,7 @@ namespace Oxide.Plugins
             public int Order;               // index into Orders
             public bool Enabled;            // "Toggle Symmetry" keeps the centre but pauses copying
             public uint ContainerColour;    // locked container colour, 0 = not decided yet
+            public bool BgradeOn = true;    // BGRADE switch in the menu; keeps the chosen grade while off
 
             [Newtonsoft.Json.JsonIgnore]
             public Vector3 Center
@@ -759,13 +786,17 @@ namespace Oxide.Plugins
             return state;
         }
 
-        private GradeOption ChosenGrade(BuildState state)
+        // grade/skin the menu shows as selected, even while auto-upgrade is switched off
+        private GradeOption SelectedGrade(BuildState state)
         {
             List<GradeOption> skins;
             if (state.GradeType < 0 || !_skins.TryGetValue((BuildingGrade.Enum)state.GradeType, out skins)) return null;
             foreach (var option in skins) if (option.Skin == state.SkinId) return option;
             return skins[0];
         }
+
+        // grade/skin actually applied when placing
+        private GradeOption ChosenGrade(BuildState state) => state.BgradeOn ? SelectedGrade(state) : null;
 
         [ChatCommand("menu")]
         private void CmdMenu(BasePlayer player, string command, string[] args)
@@ -776,6 +807,102 @@ namespace Oxide.Plugins
         [ChatCommand("bgrade")]
         private void CmdBgrade(BasePlayer player, string command, string[] args) => CmdMenu(player, command, args);
 
+        // ---------- menu look (dark cards, like the usual build servers) ----------
+
+        private const string ColWindow = "0.07 0.08 0.12 0.98";
+        private const string ColCard = "0.11 0.12 0.18 1";
+        private const string ColTile = "0.16 0.17 0.25 1";
+        private const string ColAccent = "0.33 0.44 0.75 1";
+        private const string ColOn = "0.35 0.6 0.25 1";
+        private const string ColOff = "0.25 0.25 0.3 1";
+        private const string ColDanger = "0.45 0.15 0.15 1";
+        private const string ColText = "0.92 0.92 0.95 1";
+        private const string ColMuted = "0.6 0.62 0.7 1";
+
+        private static readonly Dictionary<BuildingGrade.Enum, string> GradeIcons = new Dictionary<BuildingGrade.Enum, string>
+        {
+            { BuildingGrade.Enum.Wood, "wood" },
+            { BuildingGrade.Enum.Stone, "stones" },
+            { BuildingGrade.Enum.Metal, "metal.fragments" },
+            { BuildingGrade.Enum.TopTier, "metal.refined" }
+        };
+
+        private static string F(float v) => v.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+        private static string Anchor(float x, float y) => F(x) + " " + F(y);
+
+        private static void Panel(CuiElementContainer ui, string parent, string name, string color, float x0, float y0, float x1, float y1)
+        {
+            ui.Add(new CuiPanel { Image = { Color = color }, RectTransform = { AnchorMin = Anchor(x0, y0), AnchorMax = Anchor(x1, y1) } }, parent, name);
+        }
+
+        private static void Text(CuiElementContainer ui, string parent, string text, int size, string color, TextAnchor align, float x0, float y0, float x1, float y1)
+        {
+            ui.Add(new CuiLabel
+            {
+                Text = { Text = text, FontSize = size, Align = align, Color = color },
+                RectTransform = { AnchorMin = Anchor(x0, y0), AnchorMax = Anchor(x1, y1) }
+            }, parent);
+        }
+
+        private static void Button(CuiElementContainer ui, string parent, string text, string command, string color, float x0, float y0, float x1, float y1, int size = 13)
+        {
+            ui.Add(new CuiButton
+            {
+                Button = { Command = command, Color = color },
+                Text = { Text = text, FontSize = size, Align = TextAnchor.MiddleCenter, Color = ColText },
+                RectTransform = { AnchorMin = Anchor(x0, y0), AnchorMax = Anchor(x1, y1) }
+            }, parent);
+        }
+
+        // green/grey switch like in the reference design
+        private static void Toggle(CuiElementContainer ui, string parent, string command, bool on, float x0, float y0, float x1, float y1)
+        {
+            float knob = (x1 - x0) * 0.42f;
+            Panel(ui, parent, null, on ? ColOn : ColOff, x0, y0, x1, y1);
+            Panel(ui, parent, null, on ? "0.6 0.9 0.45 1" : "0.6 0.6 0.65 1", on ? x1 - knob - 0.006f : x0 + 0.006f, y0 + 0.012f, on ? x1 - 0.006f : x0 + knob + 0.006f, y1 - 0.012f);
+            Button(ui, parent, "", command, "0 0 0 0", x0, y0, x1, y1);
+        }
+
+        private static string CardHeader(CuiElementContainer ui, string window, string name, string title, float x0, float x1)
+        {
+            string card = MenuUi + "." + name;
+            Panel(ui, window, card, ColCard, x0, 0.04f, x1, 0.88f);
+            Panel(ui, card, null, ColAccent, 0f, 0.995f, 1f, 1f);
+            Panel(ui, card, null, ColAccent, 0.04f, 0.928f, 0.055f, 0.948f);
+            Text(ui, card, title, 15, ColText, TextAnchor.MiddleLeft, 0.075f, 0.90f, 0.7f, 0.98f);
+            Panel(ui, card, null, "1 1 1 0.08", 0.04f, 0.885f, 0.96f, 0.888f);
+            return card;
+        }
+
+        private readonly Dictionary<ulong, Color[]> _palettes = new Dictionary<ulong, Color[]>();
+
+        // Container-style skins carry a colour palette on their skin prefab; colour index n is AllColours[n - 1].
+        private Color[] PaletteFor(GradeOption option)
+        {
+            if (option == null || option.Skin == 0) return null;
+            Color[] palette;
+            if (_palettes.TryGetValue(option.Skin, out palette)) return palette;
+            try
+            {
+                var construction = PrefabAttribute.server.Find<Construction>(StringPool.Get(FoundationPrefab));
+                foreach (var grade in construction.grades)
+                {
+                    if (grade == null || grade.gradeBase == null || grade.gradeBase.skin != option.Skin || grade.skinObject == null) continue;
+                    if (string.IsNullOrEmpty(grade.skinObject.resourcePath)) continue;
+                    var prefab = GameManager.server.FindPrefab(grade.skinObject.resourcePath);
+                    var detail = prefab != null ? prefab.GetComponent<ConstructionSkin_CustomDetail>() : null;
+                    if (detail != null && detail.ColourLookup != null) palette = detail.ColourLookup.AllColours;
+                    break;
+                }
+            }
+            catch (System.Exception e)
+            {
+                PrintWarning("Could not read colour palette for skin " + option.Skin + ": " + e.Message);
+            }
+            _palettes[option.Skin] = palette;
+            return palette;
+        }
+
         private void ShowMenu(BasePlayer player)
         {
             if (_grades.Count == 0) LoadGradeOptions();
@@ -783,68 +910,115 @@ namespace Oxide.Plugins
             SaveBuildStates(); // every menu change ends here, so this is the one save point
             CuiHelper.DestroyUi(player, MenuUi);
 
-            var chosen = ChosenGrade(state);
-            string gradeText = chosen == null ? "Aus" : _skins[chosen.Grade][0].Name;
-            string skinText = chosen == null ? "-" : (chosen.Skin == 0 ? "Standard" : chosen.Name + " (" + chosen.Skin + ")");
-            int shown = state.HasCenter && state.Orders.Count > 0 ? state.Orders[Mathf.Clamp(state.Order, 0, state.Orders.Count - 1)] : 0;
-            string symText = !state.HasCenter ? "Symmetry Not Set"
-                : state.Enabled ? "Normal " + shown + " Sided"
-                : "Symmetry Off\n(" + shown + " Sided)";
-
             var ui = new CuiElementContainer();
-            ui.Add(new CuiPanel
-            {
-                Image = { Color = "0.12 0.12 0.12 0.97" },
-                RectTransform = { AnchorMin = "0.30 0.22", AnchorMax = "0.70 0.78" },
-                CursorEnabled = true
-            }, "Overlay", MenuUi);
-            AddLabel(ui, "Bau-Menü", 0.93f, 0.99f, 16, "1 0.7 0 1");
-            AddButton(ui, "X", "menu.close", "0.92 0.93", "0.985 0.99", "0.6 0.2 0.2 1");
+            ui.Add(new CuiPanel { Image = { Color = "0 0 0 0.45" }, RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" }, CursorEnabled = true }, "Overlay", MenuUi);
+            const string window = MenuUi + ".Window";
+            Panel(ui, MenuUi, window, ColWindow, 0.17f, 0.2f, 0.83f, 0.82f);
+            Text(ui, window, "BAU-MENÜ", 20, ColText, TextAnchor.MiddleLeft, 0.025f, 0.91f, 0.5f, 0.99f);
+            Panel(ui, window, null, ColAccent, 0f, 0.905f, 1f, 0.908f);
+            Button(ui, window, "SCHLIESSEN  ✕", "menu.close", "0.13 0.14 0.2 1", 0.83f, 0.925f, 0.98f, 0.98f, 13);
 
-            // symmetry preview: outline of the base shape, blue marks for every symmetric side
-            const string preview = MenuUi + ".Preview";
-            ui.Add(new CuiPanel
-            {
-                Image = { Color = "0.18 0.18 0.18 1" },
-                RectTransform = { AnchorMin = "0.03 0.40", AnchorMax = "0.56 0.91" }
-            }, MenuUi, preview);
-            DrawSymmetryShape(ui, preview, state.HasCenter ? shown : 0, state.HasCenter && state.Enabled);
-            ui.Add(new CuiLabel
-            {
-                Text = { Text = symText, FontSize = 18, Align = TextAnchor.MiddleCenter, Color = "1 1 1 1" },
-                RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" }
-            }, preview);
-
-            AddButton(ui, "<", "menu.sym -1", "0.58 0.66", "0.66 0.91", "0.2 0.2 0.2 1");
-            AddButton(ui, ">", "menu.sym 1", "0.58 0.40", "0.66 0.65", "0.2 0.2 0.2 1");
-            AddButton(ui, "Set\nSymmetry", "menu.center", "0.68 0.75", "0.97 0.91", "0.2 0.2 0.2 1");
-            AddButton(ui, "Toggle\nSymmetry", "menu.toggle", "0.68 0.575", "0.97 0.735", state.HasCenter && state.Enabled ? "0.1 0.35 0.8 1" : "0.2 0.2 0.2 1");
-            AddButton(ui, "Delete\nSymmetry", "menu.delete", "0.68 0.40", "0.97 0.56", "0.2 0.2 0.2 1");
-            AddLabel(ui, state.HasCenter ? state.CenterInfo : "Stell dich ins Zentrum deiner Base und drück Set Symmetry", 0.31f, 0.38f, 11, "0.75 0.75 0.75 1", "0.03", "0.97");
-
-            AddSelector(ui, "Upgrade", gradeText, "menu.grade", 0.17f);
-            AddSelector(ui, "Skin", skinText, "menu.skin", 0.04f);
+            DrawBgradeCard(ui, window, state);
+            DrawSymmetryCard(ui, window, state);
             CuiHelper.AddUi(player, ui);
         }
 
-        // Draws a regular outline with dots (CUI has no rotated lines). Preview box is ~1.32x wider than tall.
-        private static void DrawSymmetryShape(CuiElementContainer ui, string parent, int sides, bool active)
+        private void DrawBgradeCard(CuiElementContainer ui, string window, BuildState state)
         {
-            const float aspect = 1.32f;
-            var vertices = new List<Vector2>();
-            if (sides == 2 || sides == 0)
+            string card = CardHeader(ui, window, "Bgrade", "BGRADE", 0.02f, 0.49f);
+            Toggle(ui, card, "menu.bgtoggle", state.BgradeOn, 0.80f, 0.915f, 0.95f, 0.965f);
+            var selected = SelectedGrade(state);
+
+            // material tiles
+            Text(ui, card, "BAUSTUFE", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.80f, 0.5f, 0.86f);
+            Text(ui, card, selected != null ? _skins[selected.Grade][0].Name : "-", 12, ColText, TextAnchor.MiddleRight, 0.5f, 0.80f, 0.95f, 0.86f);
+            float tileW = 0.9f / Mathf.Max(_grades.Count, 1);
+            for (int i = 0; i < _grades.Count; i++)
             {
-                // 2-sided: wide rectangle; not set: plain square
-                float hx = sides == 2 ? 0.42f : 0.36f / aspect;
-                float hy = sides == 2 ? 0.30f : 0.36f;
-                vertices.Add(new Vector2(0.5f - hx, 0.5f + hy));
-                vertices.Add(new Vector2(0.5f + hx, 0.5f + hy));
-                vertices.Add(new Vector2(0.5f + hx, 0.5f - hy));
-                vertices.Add(new Vector2(0.5f - hx, 0.5f - hy));
+                var grade = _grades[i];
+                bool active = selected != null && selected.Grade == grade;
+                float x0 = 0.05f + i * tileW, x1 = x0 + tileW - 0.015f;
+                Panel(ui, card, null, active ? ColAccent : ColTile, x0, 0.60f, x1, 0.79f);
+                string tile = card + ".Grade" + i;
+                Panel(ui, card, tile, ColTile, x0 + 0.006f, 0.61f, x1 - 0.006f, 0.78f);
+                string shortname;
+                var def = GradeIcons.TryGetValue(grade, out shortname) ? ItemManager.FindItemDefinition(shortname) : null;
+                if (def != null)
+                    ui.Add(new CuiElement
+                    {
+                        Parent = tile,
+                        Components = { new CuiImageComponent { ItemId = def.itemid }, new CuiRectTransformComponent { AnchorMin = "0.15 0.12", AnchorMax = "0.85 0.88" } }
+                    });
+                else Text(ui, tile, grade.ToString(), 11, ColText, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+                Button(ui, card, "", "menu.gradeset " + (int)grade, "0 0 0 0", x0, 0.60f, x1, 0.79f);
             }
-            else if (sides == 4)
+
+            // skins of the selected material
+            Text(ui, card, "SKIN", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.52f, 0.5f, 0.58f);
+            if (selected != null)
             {
-                float hy = 0.38f, hx = hy / aspect;
+                var skins = _skins[selected.Grade];
+                for (int i = 0; i < skins.Count && i < 6; i++)
+                {
+                    int col = i % 3, row = i / 3;
+                    float x0 = 0.05f + col * 0.3f, y1 = 0.51f - row * 0.1f;
+                    bool active = skins[i].Skin == selected.Skin;
+                    Button(ui, card, skins[i].Skin == 0 ? "Standard" : skins[i].Name, "menu.skinset " + skins[i].Skin,
+                        active ? ColAccent : ColTile, x0, y1 - 0.085f, x0 + 0.285f, y1, 11);
+                }
+            }
+            else Text(ui, card, "Erst eine Baustufe wählen", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.42f, 0.95f, 0.5f);
+
+            // container colours, only for skins that have a palette
+            var palette = PaletteFor(selected);
+            Text(ui, card, "FARBE", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.22f, 0.5f, 0.28f);
+            if (palette != null && palette.Length > 0)
+            {
+                float sw = Mathf.Min(0.9f / palette.Length, 0.09f);
+                for (int i = 0; i < palette.Length; i++)
+                {
+                    uint index = (uint)(i + 1);
+                    float x0 = 0.05f + i * sw, x1 = x0 + sw - 0.01f;
+                    var c = palette[i];
+                    if (state.ContainerColour == index) Panel(ui, card, null, "1 1 1 1", x0 - 0.004f, 0.085f, x1 + 0.004f, 0.215f);
+                    Panel(ui, card, null, F(c.r) + " " + F(c.g) + " " + F(c.b) + " 1", x0, 0.095f, x1, 0.205f);
+                    Button(ui, card, "", "menu.colour " + index, "0 0 0 0", x0, 0.095f, x1, 0.205f);
+                }
+            }
+            else Text(ui, card, "Dieser Skin hat keine Farben", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.12f, 0.95f, 0.2f);
+        }
+
+        private void DrawSymmetryCard(CuiElementContainer ui, string window, BuildState state)
+        {
+            string card = CardHeader(ui, window, "Symmetry", "SYMMETRIE", 0.51f, 0.98f);
+            Toggle(ui, card, "menu.toggle", state.HasCenter && state.Enabled, 0.80f, 0.915f, 0.95f, 0.965f);
+
+            int shown = state.HasCenter && state.Orders.Count > 0 ? state.Orders[Mathf.Clamp(state.Order, 0, state.Orders.Count - 1)] : 0;
+            Panel(ui, card, null, state.HasCenter ? ColOn : ColOff, 0.05f, 0.825f, 0.07f, 0.855f);
+            Text(ui, card, state.HasCenter ? (state.Enabled ? "Aktiv" : "Pausiert") : "Nicht gesetzt", 13, ColText, TextAnchor.MiddleLeft, 0.09f, 0.81f, 0.95f, 0.87f);
+
+            // preview with arrows to step through the symmetries this base allows
+            const string preview = MenuUi + ".Preview";
+            Panel(ui, card, preview, "0.08 0.09 0.13 1", 0.16f, 0.36f, 0.84f, 0.80f);
+            DrawSymmetryShape(ui, preview, state.HasCenter ? shown : 0, state.HasCenter && state.Enabled, 1.6f);
+            Text(ui, preview, !state.HasCenter ? "Symmetry Not Set" : "Normal " + shown + " Sided", 17, ColText, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+            Button(ui, card, "◀", "menu.sym -1", ColTile, 0.05f, 0.36f, 0.14f, 0.80f, 16);
+            Button(ui, card, "▶", "menu.sym 1", ColTile, 0.86f, 0.36f, 0.95f, 0.80f, 16);
+
+            Text(ui, card, state.HasCenter ? state.CenterInfo : "Stell dich ins Zentrum deiner Base und setz die Symmetrie.", 11, ColMuted, TextAnchor.MiddleCenter, 0.05f, 0.27f, 0.95f, 0.35f);
+            Button(ui, card, "SET SYMMETRY", "menu.center", ColAccent, 0.05f, 0.15f, 0.95f, 0.25f, 14);
+            Button(ui, card, "DELETE SYMMETRY", "menu.delete", ColDanger, 0.05f, 0.04f, 0.95f, 0.13f, 13);
+        }
+
+        // Draws a regular outline with dots (CUI has no rotated lines). aspect = preview width / height on screen.
+        private static void DrawSymmetryShape(CuiElementContainer ui, string parent, int sides, bool active, float aspect)
+        {
+            var vertices = new List<Vector2>();
+            if (sides == 2 || sides == 0 || sides == 4)
+            {
+                // 2-sided: wide rectangle; 4-sided and not set: square
+                float hy = sides == 2 ? 0.30f : 0.36f;
+                float hx = sides == 2 ? 0.40f : hy / aspect;
                 vertices.Add(new Vector2(0.5f - hx, 0.5f + hy));
                 vertices.Add(new Vector2(0.5f + hx, 0.5f + hy));
                 vertices.Add(new Vector2(0.5f + hx, 0.5f - hy));
@@ -852,7 +1026,7 @@ namespace Oxide.Plugins
             }
             else
             {
-                const float radius = 0.42f;
+                const float radius = 0.40f;
                 for (int i = 0; i < sides; i++)
                 {
                     float angle = (90f - 360f * i / sides) * Mathf.Deg2Rad;
@@ -862,7 +1036,7 @@ namespace Oxide.Plugins
 
             int every = sides > 0 ? vertices.Count / sides : int.MaxValue; // rectangle: every 2nd edge for 2-sided
             const int steps = 22;
-            const float dot = 0.009f;
+            const float dot = 0.008f;
             for (int e = 0; e < vertices.Count; e++)
             {
                 Vector2 a = vertices[e], b = vertices[(e + 1) % vertices.Count];
@@ -873,46 +1047,10 @@ namespace Oxide.Plugins
                     bool blue = highlighted && t >= 0.08f && t <= 0.5f;
                     float w = blue ? dot * 2.2f : dot;
                     Vector2 p = Vector2.Lerp(a, b, t);
-                    ui.Add(new CuiPanel
-                    {
-                        Image = { Color = blue ? "0.1 0.45 1 1" : (sides == 0 ? "1 1 1 0.35" : "1 1 1 0.9") },
-                        RectTransform =
-                        {
-                            AnchorMin = (p.x - w / 2f) + " " + (p.y - w * aspect / 2f),
-                            AnchorMax = (p.x + w / 2f) + " " + (p.y + w * aspect / 2f)
-                        }
-                    }, parent);
+                    Panel(ui, parent, null, blue ? "0.25 0.5 1 1" : (sides == 0 ? "1 1 1 0.3" : "1 1 1 0.85"),
+                        p.x - w / 2f, p.y - w * aspect / 2f, p.x + w / 2f, p.y + w * aspect / 2f);
                 }
             }
-        }
-
-        private static void AddLabel(CuiElementContainer ui, string text, float yMin, float yMax, int size, string color, string xMin = "0", string xMax = "1")
-        {
-            ui.Add(new CuiLabel
-            {
-                Text = { Text = text, FontSize = size, Align = TextAnchor.MiddleCenter, Color = color },
-                RectTransform = { AnchorMin = xMin + " " + yMin, AnchorMax = xMax + " " + yMax }
-            }, MenuUi);
-        }
-
-        private static void AddButton(CuiElementContainer ui, string text, string command, string min, string max, string color)
-        {
-            ui.Add(new CuiButton
-            {
-                Button = { Command = command, Color = color },
-                Text = { Text = text, FontSize = 14, Align = TextAnchor.MiddleCenter, Color = "1 1 1 1" },
-                RectTransform = { AnchorMin = min, AnchorMax = max }
-            }, MenuUi);
-        }
-
-        // "Name   <  value  >"
-        private static void AddSelector(CuiElementContainer ui, string title, string value, string command, float yMin)
-        {
-            float yMax = yMin + 0.11f;
-            AddLabel(ui, title, yMin, yMax, 14, "0.9 0.9 0.9 1", "0.03", "0.3");
-            AddButton(ui, "<", command + " -1", "0.32 " + yMin, "0.42 " + yMax, "0.25 0.25 0.25 1");
-            AddLabel(ui, value, yMin, yMax, 14, "1 1 1 1", "0.43", "0.86");
-            AddButton(ui, ">", command + " 1", "0.87 " + yMin, "0.97 " + yMax, "0.25 0.25 0.25 1");
         }
 
         private static int Cycle(int value, int delta, int min, int max)
@@ -928,32 +1066,54 @@ namespace Oxide.Plugins
             return player != null && HasBuffs(player) ? player : null;
         }
 
-        [ConsoleCommand("menu.grade")]
-        private void ConMenuGrade(ConsoleSystem.Arg arg)
+        [ConsoleCommand("menu.bgtoggle")]
+        private void ConMenuBgToggle(ConsoleSystem.Arg arg)
         {
             var player = MenuPlayer(arg);
             if (player == null) return;
             var state = StateOf(player);
-            if (_grades.Count == 0) LoadGradeOptions();
-            int index = state.GradeType < 0 ? -1 : _grades.IndexOf((BuildingGrade.Enum)state.GradeType);
-            index = Cycle(index, arg.GetInt(0, 1), -1, _grades.Count - 1);
-            state.GradeType = index < 0 ? -1 : (int)_grades[index];
-            state.SkinId = 0;
+            state.BgradeOn = !state.BgradeOn;
+            if (state.BgradeOn && state.GradeType < 0 && _grades.Count > 0) state.GradeType = (int)_grades[0];
             ShowMenu(player);
         }
 
-        [ConsoleCommand("menu.skin")]
-        private void ConMenuSkin(ConsoleSystem.Arg arg)
+        [ConsoleCommand("menu.gradeset")]
+        private void ConMenuGradeSet(ConsoleSystem.Arg arg)
         {
             var player = MenuPlayer(arg);
             if (player == null) return;
             var state = StateOf(player);
-            var chosen = ChosenGrade(state);
-            if (chosen != null)
-            {
-                var skins = _skins[chosen.Grade];
-                state.SkinId = skins[Cycle(skins.IndexOf(chosen), arg.GetInt(0, 1), 0, skins.Count - 1)].Skin;
-            }
+            int grade = arg.GetInt(0, -1);
+            if (!_skins.ContainsKey((BuildingGrade.Enum)grade)) return;
+            if (state.GradeType != grade) state.SkinId = 0;
+            state.GradeType = grade;
+            state.BgradeOn = true;
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.skinset")]
+        private void ConMenuSkinSet(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            var selected = SelectedGrade(state);
+            ulong skin;
+            if (selected == null || !ulong.TryParse(arg.GetString(0, ""), out skin)) return;
+            foreach (var option in _skins[selected.Grade]) if (option.Skin == skin) state.SkinId = skin;
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.colour")]
+        private void ConMenuColour(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            var palette = PaletteFor(SelectedGrade(state));
+            uint index = (uint)arg.GetInt(0, 0);
+            if (palette == null || index < 1 || index > palette.Length) return;
+            state.ContainerColour = index;
             ShowMenu(player);
         }
 
@@ -1245,6 +1405,7 @@ namespace Oxide.Plugins
         // Order: colour chosen in the game's settings, else the colour most of this building already has, else the locked one.
         private static uint ResolveColour(BasePlayer player, BuildingBlock block, BuildState state, ulong skin)
         {
+            if (state.ContainerColour > 0) return state.ContainerColour; // picked in the menu or locked earlier
             uint fromSettings = BuildingBlock.GetShippingContainerBlockColourForPlayer(player);
             if (fromSettings > 0) return fromSettings;
             var building = block.GetBuilding();

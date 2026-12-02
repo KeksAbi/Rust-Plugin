@@ -45,6 +45,14 @@ Type `/help` in game for the full list. Highlights:
 - `/clear [radius]` removes every building (blocks plus attached doors, TCs, boxes) within the radius in foundations
   (default 80 = 240 m)
 
+## Friends joining over Tailscale
+
+Without port forwarding, friends can join through [Tailscale](https://tailscale.com): `client.connect <host Tailscale IP>:28015`.
+Steam rejects such joins with `NetworkIdentityFailure` (the ticket names the Tailscale IP, not the public one);
+the plugin accepts that one error, and only for addresses in 100.64.0.0/10. With a `file:///` levelurl, clients
+cannot download the map: they need the same `.map` file in `<Rust client>\maps\`, named like the host's cached
+copy (`<mapname>_<hash>.map`).
+
 Menu choices are stored in `carbon/data/AdminChatCommands_Build.json` and survive reloads and restarts.
 
 ## Footprint Tester (`plugins/FootprintTester.cs`, admins)
