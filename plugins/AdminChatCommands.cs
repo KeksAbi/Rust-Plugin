@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.12.0")]
+    [Info("Admin Chat Commands", "Alex", "1.12.1")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -126,25 +126,32 @@ namespace Oxide.Plugins
         private void CmdHelp(BasePlayer player, string command, string[] args)
         {
             if (!IsAllowed(player)) return;
+            string mode = HasBuffs(player) ? "<color=#7ed957>Creative AN</color>" : "<color=#ff6b6b>Legit</color>";
             SendReply(player,
-                "<color=#ffb400>Admin-Befehle</color>\n" +
-                "/creative - Admin-Buffs an/aus (legit spielen)\n" +
-                "/noclip - Fliegen an/aus\n" +
-                "/god - God Mode an/aus\n" +
-                "/heal - Leben, Essen, Wasser auffüllen\n" +
-                "/unlockall - alle Blueprints freischalten\n" +
-                "/giveadmin [SteamID] - Admin vergeben\n" +
-                "/adminlist - alle Admins anzeigen\n" +
-                "/save - Server sofort speichern\n" +
-                "/merge - eigene Bauteile im Umkreis von 40 m mit dem Gebäude unter dir verbinden\n" +
-                "/farbe - alle Container-Teile der Base auf eine Farbe bringen\n" +
-                "/time [hh:mm] - Uhrzeit setzen, z. B. /time 10:00\n" +
-                "/help - diese Liste\n" +
-                "Marker auf der Map setzen - Teleport dorthin\n" +
-                "/menu oder mittlere Maustaste (Hammer/Bauplan) - Bau-Menü: Upgrade, Skin, Symmetrie\n" +
-                "Hammer + R - Gebäudeteil vor dir entfernen (10 m)\n" +
-                "Mit Buffs automatisch: Insta-Craft, Craften und Bauen gratis, keine Workbench nötig, unendlich Munition, alle Blueprints");
+                "<size=16><color=#ffb400>Admin-Befehle</color></size>   Modus: " + mode + "\n" +
+                Section("Spieler") +
+                HelpLine("/creative", "Admin-Buffs an/aus (legit spielen)") +
+                HelpLine("/noclip", "Fliegen an/aus") +
+                HelpLine("/god", "God Mode an/aus") +
+                HelpLine("/heal", "Leben, Essen, Wasser auffüllen") +
+                HelpLine("/unlockall", "alle Blueprints freischalten") +
+                Section("Bauen") +
+                HelpLine("/menu", "Bau-Menü (auch mittlere Maustaste mit Hammer/Bauplan)") +
+                HelpLine("Hammer + R", "Bauteil vor dir entfernen (10 m)") +
+                HelpLine("/farbe", "Container-Teile auf eine Farbe bringen") +
+                HelpLine("/merge", "eigene Bauteile (40 m) zu einem Gebäude verbinden") +
+                HelpLine("Map-Marker", "Teleport dorthin") +
+                Section("Server") +
+                HelpLine("/time hh:mm", "Uhrzeit setzen, z. B. /time 10:00") +
+                HelpLine("/save", "sofort speichern") +
+                HelpLine("/giveadmin Name", "Admin vergeben (Steam-Name, Link oder ID)") +
+                HelpLine("/adminlist", "alle Admins anzeigen") +
+                "\n<size=11><color=#9a9a9a>Im Creative automatisch: Insta-Craft, gratis Craften und Bauen, keine Workbench, unendlich Munition</color></size>");
         }
+
+        private static string Section(string title) => "\n<color=#4fa3ff>" + title + "</color>\n";
+
+        private static string HelpLine(string command, string text) => "  <color=#ffd966>" + command + "</color>  <color=#cfcfcf>" + text + "</color>\n";
 
         [ChatCommand("creative")]
         private void CmdCreative(BasePlayer player, string command, string[] args)
