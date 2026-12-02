@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Footprint Tester", "Alex", "1.3.0")]
+    [Info("Footprint Tester", "Alex", "1.4.0")]
     [Description("Save the foundation footprint of a base and test-place it anywhere with a preview")]
     public class FootprintTester : RustPlugin
     {
@@ -14,7 +14,7 @@ namespace Oxide.Plugins
 
         private const int MaxSaves = 5;
         private const float AimRange = 80f;
-        private const float StandOut = 0.75f;         // lowest foundation top above the aimed point; must stay above BuriedLimit * VisibleHeight
+        private const float StandOut = 0.75f;         // lowest foundation top above the aimed point
         private const float RaiseStep = 0.25f;        // menu höher/tiefer moves the preview by this much
         private const float RaiseMax = 6f;            // up or down
         private const float NudgeMove = 0.5f;         // menu vor/zurück/links/rechts moves the preview by this much (m)
@@ -23,14 +23,15 @@ namespace Oxide.Plugins
         private const string ModeTag = " | Modus ";
         private const float AreaMargin = 0.5f;        // tolerance around the pos1/pos2 rectangle
         private const float AreaHeight = 9f;          // foundations this far above/below pos1/pos2 still count
-        private const float PreviewInterval = 0.15f;
+        private const float PreviewInterval = 0.5f;   // a moving preview is recalculated at most this often
+        private const float StillRedraw = 3f;         // a preview that did not move is only redrawn this often
+        private const int MaxReasonLabels = 12;       // red foundations that get their own reason label
         private const float SelectionInterval = 1f;
         private const string ToolItem = "rock";       // the held item; not hammer/planner, those have their own binds
         private const string ToolPrefix = "Footprint: ";
         private const int SnapDefault = 20;           // snap search radius in foundations
         private const int SnapMax = 100;
-        private const int FillLines = 5;              // a foundation is filled with FillLines - 1 lines
-        private const int NoBuildEvery = 4;           // no-build boxes are redrawn every 4th preview tick
+        private const int FillLines = 3;              // a foundation is filled with FillLines - 1 lines
         private const float NoBuildRange = 60f;
         private const float SnapGrid = 12f;           // coarse snap grid has about 2 * 12 + 1 points per side
 
@@ -76,8 +77,11 @@ namespace Oxide.Plugins
         private class PreviewState
         {
             public float Raise, Turn, Right, Forward; // nudges from the menu
-            public int Tick;
             public int SnapRadius = SnapDefault;
+            public float Tolerance = FootLevels.DefaultTolerance; // share of a foundation's top that may be under ground
+            public string LastKey;                    // aim, view and settings of the last calculated preview
+            public Plan LastPlan;
+            public float NextDraw;
         }
 
         // ---------- setup ----------
@@ -146,6 +150,7 @@ namespace Oxide.Plugins
                 case "load": Load(player, rest, args.Length > 2 ? args[2] : null); break;
                 case "delete": Delete(player, rest); break;
                 case "snap": SnapBuild(player, rest); break;
+                case "tol": SetTolerance(player, rest); break;
                 default: Usage(player); break;
             }
         }
@@ -179,6 +184,7 @@ namespace Oxide.Plugins
                 "    Modus: 1 = ignoriert Terrain, 2 = passt Höhe an (Standard), 3 = nur eben\n" +
                 "<color=#ffd966>/footdelete Name</color>  löschen (max. " + MaxSaves + " gespeichert)\n" +
                 "<color=#ffd966>/foot snap [1-" + SnapMax + "]</color>  mit Werkzeug: besten Platz im Umkreis suchen und sofort bauen (Standard " + SnapDefault + ")\n" +
+                "<color=#ffd966>/foot tol 0-100</color>  wie viel % der Oberfläche einer Foundation im Boden sein darf (Standard 20)\n" +
                 "    Mausrad-Klick mit Werkzeug = Menü: Modus, drehen, schieben, Höhe, Snap\n" +
                 "<color=#ffd966>/foot cancel</color>  Auswahl abbrechen");
         }
@@ -441,8 +447,11 @@ namespace Oxide.Plugins
             else Place(player, fp, mode, PreviewOf(player));
         }
 
+        // The plan is only recalculated when aim, view or a setting changed (at most every PreviewInterval);
+        // a still preview is just redrawn every StillRedraw seconds. Keeps raycasts and draw commands low.
         private void PreviewTick()
         {
+            float now = Time.realtimeSinceStartup;
             foreach (var player in BasePlayer.activePlayerList)
             {
                 if (player == null || !player.IsAdmin) continue;
@@ -450,16 +459,49 @@ namespace Oxide.Plugins
                 var fp = HeldFootprint(player, out mode);
                 if (fp == null) continue;
                 var state = PreviewOf(player);
-                var plan = MakePlan(player, fp, mode, state, null);
+                Vector3 aim;
+                Quaternion rotation;
+                if (!BaseAim(player, state, out aim, out rotation)) continue;
+                string key = string.Format("{0}|{1}|{2:0}|{3:0}|{4:0}|{5:0}|{6}|{7}|{8}|{9}|{10}", fp.Name, mode, aim.x * 2f, aim.y * 2f, aim.z * 2f,
+                    rotation.eulerAngles.y / 3f, state.Turn, state.Right, state.Forward, state.Raise, state.Tolerance);
+                bool moved = key != state.LastKey || state.LastPlan == null;
+                if (!moved && now < state.NextDraw) continue;
+                if (moved)
+                {
+                    state.LastPlan = MakePlan(player, fp, mode, state, null);
+                    state.LastKey = key;
+                }
+                var plan = state.LastPlan;
                 if (plan == null) continue;
-                DrawPlan(player, fp, plan, PreviewInterval + 0.05f);
+                // a moving preview gets short-lived lines, a still one lines that last until the next redraw
+                float duration = (moved ? PreviewInterval : StillRedraw) + 0.1f;
+                state.NextDraw = now + (moved ? PreviewInterval : StillRedraw);
+                DrawPlan(player, fp, plan, duration);
                 bool blocked = plan.Status == FootLevels.Status.Blocked;
-                string text = fp.Name + "  Modus " + mode + "  (Mausrad-Klick = Menü)\n" +
-                    (blocked ? "geht nicht: " + plan.Reason : plan.BadCount > 0 ? plan.BadCount + " rot: passen nicht ins Gelände, werden trotzdem gebaut" : "alles passt") +
-                    "\n<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> 2+ Stufen  <color=#ff3020>rot</color> passt nicht";
-                player.SendConsoleCommand("ddraw.text", PreviewInterval + 0.05f, blocked ? Red : Color.white, plan.Centre + Vector3.up * 3f, text);
-                if (state.Tick++ % NoBuildEvery == 0) DrawNoBuild(player, plan.Ring, NoBuildEvery * PreviewInterval + 0.05f);
+                string text = fp.Name + "  Modus " + mode + "  im Boden max. " + Mathf.RoundToInt(state.Tolerance * 100f) + "%  (Mausrad-Klick = Menü)\n" +
+                    (blocked ? "geht nicht: " + plan.Reason + "\n" : "") +
+                    (plan.BadCount > 0 ? plan.BadCount + " rot: " + ReasonSummary(plan) : "alles passt") +
+                    "\n<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> 2+ Stufen  <color=#ff3020>rot</color> Problem (Grund steht drüber)";
+                player.SendConsoleCommand("ddraw.text", duration, blocked ? Red : Color.white, plan.Centre + Vector3.up * 3f, text);
+                DrawNoBuild(player, plan.Ring, duration);
             }
+        }
+
+        // "2x No-Build-Zone, 3x zu tief im Boden" from the per-foundation reasons
+        private static string ReasonSummary(Plan plan)
+        {
+            var counts = new Dictionary<string, int>();
+            foreach (var why in plan.Why)
+            {
+                if (why == null) continue;
+                string kind = why.StartsWith("zu tief") ? "zu tief im Boden" : why;
+                int c;
+                counts.TryGetValue(kind, out c);
+                counts[kind] = c + 1;
+            }
+            var parts = new List<string>();
+            foreach (var pair in counts) parts.Add(pair.Value + "x " + pair.Key);
+            return string.Join(", ", parts.ToArray());
         }
 
         private class Plan
@@ -469,6 +511,7 @@ namespace Oxide.Plugins
             public List<Vector3> CupboardPositions = new List<Vector3>();
             public List<Quaternion> CupboardRotations = new List<Quaternion>();
             public bool[] Bad;                         // per foundation: does not fit the ground or cannot go there
+            public string[] Why;                       // per foundation: why it is red, else null
             public int BadCount;
             public int[] Levels;                       // per foundation: half-wall steps up or down
             public Vector3 Ring;                        // the aimed point with the nudges
@@ -498,10 +541,15 @@ namespace Oxide.Plugins
             return true;
         }
 
-        // ground under every foundation's corners and centre, plus each foundation's top at level 0;
-        // fast = terrain heightmap only (snap search), otherwise raycasts that also see rocks and cliffs
+        private static readonly float[] SampleRings = { 0.5f, 0.95f };
+
+        // Ground heights spread over each foundation's top surface: the centre plus points halfway and almost at
+        // every corner (9 for a square), so "buried" is the share of the surface under the ground. Each
+        // foundation's top at level 0 goes to tops. fast = terrain heightmap at centre and corners (snap search),
+        // otherwise raycasts that also see rocks and cliffs.
         private void SampleGround(Footprint fp, Vector3 aim, Quaternion rotation, float raise, bool fast, float[][] grounds, float[] tops)
         {
+            var samples = new List<float>();
             for (int i = 0; i < fp.Foundations.Count; i++)
             {
                 var p = fp.Foundations[i];
@@ -509,22 +557,27 @@ namespace Oxide.Plugins
                 tops[i] = pivot.y + p.Top;
                 var q = rotation * Quaternion.Euler(0f, p.Yaw, 0f);
                 int corners = p.Corners.Count / 2;
-                var samples = new float[corners + 1];
+                var cornerPoints = new Vector3[corners];
                 Vector3 sum = Vector3.zero;
                 for (int c = 0; c < corners; c++)
                 {
-                    Vector3 corner = pivot + q * new Vector3(p.Corners[2 * c], 0f, p.Corners[2 * c + 1]);
-                    sum += corner;
-                    samples[c] = fast ? TerrainMeta.HeightMap.GetHeight(corner) : GroundAt(corner);
+                    cornerPoints[c] = pivot + q * new Vector3(p.Corners[2 * c], 0f, p.Corners[2 * c + 1]);
+                    sum += cornerPoints[c];
                 }
                 Vector3 centre = corners > 0 ? sum / corners : pivot;
-                samples[corners] = fast ? TerrainMeta.HeightMap.GetHeight(centre) : GroundAt(centre);
-                grounds[i] = samples;
+                samples.Clear();
+                samples.Add(fast ? TerrainMeta.HeightMap.GetHeight(centre) : GroundAt(centre));
+                foreach (var corner in cornerPoints)
+                {
+                    if (fast) { samples.Add(TerrainMeta.HeightMap.GetHeight(corner)); continue; }
+                    foreach (float t in SampleRings) samples.Add(GroundAt(Vector3.Lerp(centre, corner, t)));
+                }
+                grounds[i] = samples.ToArray();
             }
         }
 
-        // Every foundation is judged on its own: red when it does not fit the ground at its level (more than half
-        // buried or floating) or sits in a no-build zone. Terrain never stops a build; modes 2 and 3 only refuse
+        // Every foundation is judged on its own: red when it floats, when more of its top surface than the
+        // tolerance is under the ground, or when it sits in a no-build zone. Terrain never stops a build; modes 2 and 3 only refuse
         // no-build zones and spots where something is already built.
         private Plan MakePlan(BasePlayer player, Footprint fp, int mode, PreviewState state, Snap snap)
         {
@@ -534,7 +587,8 @@ namespace Oxide.Plugins
             float raise = state.Raise;
             int count = fp.Foundations.Count;
             var levels = new int[count];
-            var plan = new Plan { Ring = aim, Bad = new bool[count], Levels = levels };
+            var plan = new Plan { Ring = aim, Bad = new bool[count], Why = new string[count], Levels = levels };
+            float tolerance = state.Tolerance;
             if (snap != null) aim = snap.Point;
             var grounds = new float[count][];
             var tops = new float[count];
@@ -546,7 +600,7 @@ namespace Oxide.Plugins
                 plan.Status = FootLevels.Status.Forced;
             }
             else if (mode == 1) plan.Status = FootLevels.Status.Free;
-            else plan.Status = FootLevels.Pick(grounds, tops, mode, levels);
+            else plan.Status = FootLevels.Pick(grounds, tops, mode, tolerance, levels);
 
             Vector3 centre = Vector3.zero;
             for (int i = 0; i < count; i++)
@@ -557,17 +611,23 @@ namespace Oxide.Plugins
                 plan.Positions.Add(pivot);
                 plan.Rotations.Add(q);
                 centre += pivot + Vector3.up * p.Top;
-                plan.Bad[i] = !FootLevels.Fits(grounds[i], tops[i] + levels[i] * FootLevels.Step);
-                string reason = InNoBuildZone(pivot, q, p) ? "No-Build-Zone" : null;
-                if (reason == null && mode != 1 && snap == null && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) reason = "da steht schon etwas";
-                if (reason != null)
+                float top = tops[i] + levels[i] * FootLevels.Step;
+                float buried = FootLevels.Buried(grounds[i], top);
+                string why = FootLevels.FloatExcess(grounds[i], top) > 0f ? "schwebt"
+                    : buried > tolerance + 0.0001f ? "zu tief " + Mathf.RoundToInt(buried * 100f) + "%" : null;
+                string blocker = InNoBuildZone(pivot, q, p) ? "No-Build-Zone" : null;
+                if (blocker == null && mode != 1 && snap == null && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) blocker = "schon bebaut";
+                if (blocker != null)
                 {
-                    plan.Bad[i] = true;
-                    if (mode != 1 && snap == null) { plan.Status = FootLevels.Status.Blocked; plan.Reason = reason; }
+                    why = blocker;
+                    if (mode != 1 && snap == null) plan.Status = FootLevels.Status.Blocked;
                 }
+                plan.Why[i] = why;
+                plan.Bad[i] = why != null;
                 if (plan.Bad[i]) plan.BadCount++;
             }
             plan.Centre = centre / Mathf.Max(1, count);
+            if (plan.Status == FootLevels.Status.Blocked) plan.Reason = BlockerSummary(plan);
             foreach (var tc in fp.Cupboards)
             {
                 plan.CupboardPositions.Add(plan.Positions[tc.Support] + rotation * new Vector3(tc.X, tc.Y, tc.Z));
@@ -617,7 +677,7 @@ namespace Oxide.Plugins
         // Ranking: fewest foundations that do not fit on one common level (floating counts most), then the least
         // burying, then the nearest to the aim. Every land spot outside no-build zones counts, so on land there is
         // always a result.
-        private Snap FindSnap(Footprint fp, Vector3 aim, Quaternion rotation, float raise, int radiusFoundations)
+        private Snap FindSnap(Footprint fp, Vector3 aim, Quaternion rotation, float raise, int radiusFoundations, float tolerance)
         {
             float radius = radiusFoundations * 3f;
             float step = Mathf.Max(FootLevels.Step, radius / SnapGrid);
@@ -644,7 +704,7 @@ namespace Oxide.Plugins
                     SampleGround(fp, point, rotation, raise, true, grounds, tops);
                     int bad;
                     float cost;
-                    int level = FootLevels.CommonLevel(grounds, tops, out bad, out cost);
+                    int level = FootLevels.CommonLevel(grounds, tops, tolerance, out bad, out cost);
                     float score = bad * 1000000f + cost * 1000f + fromAim;
                     if (score < bestScore)
                     {
@@ -677,7 +737,7 @@ namespace Oxide.Plugins
             Vector3 aim;
             Quaternion rotation;
             if (!BaseAim(player, state, out aim, out rotation)) { SendReply(player, "Schau auf den Boden (max. " + AimRange + " m)."); return; }
-            var snap = FindSnap(fp, aim, rotation, state.Raise, radius);
+            var snap = FindSnap(fp, aim, rotation, state.Raise, radius, state.Tolerance);
             if (snap == null) { SendReply(player, "Im Umkreis von " + radius + " Foundations gibt es kein Land außerhalb von No-Build-Zonen."); return; }
             var plan = MakePlan(player, fp, mode, state, snap);
             if (plan == null) return;
@@ -685,17 +745,24 @@ namespace Oxide.Plugins
             Line(player, 6f, Cyan, aim + Vector3.up * 0.3f, snap.Point + Vector3.up * 0.3f);
             player.SendConsoleCommand("ddraw.sphere", 6f, Cyan, snap.Point + Vector3.up * 0.3f, 0.6f);
             int placed = Build(player, fp, plan);
+            state.LastKey = null; // the preview recalculates once, now with the new buildings
             SendReply(player, placed + " Foundations gesnappt und gebaut, " + Dist2D(aim, snap.Point).ToString("0") + " m vom Zielpunkt" +
-                (plan.BadCount > 0 ? ", " + plan.BadCount + " davon passen nicht ganz ins Gelände (rot)." : ", alles auf einer Ebene."));
+                (plan.BadCount > 0 ? ". Rot: " + ReasonSummary(plan) + "." : ", alles auf einer Ebene."));
         }
 
         private void Place(BasePlayer player, Footprint fp, int mode, PreviewState state)
         {
             var plan = MakePlan(player, fp, mode, state, null);
             if (plan == null) { SendReply(player, "Schau auf den Boden (max. " + AimRange + " m)."); return; }
-            if (plan.Status == FootLevels.Status.Blocked) { SendReply(player, "Hier geht's nicht: " + plan.Reason + "."); return; }
+            if (plan.Status == FootLevels.Status.Blocked)
+            {
+                DrawPlan(player, fp, plan, 6f);
+                SendReply(player, "Hier geht's nicht: " + plan.Reason + ". Die roten Foundations zeigen wo.");
+                return;
+            }
             int placed = Build(player, fp, plan);
-            SendReply(player, placed + " Foundations gebaut" + (plan.BadCount > 0 ? ", " + plan.BadCount + " passen nicht ins Gelände (rot)." : "."));
+            state.LastKey = null;
+            SendReply(player, placed + " Foundations gebaut" + (plan.BadCount > 0 ? ". Rot: " + ReasonSummary(plan) + "." : "."));
         }
 
         private int Build(BasePlayer player, Footprint fp, Plan plan)
@@ -731,6 +798,35 @@ namespace Oxide.Plugins
             return placed;
         }
 
+        private void SetTolerance(BasePlayer player, string text)
+        {
+            float percent;
+            if (!float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out percent) || percent < 0f || percent > 100f)
+            {
+                SendReply(player, "Benutzung: /foot tol 0-100 (wie viel % der Oberfläche einer Foundation im Boden sein darf)");
+                return;
+            }
+            var state = PreviewOf(player);
+            state.Tolerance = percent / 100f;
+            state.LastKey = null;
+            SendReply(player, "Bis " + percent.ToString("0") + "% der Oberfläche einer Foundation darf im Boden sein, mehr wird rot.");
+        }
+
+        // "3x schon bebaut, 1x No-Build-Zone": only the kinds that stop a build
+        private static string BlockerSummary(Plan plan)
+        {
+            int built = 0, zone = 0;
+            foreach (var why in plan.Why)
+            {
+                if (why == "schon bebaut") built++;
+                else if (why == "No-Build-Zone") zone++;
+            }
+            var parts = new List<string>();
+            if (built > 0) parts.Add(built + "x schon bebaut");
+            if (zone > 0) parts.Add(zone + "x No-Build-Zone");
+            return string.Join(", ", parts.ToArray());
+        }
+
         // ---------- menu: middle mouse with the tool ----------
 
         private const string MenuUi = "foot.menu";
@@ -745,27 +841,31 @@ namespace Oxide.Plugins
             MenuText(ui, "<b>Footprint: " + fp.Name + "</b>", 15, 0.03f, 0.9f, 0.97f, 0.98f);
             MenuText(ui, string.Format("Drehung {0:0}°  seitlich {1:0.0} m  vor {2:0.0} m  Höhe {3:0.00} m", s.Turn, s.Right, s.Forward, s.Raise), 11, 0.03f, 0.83f, 0.97f, 0.9f);
 
-            MenuText(ui, "Modus", 12, 0.03f, 0.74f, 0.25f, 0.81f);
+            MenuText(ui, "Modus", 12, 0.03f, 0.75f, 0.25f, 0.81f);
             for (int m = 1; m <= 3; m++)
-                MenuButton(ui, m.ToString(), "foot.menu mode " + m, m == mode ? "0.25 0.55 0.2 1" : Grey, 0.27f + (m - 1) * 0.24f, 0.74f, 0.49f + (m - 1) * 0.24f, 0.81f);
+                MenuButton(ui, m.ToString(), "foot.menu mode " + m, m == mode ? "0.25 0.55 0.2 1" : Grey, 0.27f + (m - 1) * 0.24f, 0.75f, 0.49f + (m - 1) * 0.24f, 0.81f);
 
-            MenuText(ui, "Drehen", 12, 0.03f, 0.64f, 0.25f, 0.71f);
-            MenuButton(ui, "-45°", "foot.menu turn -45", Grey, 0.27f, 0.64f, 0.44f, 0.71f);
-            MenuButton(ui, "-5°", "foot.menu turn -5", Grey, 0.45f, 0.64f, 0.62f, 0.71f);
-            MenuButton(ui, "+5°", "foot.menu turn 5", Grey, 0.63f, 0.64f, 0.8f, 0.71f);
-            MenuButton(ui, "+45°", "foot.menu turn 45", Grey, 0.81f, 0.64f, 0.97f, 0.71f);
+            MenuText(ui, "Drehen", 12, 0.03f, 0.67f, 0.25f, 0.73f);
+            MenuButton(ui, "-45°", "foot.menu turn -45", Grey, 0.27f, 0.67f, 0.44f, 0.73f);
+            MenuButton(ui, "-5°", "foot.menu turn -5", Grey, 0.45f, 0.67f, 0.62f, 0.73f);
+            MenuButton(ui, "+5°", "foot.menu turn 5", Grey, 0.63f, 0.67f, 0.8f, 0.73f);
+            MenuButton(ui, "+45°", "foot.menu turn 45", Grey, 0.81f, 0.67f, 0.97f, 0.73f);
 
-            MenuText(ui, "Schieben", 12, 0.03f, 0.46f, 0.25f, 0.61f);
-            MenuButton(ui, "vor", "foot.menu move 0 " + F(NudgeMove), Grey, 0.45f, 0.54f, 0.79f, 0.61f);
-            MenuButton(ui, "links", "foot.menu move " + F(-NudgeMove) + " 0", Grey, 0.27f, 0.46f, 0.44f, 0.53f);
-            MenuButton(ui, "zurück", "foot.menu move 0 " + F(-NudgeMove), Grey, 0.45f, 0.46f, 0.79f, 0.53f);
-            MenuButton(ui, "rechts", "foot.menu move " + F(NudgeMove) + " 0", Grey, 0.8f, 0.46f, 0.97f, 0.53f);
+            MenuText(ui, "Schieben", 12, 0.03f, 0.52f, 0.25f, 0.65f);
+            MenuButton(ui, "vor", "foot.menu move 0 " + F(NudgeMove), Grey, 0.45f, 0.59f, 0.79f, 0.65f);
+            MenuButton(ui, "links", "foot.menu move " + F(-NudgeMove) + " 0", Grey, 0.27f, 0.52f, 0.44f, 0.58f);
+            MenuButton(ui, "zurück", "foot.menu move 0 " + F(-NudgeMove), Grey, 0.45f, 0.52f, 0.79f, 0.58f);
+            MenuButton(ui, "rechts", "foot.menu move " + F(NudgeMove) + " 0", Grey, 0.8f, 0.52f, 0.97f, 0.58f);
 
-            MenuText(ui, "Höhe", 12, 0.03f, 0.36f, 0.25f, 0.43f);
-            MenuButton(ui, "höher", "foot.menu height " + F(RaiseStep), Grey, 0.27f, 0.36f, 0.61f, 0.43f);
-            MenuButton(ui, "tiefer", "foot.menu height " + F(-RaiseStep), Grey, 0.63f, 0.36f, 0.97f, 0.43f);
+            MenuText(ui, "Höhe", 12, 0.03f, 0.44f, 0.25f, 0.5f);
+            MenuButton(ui, "höher", "foot.menu height " + F(RaiseStep), Grey, 0.27f, 0.44f, 0.61f, 0.5f);
+            MenuButton(ui, "tiefer", "foot.menu height " + F(-RaiseStep), Grey, 0.63f, 0.44f, 0.97f, 0.5f);
 
-            MenuButton(ui, "Snap: besten Platz im Umkreis " + s.SnapRadius + " suchen und bauen", "foot.menu snap", "0.2 0.45 0.6 1", 0.03f, 0.24f, 0.97f, 0.32f);
+            MenuText(ui, "Im Boden " + Mathf.RoundToInt(s.Tolerance * 100f) + "%", 12, 0.03f, 0.36f, 0.25f, 0.42f);
+            MenuButton(ui, "-10%", "foot.menu tol -0.1", Grey, 0.27f, 0.36f, 0.61f, 0.42f);
+            MenuButton(ui, "+10%", "foot.menu tol 0.1", Grey, 0.63f, 0.36f, 0.97f, 0.42f);
+
+            MenuButton(ui, "Snap: besten Platz im Umkreis " + s.SnapRadius + " suchen und bauen", "foot.menu snap", "0.2 0.45 0.6 1", 0.03f, 0.25f, 0.97f, 0.32f);
             MenuButton(ui, "Hier bauen", "foot.menu build", "0.25 0.55 0.2 1", 0.03f, 0.14f, 0.97f, 0.22f);
             MenuButton(ui, "Zurücksetzen", "foot.menu reset", Grey, 0.03f, 0.03f, 0.49f, 0.11f);
             MenuButton(ui, "Schließen", "foot.menu close", "0.5 0.2 0.2 1", 0.51f, 0.03f, 0.97f, 0.11f);
@@ -823,6 +923,7 @@ namespace Oxide.Plugins
                     s.Forward = Mathf.Clamp(s.Forward + ArgFloat(arg, 2), -NudgeMax, NudgeMax);
                     break;
                 case "height": s.Raise = Mathf.Clamp(s.Raise + ArgFloat(arg, 1), -RaiseMax, RaiseMax); break;
+                case "tol": s.Tolerance = Mathf.Clamp01(Mathf.Round((s.Tolerance + ArgFloat(arg, 1)) * 100f) / 100f); break;
                 case "reset": s.Raise = s.Turn = s.Right = s.Forward = 0f; break;
                 case "build": CuiHelper.DestroyUi(player, MenuUi); Place(player, fp, mode, s); return;
                 case "snap": CuiHelper.DestroyUi(player, MenuUi); SnapBuild(player, null); return;
@@ -851,6 +952,7 @@ namespace Oxide.Plugins
                 counts[level] = ++c;
                 if (c > best) { best = c; main = level; }
             }
+            int labels = 0;
             for (int i = 0; i < fp.Foundations.Count; i++)
             {
                 var p = fp.Foundations[i];
@@ -858,6 +960,11 @@ namespace Oxide.Plugins
                 Color colour = plan.Bad[i] ? Red : off == 0 ? Green : off == 1 ? Yellow : Blue;
                 int glow = plan.Bad[i] ? 2 : off == 1 ? 1 : 0;
                 DrawFoundation(player, plan.Positions[i], plan.Rotations[i], p.Corners, p.Top, colour, duration, glow);
+                // lines turn black at distance on the client, text keeps its colour: a coloured marker on every
+                // foundation (level step or "OK"), red ones get their reason instead
+                int step = plan.Levels[i] - main;
+                string mark = plan.Bad[i] ? (labels++ < MaxReasonLabels ? plan.Why[i] : "X") : step == 0 ? "OK" : (step > 0 ? "+" : "") + step;
+                player.SendConsoleCommand("ddraw.text", duration, colour, plan.Positions[i] + Vector3.up * (p.Top + 0.3f), "<size=18><b>" + mark + "</b></size>");
             }
         }
 
@@ -984,45 +1091,36 @@ namespace Oxide.Plugins
             public enum Status { Free, Flat, OneStep, MultiStep, Blocked, Forced }
 
             public const float Step = 1.5f;            // one level = half a wall, so 2 levels = a whole wall
-            public const float VisibleHeight = 1f;     // part of a foundation that should stay above ground
-            public const float BuriedLimit = 0.5f;     // 50% or more of that under ground = too low
-            public const float MaxFloat = 2f;          // any corner more than this above ground = too high
+            public const float VisibleHeight = 1f;     // a foundation's top may stand this much above the ground anyway
+            public const float MaxFloat = 2f;          // any point of the top more than VisibleHeight + MaxFloat up = floating
             public const int MaxLevels = 8;
-            public const float MaxBuriedSnap = 0.9f;   // snap may bury, but never a whole foundation (the game refuses that)
+            public const float DefaultTolerance = 0.2f; // share of the top surface that may be under the ground
 
-            // ground: terrain heights under the corners and centre; top: foundation top at level 0
-            public static bool Fits(float[] ground, float top)
+            // ground: heights under points spread over the top surface; top: the foundation's top
+            public static bool Fits(float[] ground, float top, float tolerance)
             {
-                float bottom = top - VisibleHeight;
-                float buried = 0f;
-                foreach (float g in ground)
-                {
-                    float under = (g - bottom) / VisibleHeight;
-                    buried += under < 0f ? 0f : (under > 1f ? 1f : under);
-                    if (bottom - g > MaxFloat) return false;
-                }
-                return buried / ground.Length < BuriedLimit;
+                return FloatExcess(ground, top) <= 0f && Buried(ground, top) <= tolerance + 0.0001f;
             }
 
             // Goal: everything on one level. Both modes start from the common level with the fewest misfits.
             // Mode 2 then steps only the foundations that do not fit there to their nearest fitting level;
             // mode 3 keeps them on the common level (they show red but are still built).
-            public static Status Pick(float[][] grounds, float[] tops, int mode, int[] levels)
+            public static Status Pick(float[][] grounds, float[] tops, int mode, float tolerance, int[] levels)
             {
                 int n = tops.Length;
                 if (n == 0) return Status.Blocked;
                 int bad;
                 float cost;
-                int common = CommonLevel(grounds, tops, out bad, out cost);
+                int common = CommonLevel(grounds, tops, tolerance, out bad, out cost);
                 int min = common, max = common;
                 for (int i = 0; i < n; i++)
                 {
                     levels[i] = common;
-                    if (mode != 2 || Fits(grounds[i], tops[i] + common * Step)) continue;
+                    if (mode != 2 || Fits(grounds[i], tops[i] + common * Step, tolerance)) continue;
                     for (int k = 1; k <= 2 * MaxLevels; k++)
                     {
-                        if (Fits(grounds[i], tops[i] + (common + k) * Step)) { levels[i] = common + k; break; }
-                        if (Fits(grounds[i], tops[i] + (common - k) * Step)) { levels[i] = common - k; break; }
+                        if (Fits(grounds[i], tops[i] + (common + k) * Step, tolerance)) { levels[i] = common + k; break; }
+                        if (Fits(grounds[i], tops[i] + (common - k) * Step, tolerance)) { levels[i] = common - k; break; }
                     }
                     if (levels[i] < min) min = levels[i];
                     if (levels[i] > max) max = levels[i];
@@ -1031,29 +1129,27 @@ namespace Oxide.Plugins
                 return spread == 0 ? Status.Flat : spread == 1 ? Status.OneStep : Status.MultiStep;
             }
 
-            // share of the visible part under ground (0..1) and metres floating past MaxFloat
+            // share of the top surface under the ground (0..1): sample points where the ground is above the top
             public static float Buried(float[] ground, float top)
             {
-                float bottom = top - VisibleHeight, buried = 0f;
-                foreach (float g in ground)
-                {
-                    float under = (g - bottom) / VisibleHeight;
-                    buried += under < 0f ? 0f : (under > 1f ? 1f : under);
-                }
-                return buried / ground.Length;
+                if (ground.Length == 0) return 0f;
+                int under = 0;
+                foreach (float g in ground) if (g > top) under++;
+                return under / (float)ground.Length;
             }
 
+            // metres the highest point of the top stands above VisibleHeight + MaxFloat (0 = not floating)
             public static float FloatExcess(float[] ground, float top)
             {
-                float bottom = top - VisibleHeight, excess = 0f;
-                foreach (float g in ground) excess = System.Math.Max(excess, bottom - g - MaxFloat);
+                float excess = 0f;
+                foreach (float g in ground) excess = System.Math.Max(excess, top - g - VisibleHeight - MaxFloat);
                 return excess;
             }
 
-            // One level for every foundation: the level with the fewest misfits (floating 3, fully buried 2,
-            // more than half buried 1), ties go to the level nearest the aim. bad = that penalty sum (0 = all fit),
-            // cost = how much of the foundations is under ground there (used by snap to compare spots).
-            public static int CommonLevel(float[][] grounds, float[] tops, out int bad, out float cost)
+            // One level for every foundation: the level with the fewest misfits (floating 3, completely under the
+            // ground 2, over the tolerance 1), ties go to the level nearest the aim. bad = that penalty sum
+            // (0 = all fit), cost = top surface under the ground there (snap compares spots with it).
+            public static int CommonLevel(float[][] grounds, float[] tops, float tolerance, out int bad, out float cost)
             {
                 int bestLevel = 0;
                 bad = int.MaxValue;
@@ -1068,8 +1164,8 @@ namespace Oxide.Plugins
                         float buried = Buried(grounds[i], top);
                         c += buried;
                         if (FloatExcess(grounds[i], top) > 0f) b += 3;
-                        else if (buried > MaxBuriedSnap) b += 2;
-                        else if (!Fits(grounds[i], top)) b += 1;
+                        else if (buried >= 0.999f) b += 2;
+                        else if (buried > tolerance + 0.0001f) b += 1;
                     }
                     if (b < bad) { bestLevel = k; bad = b; cost = c; }
                 }

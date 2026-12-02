@@ -68,16 +68,22 @@ Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (
 2. `/foot confirm` saves it.
 3. `/footload` lists your saves (max 5). `/footload <name> [1|2|3]` gives you a named rock as the tool, with the
    placement mode chosen here (default 2). All modes aim for one common level first: the level where the fewest
-   foundations misfit (more than half buried or floating), nearest the aim on ties.
+   foundations misfit (floating, or more of the top surface under the ground than the tolerance), nearest the aim on ties.
    - **1**: ignores the terrain, places exactly where you aim (misfits still show red).
    - **2**: one common level; only foundations that do not fit there step up or down to their nearest fitting level.
    - **3**: one common level for everything; misfits stay on it, show red and are still built.
    Hold the tool: each foundation is drawn as an outline with fill lines. Colours: green = main level, yellow = one
    step off it (small glow), blue = two or more, red = does not fit the ground or is in a no-build zone (big glow).
-   A label above shows name, mode and status. No-build volumes within 60 m are drawn as red boxes. Terrain never
-   stops a build; modes 2 and 3 only refuse no-build zones and spots that are already built on. Left click builds.
+   Every foundation also gets a coloured text marker (`OK`, `+1`, `-1` ...), since the client draws distant lines
+   black; red ones show their reason (`schwebt`, `zu tief 60%`, `No-Build-Zone`, `schon bebaut`). The label above
+   shows name, mode, tolerance and a count of the reasons. No-build volumes within 60 m are drawn as red boxes.
+   Terrain never stops a build; modes 2 and 3 only refuse no-build zones and spots that are already built on, and
+   name how many foundations are affected. Left click builds. The preview is only recalculated when you move or
+   turn (at most every 0.5 s); standing still it is redrawn every 3 s.
 4. Middle mouse with the tool opens a menu: mode 1/2/3, turn (±5°, ±45°), move (0.5 m forward/back/left/right),
-   height (±0.25 m), snap, build here, reset, close.
+   height (±0.25 m), tolerance (±10%), snap, build here, reset, close.
+   `/foot tol 0-100` sets the tolerance directly: how much of a foundation's top surface may be under the ground
+   (default 20%). The surface is sampled at the centre plus halfway and near every corner.
 5. `/footdelete <name>` removes a save.
 6. `/foot snap [1-100]` (or the menu button), with the tool in hand: searches the circle around your aim (radius in
    foundations, default 20, remembered) and builds right away at the best spot. Best = fewest foundations that do
