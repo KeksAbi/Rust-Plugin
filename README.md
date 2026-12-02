@@ -93,13 +93,13 @@ and in `FootLevels`; `powershell -File tools/test-footlevels.ps1` checks the lev
 `/lorax off` resets everything, `/lorax status` shows the values, `/lorax list` shows how the game's spawn
 populations were sorted into categories. Settings survive restarts (`carbon/data/Lorax.json`).
 
-- **nodes, trees, animals**: populations are sorted by what they spawn (ore node, tree, animal). Each tick refills
-  the whole gap at once and extra ticks run up to once per second, so the top speed-up is about 60x the game's
-  `spawn.tick_populations` (60 s by default); higher amounts change nothing more.
-- **farm**: crops grow faster (`server.planttickscale`), get perfect light, water, ground and temperature
-  (the game's own god-plant flag) and stay ripe instead of dying. A crop still moves at most one stage per plant
-  update (`server.planttick`), so very high amounts end at that limit. Chickens keep every need at 100% and lay eggs
-  that much faster.
+- **nodes, trees, animals**: populations are sorted by what they spawn (ore node, tree, animal). Every
+  `spawn.tick_populations / amount` seconds (at most once per second) Lorax refills everything that is missing.
+  The game itself spawns only `missing x rate` rounded, which with few players often rounds to 0. Lorax only
+  refills what was harvested or killed: at full density nothing more appears.
+- **farm**: crops get extra plant updates (amount times as many in total, at most 10 extra per second), so they
+  really go through their stages faster. They get perfect light, water, ground and temperature (the game's own
+  god-plant flag) and stay ripe instead of dying. Chickens keep every need at 100% and lay eggs that much faster.
 
 ## Compile check (no server needed)
 
