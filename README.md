@@ -48,6 +48,9 @@ Type `/help` in game for the full list. Highlights:
 - `/merge` reconnects your own pieces to one building, `/farbe` unifies container skin colours
 - `/clear [radius]` removes every building (blocks plus attached doors, TCs, boxes) within the radius in foundations
   (default 80 = 240 m)
+- `/clear except`: hit foundations with the hammer to keep them (green box and "BLEIBT", hit again to unselect),
+  then `/clear confirm [radius]` clears everything else in the radius. Kept are the chosen foundations and
+  everything standing over them (walls on their edges, floors, doors, TCs, boxes). `/clear cancel` drops the choice
 
 ## Friends joining over Tailscale
 
