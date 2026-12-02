@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.16.0")]
+    [Info("Admin Chat Commands", "Alex", "1.16.1")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -138,7 +138,7 @@ namespace Oxide.Plugins
                 HelpLine("/god", "God Mode an/aus") +
                 HelpLine("/heal", "Leben, Essen, Wasser auffüllen") +
                 HelpLine("/speed 0.1-10", "Fahrzeug-Tempo (Auto, Heli, Boot, Pferd), /speed 1 = normal") +
-                HelpLine("/rambo [real|hv|pyro|off]", "jeder Schuss wird eine Rakete, unendlich Munition") +
+                HelpLine("/rambo [real|hv|pyro|off]", "jeder Schuss wird eine Rakete, C4 und Granaten ohne Ende und Cooldown") +
                 HelpLine("/unlockall", "alle Blueprints freischalten") +
                 Section("Bauen") +
                 HelpLine("/menu", "Bau-Menü (auch mittlere Maustaste mit Hammer/Bauplan)") +
@@ -637,6 +637,17 @@ namespace Oxide.Plugins
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
             RefillMagazine(weapon);
             TopUpAmmo(player, weapon);
+        }
+
+        // C4, satchels, grenades: the stack never runs out (the item stays in hand) and the server cooldown is cleared,
+        // so the next throw is ready as soon as the client's own throw animation ends
+        private void OnExplosiveThrown(BasePlayer player, BaseEntity entity, ThrownWeapon weapon)
+        {
+            ulong id = player != null ? (ulong)player.userID : 0UL;
+            if (weapon == null || !_rambo.ContainsKey(id)) return;
+            var item = weapon.GetOwnerItem();
+            if (item != null) { item.amount++; item.MarkDirty(); } // the game takes 1 right after this hook
+            NextTick(() => { if (weapon != null && !weapon.IsDestroyed) weapon.ResetAttackCooldown(); });
         }
 
         // spawned like the launcher does it: creator set, speed from the rocket itself (HV flies faster)

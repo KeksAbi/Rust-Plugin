@@ -37,7 +37,8 @@ Type `/help` in game for the full list. Highlights:
 - `/speed 0.1-10` multiplies the speed of the vehicle you ride (car, heli, boat, horse); `/speed 1` resets
 - `/rambo [real|hv|pyro]` (no word = on/off with a normal rocket, `/rambo off` = off): every gun shot also fires a
   rocket of the chosen type (real, high velocity or incendiary) and ammo never runs out. The gun's own bullet is
-  simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own
+  simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
+  cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`
 - Build menu (`/menu` or middle mouse with hammer/building plan): auto-upgrade grade and skin, rotational
   symmetry (2/3/4/6 sided, detected from the foundations), symmetric delete
