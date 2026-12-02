@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Footprint Tester", "Alex", "1.4.0")]
+    [Info("Footprint Tester", "Alex", "1.4.1")]
     [Description("Save the foundation footprint of a base and test-place it anywhere with a preview")]
     public class FootprintTester : RustPlugin
     {
@@ -278,13 +278,59 @@ namespace Oxide.Plugins
             {
                 var player = BasePlayer.FindByID(pair.Key);
                 if (player == null || !player.IsConnected) continue;
-                var sel = pair.Value;
-                foreach (var block in sel.Foundations)
-                    if (block != null && !block.IsDestroyed && block != sel.Pos1 && block != sel.Pos2)
-                        DrawBlock(player, block, new Color(0.3f, 0.8f, 1f), SelectionInterval + 0.1f);
-                if (sel.Pos1 != null && !sel.Pos1.IsDestroyed) DrawBlock(player, sel.Pos1, new Color(1f, 0.6f, 0f), SelectionInterval + 0.1f);
-                if (sel.Pos2 != null && !sel.Pos2.IsDestroyed) DrawBlock(player, sel.Pos2, new Color(1f, 0.6f, 0f), SelectionInterval + 0.1f);
+                DrawSelection(player, pair.Value, SelectionInterval + 0.1f);
             }
+        }
+
+        // a sphere on every corner joined by thick orange edges, visible from far away; shared corners and edges
+        // are drawn once, and the corners of the two picked foundations get bigger spheres
+        private static void DrawSelection(BasePlayer player, Selection sel, float duration)
+        {
+            var corners = new Dictionary<Vector3Int, Vector3>();
+            var big = new HashSet<Vector3Int>();
+            var edges = new HashSet<string>();
+            var blocks = new List<BuildingBlock>(sel.Foundations);
+            if (sel.Pos1 != null && !blocks.Contains(sel.Pos1)) blocks.Add(sel.Pos1);
+            if (sel.Pos2 != null && !blocks.Contains(sel.Pos2)) blocks.Add(sel.Pos2);
+            foreach (var block in blocks)
+            {
+                if (block == null || block.IsDestroyed) continue;
+                var pts = FoundationCorners(block);
+                if (pts.Count < 3) continue;
+                Vector3 mid = Vector3.zero;
+                foreach (var p in pts) mid += p;
+                mid /= pts.Count;
+                pts.Sort((a, b) => Mathf.Atan2(a.z - mid.z, a.x - mid.x).CompareTo(Mathf.Atan2(b.z - mid.z, b.x - mid.x)));
+                float y = block.transform.position.y + block.bounds.max.y + 0.1f;
+                bool picked = block == sel.Pos1 || block == sel.Pos2;
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    Vector3 a = new Vector3(pts[i].x, y, pts[i].z);
+                    Vector3 b = new Vector3(pts[(i + 1) % pts.Count].x, y, pts[(i + 1) % pts.Count].z);
+                    Vector3Int ka = CornerKey(a), kb = CornerKey(b);
+                    corners[ka] = a;
+                    if (picked) big.Add(ka);
+                    string edge = ka.GetHashCode() < kb.GetHashCode() ? ka + "|" + kb : kb + "|" + ka;
+                    if (edges.Add(edge)) ThickLine(player, duration, Orange, a, b);
+                }
+            }
+            foreach (var corner in corners)
+                player.SendConsoleCommand("ddraw.sphere", duration, Orange, corner.Value, big.Contains(corner.Key) ? 0.45f : 0.25f);
+        }
+
+        // 10 cm grid, so neighbouring foundations share their corner keys
+        private static Vector3Int CornerKey(Vector3 p) =>
+            new Vector3Int(Mathf.RoundToInt(p.x * 10f), Mathf.RoundToInt(p.y * 10f), Mathf.RoundToInt(p.z * 10f));
+
+        // ddraw lines are 1 px wide, so a thick edge is five parallel lines
+        private static void ThickLine(BasePlayer player, float duration, Color colour, Vector3 a, Vector3 b)
+        {
+            Vector3 side = Vector3.Cross(b - a, Vector3.up).normalized * 0.04f, up = Vector3.up * 0.04f;
+            Line(player, duration, colour, a, b);
+            Line(player, duration, colour, a + side, b + side);
+            Line(player, duration, colour, a - side, b - side);
+            Line(player, duration, colour, a + up, b + up);
+            Line(player, duration, colour, a - up, b - up);
         }
 
         // the placement mode is picked when loading (/footload Name 1|2|3), so saving needs none
@@ -938,6 +984,7 @@ namespace Oxide.Plugins
         private static readonly Color Blue = new Color(0.25f, 0.62f, 1f);
         private static readonly Color Red = new Color(1f, 0.18f, 0.1f);
         private static readonly Color Cyan = new Color(0.3f, 0.9f, 1f);
+        private static readonly Color Orange = new Color(1f, 0.5f, 0f);
 
         // red = does not fit or cannot go there; otherwise the foundation's step above the main level
         // (the level most foundations share), so green is always the big flat part
