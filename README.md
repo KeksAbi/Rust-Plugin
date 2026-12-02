@@ -67,27 +67,22 @@ Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (
    use `/foot setpos1` / `/foot setpos2`. Every foundation in the rectangle between them gets an outline.
 2. `/foot confirm` saves it.
 3. `/footload` lists your saves (max 5). `/footload <name> [1|2|3]` gives you a named rock as the tool, with the
-   placement mode chosen here (default 2):
-   - **1**: ignores the terrain completely, places exactly where you aim.
-   - **2**: each foundation steps up or down in half-wall levels until it is less than 50% buried and not floating.
-     Preview colour: green = all one height, yellow = one level difference, blue = two or more (a whole wall).
-   - **3**: only places when every foundation fits on one common level, otherwise red.
-   Hold the tool: every foundation is drawn as a box (top edge, inner edge, posts) that follows your aim and view,
-   with a label showing name, mode and status. In mode 2 each foundation shows its own step (green = lowest,
-   yellow = one up, blue = two or more). A foundation that cannot go there is red on its own (no-build zone, or in
-   modes 2 and 3: already built there, floating or buried). No-build volumes within 60 m are drawn as red boxes;
-   mode 1 shows them but still builds. Left click builds.
-4. Arrow keys fine-tune the preview. The server cannot see arrow keys, so bind them once in the F1 console
-   (`/foot keys` prints the lines): `bind leftarrow foot.nudge left`, `rightarrow ... right`, `uparrow ... up`,
-   `downarrow ... down`, `backspace ... reset`. Left/right turns 5°, up/down moves 0.5 m forward/back; while
-   holding R, left/right moves sideways and up/down changes the height by 0.25 m.
+   placement mode chosen here (default 2). All modes aim for one common level first: the level where the fewest
+   foundations misfit (more than half buried or floating), nearest the aim on ties.
+   - **1**: ignores the terrain, places exactly where you aim (misfits still show red).
+   - **2**: one common level; only foundations that do not fit there step up or down to their nearest fitting level.
+   - **3**: one common level for everything; misfits stay on it, show red and are still built.
+   Hold the tool: each foundation is drawn as an outline with fill lines. Colours: green = main level, yellow = one
+   step off it (small glow), blue = two or more, red = does not fit the ground or is in a no-build zone (big glow).
+   A label above shows name, mode and status. No-build volumes within 60 m are drawn as red boxes. Terrain never
+   stops a build; modes 2 and 3 only refuse no-build zones and spots that are already built on. Left click builds.
+4. Middle mouse with the tool opens a menu: mode 1/2/3, turn (±5°, ±45°), move (0.5 m forward/back/left/right),
+   height (±0.25 m), snap, build here, reset, close.
 5. `/footdelete <name>` removes a save.
-6. `/foot snap` turns snap on or off, `/foot snap 1-100` turns it on with that radius in foundations (default 20),
-   `/foot snap off` turns it off. While on, the preview always sits on the best spot in the circle (drawn on the
-   ground, with a line and ball to the chosen spot): first a spot where everything fits on one level (nearest
-   wins), otherwise the spot and level with the least foundation in the ground (orange). Snap never picks a spot
-   in a no-build zone, where a foundation would hang in the air or sit fully under ground, and the final spot is
-   re-checked with raycasts (rocks, cliffs).
+6. `/foot snap [1-100]` (or the menu button), with the tool in hand: searches the circle around your aim (radius in
+   foundations, default 20, remembered) and builds right away at the best spot. Best = fewest foundations that do
+   not fit on one common level (floating counts most), then the least buried, then the nearest. Water and
+   no-build zones are skipped; on land there is always a spot, misfits show red for a few seconds.
 
 Saves are in `carbon/data/FootprintTester.json`. The terrain thresholds are constants at the top of the plugin
 and in `FootLevels`; `powershell -File tools/test-footlevels.ps1` checks the level logic without a server.

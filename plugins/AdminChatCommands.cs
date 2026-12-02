@@ -181,8 +181,8 @@ namespace Oxide.Plugins
                 HelpLine("/foot confirm", "Auswahl speichern") +
                 HelpLine("/footload [Name] [1|2|3]", "Werkzeug: 1 ignoriert Terrain, 2 passt Höhe an, 3 nur eben") +
                 HelpLine("/footdelete Name", "Footprint löschen (max. 5)") +
-                HelpLine("/foot snap [1-100|off]", "Snap an/aus, Vorschau springt auf besten Platz (Standard 20)") +
-                HelpLine("/foot keys", "Pfeiltasten: drehen, schieben, mit R gehalten Höhe") +
+                HelpLine("/foot snap [1-100]", "mit Werkzeug: besten Platz suchen und sofort bauen (Standard 20)") +
+                HelpLine("Mausrad-Klick", "mit Footprint-Werkzeug: Menü (Modus, drehen, schieben, Höhe, Snap)") +
                 Section("Natur (Plugin Lorax)") +
                 HelpLine("/lorax Was [1-500]", "nodes, trees, farm, animals oder all schneller (Standard 50x)") +
                 HelpLine("/lorax off | status | list", "alles normal, Werte anzeigen, Spawn-Gruppen anzeigen") +
