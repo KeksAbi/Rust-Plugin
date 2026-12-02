@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.14.0")]
+    [Info("Admin Chat Commands", "Alex", "1.15.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -75,6 +75,7 @@ namespace Oxide.Plugins
             ulong id = player.userID;
             _godPlayers.Remove(id);
             _speed.Remove(id);
+            _rambo.Remove(id);
         }
 
         // Everyone gets creative mode unless they switched it off; admins in creative also get all blueprints.
@@ -137,6 +138,7 @@ namespace Oxide.Plugins
                 HelpLine("/god", "God Mode an/aus") +
                 HelpLine("/heal", "Leben, Essen, Wasser auffüllen") +
                 HelpLine("/speed 0.1-10", "Fahrzeug-Tempo (Auto, Heli, Boot, Pferd), /speed 1 = normal") +
+                HelpLine("/rambo [0.5-5]", "unendlich Munition ohne Nachladen, Raketenwerfer feuert mehr Raketen") +
                 HelpLine("/unlockall", "alle Blueprints freischalten") +
                 Section("Bauen") +
                 HelpLine("/menu", "Bau-Menü (auch mittlere Maustaste mit Hammer/Bauplan)") +
@@ -563,25 +565,96 @@ namespace Oxide.Plugins
 
         private readonly Dictionary<string, List<ItemDefinition>> _ammoByWeapon = new Dictionary<string, List<ItemDefinition>>();
 
+        // ---------- rambo ----------
+
+        private const float RamboMin = 0.5f;
+        private const float RamboMax = 5f;
+        private const float RocketWindow = 2f;        // the gap between rockets the extra rockets fill, split by the level
+        private readonly Dictionary<ulong, float> _rambo = new Dictionary<ulong, float>();
+
+        // Fire rate and recoil come from the client's own weapon files (the server only sends the magazine), so they
+        // cannot be changed from here. Infinite ammo works for every gun; rockets are server entities, so the
+        // launcher gets extra rockets per shot instead.
+        [ChatCommand("rambo")]
+        private void CmdRambo(BasePlayer player, string command, string[] args)
+        {
+            if (!IsAllowed(player)) return;
+            ulong id = player.userID;
+            float level;
+            if (args.Length == 0)
+            {
+                bool on = _rambo.Remove(id);
+                if (!on) _rambo[id] = 1f;
+                SendReply(player, on ? "Rambo AUS." : "Rambo 1: unendlich Munition, nie nachladen. Stufe: /rambo 0.5-5");
+                return;
+            }
+            if (args.Length != 1 || !float.TryParse(args[0].Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out level)
+                || level < RamboMin || level > RamboMax)
+            {
+                SendReply(player, "Benutzung: /rambo [0.5-5] (ohne Zahl = an/aus)");
+                return;
+            }
+            _rambo[id] = level;
+            var item = player.GetActiveItem();
+            var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
+            RefillMagazine(weapon);
+            TopUpAmmo(player, weapon);
+            SendReply(player, string.Format("Rambo {0:0.#}: unendlich Munition, nie nachladen{1}. Recoil und Feuerrate von Gewehren legt dein Spiel selbst fest, die kann der Server nicht ändern.",
+                level, ExtraRockets(level) > 0 ? ", Raketenwerfer feuert " + (ExtraRockets(level) + 1) + " Raketen pro Schuss" : ""));
+        }
+
+        private static int ExtraRockets(float level) => Mathf.Max(0, Mathf.CeilToInt(level - 0.001f) - 1);
+
+        private bool InfiniteAmmo(BasePlayer player)
+        {
+            if (player == null) return false;
+            ulong id = player.userID;
+            return HasBuffs(player) || _rambo.ContainsKey(id);
+        }
+
         private void OnWeaponFired(BaseProjectile projectile, BasePlayer player, ItemModProjectile mod, ProtoBuf.ProjectileShoot projectiles)
         {
-            if (!HasBuffs(player)) return;
+            if (!InfiniteAmmo(player)) return;
             RefillMagazine(projectile);
             TopUpAmmo(player, projectile);
         }
 
         private void OnRocketLaunched(BasePlayer player, BaseEntity entity)
         {
-            if (!HasBuffs(player)) return;
+            if (!InfiniteAmmo(player)) return;
             var item = player.GetActiveItem();
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
             RefillMagazine(weapon);
             TopUpAmmo(player, weapon);
+
+            float level;
+            ulong id = player.userID;
+            if (entity == null || !_rambo.TryGetValue(id, out level)) return;
+            int extra = ExtraRockets(level);
+            string prefab = entity.PrefabName;
+            // extra rockets spread over the usual gap between shots: rambo 3 = 3 rockets per window
+            for (int k = 1; k <= extra; k++)
+                timer.Once(k * RocketWindow / level, () => FireExtraRocket(player, prefab));
+        }
+
+        private static void FireExtraRocket(BasePlayer player, string prefab)
+        {
+            if (player == null || !player.IsConnected || player.IsDead()) return;
+            Vector3 direction = player.eyes.HeadForward();
+            Vector3 start = player.eyes.position + direction * 1.5f;
+            var rocket = GameManager.server.CreateEntity(prefab, start, Quaternion.LookRotation(direction), true);
+            if (rocket == null) return;
+            rocket.creatorEntity = player;
+            var explosive = rocket as TimedExplosive;
+            if (explosive != null) explosive.SetCreator(player);
+            var projectile = rocket.GetComponent<ServerProjectile>();
+            if (projectile != null) projectile.InitializeVelocity(direction * projectile.speed);
+            rocket.Spawn();
         }
 
         private void OnActiveItemChanged(BasePlayer player, Item oldItem, Item newItem)
         {
-            if (newItem == null || !HasBuffs(player)) return;
+            if (newItem == null || !InfiniteAmmo(player)) return;
             TopUpAmmo(player, newItem.GetHeldEntity() as BaseProjectile);
         }
 
