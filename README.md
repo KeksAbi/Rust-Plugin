@@ -94,8 +94,10 @@ Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (
 6. `/foot snap [1-100]` (or the menu button), with the tool in hand: searches the circle around your aim (radius in
    foundations, default 20, remembered) once and locks the hologram at the best spot; build it with left click or
    the menu. Best = fewest foundations that do not fit on one common height (floating counts most), then the
-   flattest (least wall above the ground), then the nearest. Water and no-build zones are skipped; on land there
-   is always a spot.
+   flattest (least wall above the ground), then the nearest. Spots with a foundation in water and no-build zones
+   are skipped. The snap limit (menu, ±10%, default 50%) is a hard cap: no foundation may have more of its top
+   under the ground, the height is lifted until that holds. The search runs on the terrain heightmap, which does
+   not see rocks; the best 20 spots are then scored again with raycasts that do.
 
 Saves are in `carbon/data/FootprintTester.json`. The terrain thresholds are constants at the top of the plugin
 and in `FootLevels`; `powershell -File tools/test-footlevels.ps1` checks the level logic without a server.
