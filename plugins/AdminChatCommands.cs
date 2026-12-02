@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.17.0")]
+    [Info("Admin Chat Commands", "Alex", "1.18.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -92,6 +92,7 @@ namespace Oxide.Plugins
             ConVar.Creative.freeRepair = true;
             LoadGradeOptions();
             foreach (var player in BasePlayer.activePlayerList) ApplyMode(player);
+            timer.Every(KeepMarkInterval, KeepMarkTick);
         }
 
         private void OnPlayerConnected(BasePlayer player) => ApplyMode(player);
@@ -101,6 +102,7 @@ namespace Oxide.Plugins
             ulong id = player.userID;
             _godPlayers.Remove(id);
             _speed.Remove(id);
+            _keep.Remove(id);
             _rambo.Remove(id);
         }
 
@@ -172,6 +174,7 @@ namespace Oxide.Plugins
                 HelpLine("/farbe", "Container-Teile auf eine Farbe bringen") +
                 HelpLine("/merge", "eigene Bauteile (40 m) zu einem Gebäude verbinden") +
                 HelpLine("/clear [Radius]", "alle Gebäude im Umkreis löschen (Standard 80 Foundations)") +
+                HelpLine("/clear except", "Foundations mit dem Hammer wählen, die bleiben; dann /clear confirm [Radius]") +
                 HelpLine("Map-Marker", "Teleport dorthin"));
             // second message: one long chat message gets cut off by the client
             SendReply(player,
@@ -285,15 +288,42 @@ namespace Oxide.Plugins
         private const int DefaultClearRadius = 80;    // in foundations
         private const int MaxClearRadius = 300;
 
+        private const float KeepMarkInterval = 2f;
+
+        // /clear except: foundations picked with the hammer survive the next /clear confirm, with everything on them
+        private readonly Dictionary<ulong, HashSet<BuildingBlock>> _keep = new Dictionary<ulong, HashSet<BuildingBlock>>();
+
         // removes every building around you: building blocks plus everything attached to a building (doors, TCs, boxes ...)
         [ChatCommand("clear")]
         private void CmdClear(BasePlayer player, string command, string[] args)
         {
             if (!IsBuffAllowed(player)) return;
+            string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            if (sub == "except")
+            {
+                _keep[player.userID] = new HashSet<BuildingBlock>();
+                SendReply(player, "Schlag mit dem Hammer auf die Foundations, die bleiben sollen (nochmal = abwählen). " +
+                    "Dann /clear confirm [Radius] löscht alles andere, /clear cancel bricht ab.");
+                return;
+            }
+            if (sub == "cancel")
+            {
+                SendReply(player, _keep.Remove(player.userID) ? "Auswahl verworfen." : "Keine Auswahl aktiv.");
+                return;
+            }
+            HashSet<BuildingBlock> keep = null;
+            if (sub == "confirm")
+            {
+                if (!_keep.TryGetValue(player.userID, out keep)) { SendReply(player, "Erst /clear except und Foundations mit dem Hammer wählen."); return; }
+                keep.RemoveWhere(b => b == null || b.IsDestroyed);
+                if (keep.Count == 0) { SendReply(player, "Keine Foundation gewählt. Schlag mit dem Hammer drauf oder /clear cancel."); return; }
+                args = args.Length > 1 ? new[] { args[1] } : new string[0];
+            }
             int radius = DefaultClearRadius;
             if (args.Length > 1 || (args.Length == 1 && (!int.TryParse(args[0], out radius) || radius < 1 || radius > MaxClearRadius)))
             {
-                SendReply(player, "Benutzung: /clear [Radius in Foundations, 1-" + MaxClearRadius + ", Standard " + DefaultClearRadius + "]");
+                SendReply(player, "Benutzung: /clear [Radius in Foundations, 1-" + MaxClearRadius + ", Standard " + DefaultClearRadius + "]\n" +
+                    "/clear except = Foundations wählen, die bleiben; /clear confirm [Radius] = alles andere löschen");
                 return;
             }
             // Vis has a fixed collider buffer that a 240 m radius can overflow, so scan every entity by distance
@@ -304,8 +334,11 @@ namespace Oxide.Plugins
             {
                 var entity = networkable as DecayEntity;
                 if (entity == null || entity.IsDestroyed || (!(entity is BuildingBlock) && entity.buildingID == 0)) continue;
-                if ((entity.transform.position - centre).sqrMagnitude <= range * range) doomed.Add(entity);
+                if ((entity.transform.position - centre).sqrMagnitude > range * range) continue;
+                if (keep != null && OnKeptFoundation(entity, keep)) continue;
+                doomed.Add(entity);
             }
+            if (keep != null) _keep.Remove(player.userID);
             int removed = 0;
             foreach (var entity in doomed)
             {
@@ -315,6 +348,59 @@ namespace Oxide.Plugins
             }
             SendReply(player, string.Format("{0} Bauteile und Gebäude-Objekte im Umkreis von {1} Foundations ({2:0} m) entfernt.", removed, radius, radius * FoundationSize));
             Puts(string.Format("{0} cleared {1} entities in {2} m", player.displayName, removed, radius * FoundationSize));
+        }
+
+        // the kept foundation itself, or anything standing over its footprint (walls on its edges, floors, doors, TCs ...)
+        private static bool OnKeptFoundation(BaseEntity entity, HashSet<BuildingBlock> keep)
+        {
+            var block = entity as BuildingBlock;
+            if (block != null && keep.Contains(block)) return true;
+            Vector3 pos = entity.transform.position;
+            foreach (var f in keep)
+            {
+                if (f == null || f.IsDestroyed) continue;
+                Vector3 local = f.transform.InverseTransformPoint(pos);
+                Bounds b = f.bounds;
+                if (local.y < b.min.y - 0.5f) continue;
+                if (local.x >= b.min.x - 0.05f && local.x <= b.max.x + 0.05f && local.z >= b.min.z - 0.05f && local.z <= b.max.z + 0.05f) return true;
+            }
+            return false;
+        }
+
+        // hammer hits toggle the kept foundations while /clear except is active (no repair or upgrade on that hit)
+        private object OnHammerHit(BasePlayer player, HitInfo info)
+        {
+            HashSet<BuildingBlock> keep;
+            if (player == null || info == null || !_keep.TryGetValue(player.userID, out keep)) return null;
+            var block = info.HitEntity as BuildingBlock;
+            if (block == null || !block.ShortPrefabName.Contains("foundation")) return null;
+            bool added = keep.Add(block);
+            if (!added) keep.Remove(block);
+            SendReply(player, (added ? "Bleibt: " : "Abgewählt: ") + keep.Count + " Foundations gewählt.");
+            DrawKeep(player, keep, KeepMarkInterval + 0.1f);
+            return true;
+        }
+
+        private void KeepMarkTick()
+        {
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                HashSet<BuildingBlock> keep;
+                if (player != null && _keep.TryGetValue(player.userID, out keep)) DrawKeep(player, keep, KeepMarkInterval + 0.1f);
+            }
+        }
+
+        // client-side marks: a green box and a "BLEIBT" text (text keeps its colour at distance) on every kept foundation
+        private static void DrawKeep(BasePlayer player, HashSet<BuildingBlock> keep, float duration)
+        {
+            var green = new Color(0.25f, 1f, 0.25f);
+            foreach (var f in keep)
+            {
+                if (f == null || f.IsDestroyed) continue;
+                Vector3 top = f.transform.position + Vector3.up * 0.2f;
+                player.SendConsoleCommand("ddraw.box", duration, green, top, 2.6f);
+                player.SendConsoleCommand("ddraw.text", duration, green, top + Vector3.up * 0.6f, "<size=16><b>BLEIBT</b></size>");
+            }
         }
 
         [ChatCommand("giveadmin")]
