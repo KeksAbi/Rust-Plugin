@@ -53,6 +53,22 @@ public static class FootLevelsTest
         Check(Host.FootLevels.Fits(Flat(0f), Top), "default stand-out fits on flat ground");
         Check(!Host.FootLevels.Fits(Flat(0f), 0.5f), "exactly half buried does not fit");
 
+        // snap: flat spot, every foundation fits on one level
+        bool fit; float cost;
+        int level = Host.FootLevels.CommonLevel(new[] { Flat(0f), Flat(0.1f) }, new[] { Top, Top }, out fit, out cost);
+        Check(fit && level == 0, "snap: flat spot fits on level 0");
+
+        // snap: 3 m slope cannot fit on one level, but a level is still chosen with little burying
+        level = Host.FootLevels.CommonLevel(new[] { Flat(0f), Flat(1.5f), Flat(3f) }, new[] { Top, Top, Top }, out fit, out cost);
+        Check(!fit && cost > 0f, "snap: slope needs burying on one level");
+        bool fitLow; float costLow;
+        Host.FootLevels.CommonLevel(new[] { Flat(0f), Flat(0.5f), Flat(1f) }, new[] { Top, Top, Top }, out fitLow, out costLow);
+        Check(fitLow || costLow < cost, "snap: gentler slope scores better than steep one");
+
+        // snap never picks a level where a foundation floats: ground 6 m apart under two foundations
+        level = Host.FootLevels.CommonLevel(new[] { Flat(0f), Flat(6f) }, new[] { Top, Top }, out fit, out cost);
+        Check(!fit && cost >= float.MaxValue, "snap: no level without floating means no spot");
+
         Console.WriteLine(failures == 0 ? "all passed" : failures + " failed");
         return failures == 0 ? 0 : 1;
     }

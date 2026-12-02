@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Footprint Tester", "Alex", "1.0.0")]
+    [Info("Footprint Tester", "Alex", "1.1.0")]
     [Description("Save the foundation footprint of a base and test-place it anywhere with a preview")]
     public class FootprintTester : RustPlugin
     {
@@ -22,6 +22,9 @@ namespace Oxide.Plugins
         private const float SelectionInterval = 1f;
         private const string ToolItem = "rock";       // the held item; not hammer/planner, those have their own binds
         private const string ToolPrefix = "Footprint: ";
+        private const int SnapDefault = 20;           // snap search radius in foundations
+        private const int SnapMax = 100;
+        private const float SnapGrid = 12f;           // coarse snap grid has about 2 * 12 + 1 points per side
 
         private int _groundMask;
         private int _constructionMask;
@@ -65,6 +68,9 @@ namespace Oxide.Plugins
         {
             public float Raise;
             public int HeldTicks;
+            public int SnapRadius = SnapDefault;
+            public Snap Snap;
+            public string SnapKey;
         }
 
         // ---------- setup ----------
@@ -131,6 +137,7 @@ namespace Oxide.Plugins
                     break;
                 case "load": Load(player, rest); break;
                 case "delete": Delete(player, rest); break;
+                case "snap": SetSnapRadius(player, rest); break;
                 default: Usage(player); break;
             }
         }
@@ -162,6 +169,7 @@ namespace Oxide.Plugins
                 "<color=#ffd966>/foot confirm 1|2|3</color>  speichern: 1 = ignoriert Terrain, 2 = passt Höhe an, 3 = nur eben\n" +
                 "<color=#ffd966>/footload [Name]</color>  Liste oder Werkzeug in die Hotbar (Linksklick = bauen, R = höher)\n" +
                 "<color=#ffd966>/footdelete Name</color>  löschen (max. " + MaxSaves + " gespeichert)\n" +
+                "<color=#ffd966>/foot snap 1-" + SnapMax + "</color>  Snap-Umkreis in Foundations; mit Werkzeug Leertaste halten = besten Platz suchen\n" +
                 "<color=#ffd966>/foot cancel</color>  Auswahl abbrechen");
         }
 
@@ -420,7 +428,7 @@ namespace Oxide.Plugins
                 state.HeldTicks = 0;
                 return;
             }
-            Place(player, fp, state.Raise);
+            Place(player, fp, state.Raise, ActiveSnap(player, fp, state));
         }
 
         private void PreviewTick()
@@ -438,7 +446,7 @@ namespace Oxide.Plugins
                 }
                 else state.HeldTicks = 0;
 
-                var plan = MakePlan(player, fp, state.Raise);
+                var plan = MakePlan(player, fp, state.Raise, ActiveSnap(player, fp, state));
                 if (plan == null) continue;
                 Color colour = StatusColour(plan.Status);
                 for (int i = 0; i < fp.Foundations.Count; i++)
@@ -456,17 +464,67 @@ namespace Oxide.Plugins
             public string Reason;
         }
 
-        private Plan MakePlan(BasePlayer player, Footprint fp, float raise)
+        private bool AimPoint(BasePlayer player, out Vector3 point)
         {
             RaycastHit hit;
-            if (!Physics.Raycast(player.eyes.HeadRay(), out hit, AimRange, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore)) return null;
+            bool ok = Physics.Raycast(player.eyes.HeadRay(), out hit, AimRange, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore);
+            point = ok ? hit.point : Vector3.zero;
+            return ok;
+        }
+
+        // ground under every foundation's corners and centre, plus each foundation's top at level 0;
+        // fast = terrain heightmap only (snap search), otherwise raycasts that also see rocks and cliffs
+        private void SampleGround(Footprint fp, Vector3 aim, Quaternion rotation, float raise, bool fast, float[][] grounds, float[] tops)
+        {
+            for (int i = 0; i < fp.Foundations.Count; i++)
+            {
+                var p = fp.Foundations[i];
+                Vector3 pivot = PivotAt(aim, rotation, p, raise, 0);
+                tops[i] = pivot.y + p.Top;
+                var q = rotation * Quaternion.Euler(0f, p.Yaw, 0f);
+                int corners = p.Corners.Count / 2;
+                var samples = new float[corners + 1];
+                Vector3 sum = Vector3.zero;
+                for (int c = 0; c < corners; c++)
+                {
+                    Vector3 corner = pivot + q * new Vector3(p.Corners[2 * c], 0f, p.Corners[2 * c + 1]);
+                    sum += corner;
+                    samples[c] = fast ? TerrainMeta.HeightMap.GetHeight(corner) : GroundAt(corner);
+                }
+                Vector3 centre = corners > 0 ? sum / corners : pivot;
+                samples[corners] = fast ? TerrainMeta.HeightMap.GetHeight(centre) : GroundAt(centre);
+                grounds[i] = samples;
+            }
+        }
+
+        private Plan MakePlan(BasePlayer player, Footprint fp, float raise, Snap snap)
+        {
+            Vector3 aim;
+            if (snap != null) aim = snap.Point;
+            else if (!AimPoint(player, out aim)) return null;
             float yaw = Yaw(player);
             var rotation = Quaternion.Euler(0f, yaw, 0f);
             var plan = new Plan();
             int count = fp.Foundations.Count;
             var levels = new int[count];
 
-            if (fp.Mode == 1)
+            if (snap != null)
+            {
+                // the snap chose one common level on the heightmap; check it again with raycasts (rocks, cliffs)
+                for (int i = 0; i < count; i++) levels[i] = snap.Level;
+                var grounds = new float[count][];
+                var tops = new float[count];
+                SampleGround(fp, aim, rotation, raise, false, grounds, tops);
+                bool allFit = true;
+                for (int i = 0; i < count; i++)
+                {
+                    float top = tops[i] + snap.Level * FootLevels.Step;
+                    if (FootLevels.FloatExcess(grounds[i], top) > 0f) { plan.Status = FootLevels.Status.Blocked; plan.Reason = "würde in der Luft hängen"; }
+                    if (!FootLevels.Fits(grounds[i], top)) allFit = false;
+                }
+                if (plan.Status != FootLevels.Status.Blocked) plan.Status = allFit ? FootLevels.Status.Flat : FootLevels.Status.Forced;
+            }
+            else if (fp.Mode == 1)
             {
                 plan.Status = FootLevels.Status.Free;
             }
@@ -474,24 +532,7 @@ namespace Oxide.Plugins
             {
                 var grounds = new float[count][];
                 var tops = new float[count];
-                for (int i = 0; i < count; i++)
-                {
-                    var p = fp.Foundations[i];
-                    Vector3 pivot = PivotAt(hit.point, rotation, p, raise, 0);
-                    tops[i] = pivot.y + p.Top;
-                    var q = rotation * Quaternion.Euler(0f, p.Yaw, 0f);
-                    var samples = new List<float>();
-                    Vector3 sum = Vector3.zero;
-                    for (int c = 0; c + 1 < p.Corners.Count; c += 2)
-                    {
-                        Vector3 corner = pivot + q * new Vector3(p.Corners[c], 0f, p.Corners[c + 1]);
-                        sum += corner;
-                        samples.Add(GroundAt(corner));
-                    }
-                    if (samples.Count > 0) samples.Add(GroundAt(sum / (samples.Count)));
-                    else samples.Add(GroundAt(pivot));
-                    grounds[i] = samples.ToArray();
-                }
+                SampleGround(fp, aim, rotation, raise, false, grounds, tops);
                 plan.Status = FootLevels.Pick(grounds, tops, fp.Mode, levels);
                 if (plan.Status == FootLevels.Status.Blocked) plan.Reason = fp.Mode == 3 ? "nicht alles auf einer Ebene möglich" : "Terrain zu steil oder zu tief";
             }
@@ -499,7 +540,7 @@ namespace Oxide.Plugins
             for (int i = 0; i < count; i++)
             {
                 var p = fp.Foundations[i];
-                Vector3 pivot = PivotAt(hit.point, rotation, p, raise, levels[i]);
+                Vector3 pivot = PivotAt(aim, rotation, p, raise, levels[i]);
                 var q = rotation * Quaternion.Euler(0f, p.Yaw, 0f);
                 plan.Positions.Add(pivot);
                 plan.Rotations.Add(q);
@@ -542,9 +583,91 @@ namespace Oxide.Plugins
             return false;
         }
 
-        private void Place(BasePlayer player, Footprint fp, float raise)
+        // ---------- snap: hold space to move the preview to the best spot nearby ----------
+
+        private class Snap
         {
-            var plan = MakePlan(player, fp, raise);
+            public Vector3 Point;
+            public int Level;
+            public bool AllFit;
+        }
+
+        // Ranking: first spots where every foundation fits on one common level (nearest to the aim wins),
+        // otherwise the spot and common level with the least foundation buried in the ground.
+        private Snap FindSnap(Footprint fp, Vector3 aim, Quaternion rotation, float raise, int radiusFoundations)
+        {
+            float radius = radiusFoundations * 3f;
+            float step = Mathf.Max(FootLevels.Step, radius / SnapGrid);
+            Snap best = null;
+            float bestScore = float.MaxValue;
+            Vector3 centre = aim;
+            float searchRadius = radius;
+            int count = fp.Foundations.Count;
+            var grounds = new float[count][];
+            var tops = new float[count];
+
+            // coarse grid over the whole circle, then two finer passes around the best spot
+            for (int pass = 0; pass < 3; pass++)
+            {
+                for (float dx = -searchRadius; dx <= searchRadius + 0.01f; dx += step)
+                for (float dz = -searchRadius; dz <= searchRadius + 0.01f; dz += step)
+                {
+                    var point = new Vector3(centre.x + dx, 0f, centre.z + dz);
+                    float fromAim = Dist2D(point, aim);
+                    if (fromAim > radius) continue;
+                    point.y = TerrainMeta.HeightMap.GetHeight(point);
+                    if (TerrainMeta.WaterMap.GetHeight(point) > point.y + 0.5f) continue; // no spots under water
+                    SampleGround(fp, point, rotation, raise, true, grounds, tops);
+                    bool allFit;
+                    float cost;
+                    int level = FootLevels.CommonLevel(grounds, tops, out allFit, out cost);
+                    // a spot where everything fits always beats one that needs burying
+                    if (!allFit && cost >= float.MaxValue) continue; // would float somewhere: not placeable
+                    float score = (allFit ? 0f : 1000000f) + (allFit ? fromAim : cost * 1000f + fromAim);
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        best = new Snap { Point = point, Level = level, AllFit = allFit };
+                    }
+                }
+                if (best == null) break;
+                centre = best.Point;
+                searchRadius = step;
+                step = Mathf.Max(0.5f, step / 3f);
+            }
+            return best;
+        }
+
+        // snap only while space is held; the search reruns only when aim, view or height changed
+        private Snap ActiveSnap(BasePlayer player, Footprint fp, PreviewState state)
+        {
+            if (player.serverInput == null || !player.serverInput.IsDown(BUTTON.JUMP)) { state.Snap = null; state.SnapKey = null; return null; }
+            Vector3 aim;
+            if (!AimPoint(player, out aim)) return state.Snap;
+            float yaw = Yaw(player);
+            string key = string.Format("{0}|{1:0}|{2:0}|{3:0}|{4:0.00}|{5}", fp.Name, aim.x / 2f, aim.z / 2f, yaw / 10f, state.Raise, state.SnapRadius);
+            if (key == state.SnapKey) return state.Snap;
+            state.SnapKey = key;
+            state.Snap = FindSnap(fp, aim, Quaternion.Euler(0f, yaw, 0f), state.Raise, state.SnapRadius);
+            return state.Snap;
+        }
+
+        private void SetSnapRadius(BasePlayer player, string text)
+        {
+            int radius;
+            if (!int.TryParse(text, out radius) || radius < 1 || radius > SnapMax)
+            {
+                SendReply(player, "Benutzung: /foot snap 1-" + SnapMax + " (Umkreis in Foundations, Standard " + SnapDefault + "). Dann Werkzeug halten und Leertaste gedrückt halten.");
+                return;
+            }
+            PreviewOf(player).SnapRadius = radius;
+            PreviewOf(player).SnapKey = null;
+            SendReply(player, "Snap-Umkreis: " + radius + " Foundations. Werkzeug halten und Leertaste gedrückt halten, Linksklick baut am gesnappten Platz.");
+        }
+
+        private void Place(BasePlayer player, Footprint fp, float raise, Snap snap)
+        {
+            var plan = MakePlan(player, fp, raise, snap);
             if (plan == null) { SendReply(player, "Schau auf den Boden (max. " + AimRange + " m)."); return; }
             if (plan.Status == FootLevels.Status.Blocked) { SendReply(player, "Hier geht's nicht: " + plan.Reason + "."); return; }
 
@@ -589,6 +712,7 @@ namespace Oxide.Plugins
                 case FootLevels.Status.OneStep: return Color.yellow;
                 case FootLevels.Status.MultiStep: return new Color(0.2f, 0.5f, 1f);
                 case FootLevels.Status.Blocked: return Color.red;
+                case FootLevels.Status.Forced: return new Color(1f, 0.5f, 0f);
                 default: return Color.white;
             }
         }
@@ -600,6 +724,7 @@ namespace Oxide.Plugins
                 case FootLevels.Status.Flat: return "grün: alles auf einer Höhe";
                 case FootLevels.Status.OneStep: return "gelb: eine Stufe Höhenunterschied";
                 case FootLevels.Status.MultiStep: return "blau: mehrere Ebenen";
+                case FootLevels.Status.Forced: return "orange: gesnappt, eine Ebene, so wenig wie möglich im Boden";
                 default: return "Terrain ignoriert";
             }
         }
@@ -689,13 +814,14 @@ namespace Oxide.Plugins
         // <levels> pure level logic, no game types; tools/test-footlevels.ps1 compiles this block on its own
         public static class FootLevels
         {
-            public enum Status { Free, Flat, OneStep, MultiStep, Blocked }
+            public enum Status { Free, Flat, OneStep, MultiStep, Blocked, Forced }
 
             public const float Step = 1.5f;            // one level = half a wall, so 2 levels = a whole wall
             public const float VisibleHeight = 1f;     // part of a foundation that should stay above ground
             public const float BuriedLimit = 0.5f;     // 50% or more of that under ground = too low
             public const float MaxFloat = 2f;          // any corner more than this above ground = too high
             public const int MaxLevels = 8;
+            public const float MaxBuriedSnap = 0.9f;   // snap may bury, but never a whole foundation (the game refuses that)
 
             // ground: terrain heights under the corners and centre; top: foundation top at level 0
             public static bool Fits(float[] ground, float top)
@@ -751,6 +877,59 @@ namespace Oxide.Plugins
                 }
                 int spread = max - min;
                 return spread == 0 ? Status.Flat : spread == 1 ? Status.OneStep : Status.MultiStep;
+            }
+
+            // share of the visible part under ground (0..1) and metres floating past MaxFloat
+            public static float Buried(float[] ground, float top)
+            {
+                float bottom = top - VisibleHeight, buried = 0f;
+                foreach (float g in ground)
+                {
+                    float under = (g - bottom) / VisibleHeight;
+                    buried += under < 0f ? 0f : (under > 1f ? 1f : under);
+                }
+                return buried / ground.Length;
+            }
+
+            public static float FloatExcess(float[] ground, float top)
+            {
+                float bottom = top - VisibleHeight, excess = 0f;
+                foreach (float g in ground) excess = System.Math.Max(excess, bottom - g - MaxFloat);
+                return excess;
+            }
+
+            // Snap: one level for every foundation. allFit = every foundation fits there; otherwise the level with
+            // the least burying where nothing floats. No such level: cost stays float.MaxValue.
+            public static int CommonLevel(float[][] grounds, float[] tops, out bool allFit, out float cost)
+            {
+                int bestLevel = 0;
+                bool bestFit = false;
+                float bestCost = float.MaxValue;
+                foreach (int k in Nearest())
+                {
+                    bool fit = true, floats = false;
+                    float c = 0f;
+                    for (int i = 0; i < tops.Length; i++)
+                    {
+                        float top = tops[i] + k * Step;
+                        if (!Fits(grounds[i], top)) fit = false;
+                        float buried = Buried(grounds[i], top);
+                        if (FloatExcess(grounds[i], top) > 0f || buried > MaxBuriedSnap) floats = true;
+                        c += buried;
+                    }
+                    if (floats) continue; // placeable only: no foundation in the air or fully under ground
+                    // a fitting level beats any non-fitting one; among fitting ones the nearest to the aim stays,
+                    // among non-fitting ones the cheaper one wins
+                    if ((fit && !bestFit) || (!fit && !bestFit && c < bestCost - 0.0001f))
+                    {
+                        bestLevel = k;
+                        bestFit = fit;
+                        bestCost = c;
+                    }
+                }
+                allFit = bestFit;
+                cost = bestCost;
+                return bestLevel;
             }
 
             // 0, 1, -1, 2, -2, ...: prefer going up on a tie, like stepping up a slope

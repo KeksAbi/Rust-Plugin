@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.13.1")]
+    [Info("Admin Chat Commands", "Alex", "1.14.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -143,13 +143,20 @@ namespace Oxide.Plugins
                 HelpLine("Hammer + R", "Bauteil vor dir entfernen (10 m)") +
                 HelpLine("/farbe", "Container-Teile auf eine Farbe bringen") +
                 HelpLine("/merge", "eigene Bauteile (40 m) zu einem Gebäude verbinden") +
-                HelpLine("Map-Marker", "Teleport dorthin") +
-                Section("Footprint (Plugin FootprintTester)") +
+                HelpLine("/clear [Radius]", "alle Gebäude im Umkreis löschen (Standard 80 Foundations)") +
+                HelpLine("Map-Marker", "Teleport dorthin"));
+            // second message: one long chat message gets cut off by the client
+            SendReply(player,
+                Section("Footprint (Plugin FootprintTester)").TrimStart('\n') +
                 HelpLine("/foot save Name", "Auswahl starten, 2 Ecken-Foundations mit Hammer schlagen") +
                 HelpLine("/foot setpos1|2", "Ecke auf Foundation setzen, auf die du schaust") +
                 HelpLine("/foot confirm 1|2|3", "speichern: 1 ignoriert Terrain, 2 passt Höhe an, 3 nur eben") +
                 HelpLine("/footload [Name]", "Liste oder Werkzeug (Linksklick bauen, R höher)") +
                 HelpLine("/footdelete Name", "Footprint löschen (max. 5)") +
+                HelpLine("/foot snap 1-100", "Snap-Umkreis (Standard 20); Leertaste halten = besten Platz suchen") +
+                Section("Natur (Plugin Lorax)") +
+                HelpLine("/lorax Was [1-500]", "nodes, trees, farm, animals oder all schneller (Standard 50x)") +
+                HelpLine("/lorax off | status | list", "alles normal, Werte anzeigen, Spawn-Gruppen anzeigen") +
                 Section("Server") +
                 HelpLine("/time hh:mm", "Uhrzeit setzen, z. B. /time 10:00") +
                 HelpLine("/save", "sofort speichern") +
@@ -241,6 +248,42 @@ namespace Oxide.Plugins
             ConsoleSystem.Run(ConsoleSystem.Option.Server, "server.save");
             SendReply(player, "Server gespeichert.");
             Puts(string.Format("{0} saved the server", player.displayName));
+        }
+
+        private const float FoundationSize = 3f;
+        private const int DefaultClearRadius = 80;    // in foundations
+        private const int MaxClearRadius = 300;
+
+        // removes every building around you: building blocks plus everything attached to a building (doors, TCs, boxes ...)
+        [ChatCommand("clear")]
+        private void CmdClear(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            int radius = DefaultClearRadius;
+            if (args.Length > 1 || (args.Length == 1 && (!int.TryParse(args[0], out radius) || radius < 1 || radius > MaxClearRadius)))
+            {
+                SendReply(player, "Benutzung: /clear [Radius in Foundations, 1-" + MaxClearRadius + ", Standard " + DefaultClearRadius + "]");
+                return;
+            }
+            // Vis has a fixed collider buffer that a 240 m radius can overflow, so scan every entity by distance
+            float range = radius * FoundationSize;
+            Vector3 centre = player.transform.position;
+            var doomed = new List<DecayEntity>();
+            foreach (var networkable in BaseNetworkable.serverEntities)
+            {
+                var entity = networkable as DecayEntity;
+                if (entity == null || entity.IsDestroyed || (!(entity is BuildingBlock) && entity.buildingID == 0)) continue;
+                if ((entity.transform.position - centre).sqrMagnitude <= range * range) doomed.Add(entity);
+            }
+            int removed = 0;
+            foreach (var entity in doomed)
+            {
+                if (entity == null || entity.IsDestroyed) continue;
+                entity.Kill(BaseNetworkable.DestroyMode.None);
+                removed++;
+            }
+            SendReply(player, string.Format("{0} Bauteile und Gebäude-Objekte im Umkreis von {1} Foundations ({2:0} m) entfernt.", removed, radius, radius * FoundationSize));
+            Puts(string.Format("{0} cleared {1} entities in {2} m", player.displayName, removed, radius * FoundationSize));
         }
 
         [ChatCommand("giveadmin")]
