@@ -96,8 +96,9 @@ Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (
    the menu. Best = fewest foundations that do not fit on one common height (floating counts most), then the
    flattest (least wall above the ground), then the nearest. Spots with a foundation in water and no-build zones
    are skipped. The snap limit (menu, ±10%, default 50%) is a hard cap: no foundation may have more of its top
-   under the ground, the height is lifted until that holds. The search runs on the terrain heightmap, which does
-   not see rocks; the best 20 spots are then scored again with raycasts that do.
+   under the ground, the height is lifted until that holds. The search uses one raycast per foundation, so it
+   sees rocks (a rock under a foundation's centre counts as under all of it); the best 20 spots are then scored
+   again with full raycasts.
 
 Saves are in `carbon/data/FootprintTester.json`. The terrain thresholds are constants at the top of the plugin
 and in `FootLevels`; `powershell -File tools/test-footlevels.ps1` checks the level logic without a server.

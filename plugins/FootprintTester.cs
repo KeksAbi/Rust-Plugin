@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Footprint Tester", "Alex", "1.6.0")]
+    [Info("Footprint Tester", "Alex", "1.6.1")]
     [Description("Save the foundation footprint of a base and test-place it anywhere with a preview")]
     public class FootprintTester : RustPlugin
     {
@@ -613,8 +613,8 @@ namespace Oxide.Plugins
 
         // Ground heights spread over each foundation's top surface: the centre plus points halfway and almost at
         // every corner (9 for a square), so "buried" is the share of the surface under the ground. Each
-        // foundation's top at level 0 goes to tops. fast = terrain heightmap only (snap search, misses rocks),
-        // otherwise raycasts that also see rocks and cliffs. Returns how many foundations stand in water (> 0.5 m).
+        // foundation's top at level 0 goes to tops. fast = one raycast per foundation plus the heightmap (snap
+        // search), otherwise raycasts everywhere. Returns how many foundations stand in water (> 0.5 m).
         private int SampleGround(Footprint fp, Vector3 aim, Quaternion rotation, float raise, bool fast, float[][] grounds, float[] tops)
         {
             int wet = 0;
@@ -635,12 +635,16 @@ namespace Oxide.Plugins
                 }
                 Vector3 centre = corners > 0 ? sum / corners : pivot;
                 samples.Clear();
-                samples.Add(fast ? TerrainMeta.HeightMap.GetHeight(centre) : GroundAt(centre));
+                // fast: one raycast at the centre; when it hits a rock (above the terrain) the whole foundation
+                // counts as standing on that rock, the other points come from the cheap heightmap
+                float centreGround = GroundAt(centre);
+                float rock = fast && centreGround > TerrainMeta.HeightMap.GetHeight(centre) + 0.3f ? centreGround : float.MinValue;
+                samples.Add(centreGround);
                 foreach (var corner in cornerPoints)
                     foreach (float t in SampleRings)
                     {
                         Vector3 at = Vector3.Lerp(centre, corner, t);
-                        samples.Add(fast ? TerrainMeta.HeightMap.GetHeight(at) : GroundAt(at));
+                        samples.Add(fast ? Mathf.Max(rock, TerrainMeta.HeightMap.GetHeight(at)) : GroundAt(at));
                     }
                 grounds[i] = samples.ToArray();
                 if (TerrainMeta.WaterMap.GetHeight(centre) > TerrainMeta.HeightMap.GetHeight(centre) + 0.5f) wet++;
@@ -755,8 +759,8 @@ namespace Oxide.Plugins
         private const int SnapVerify = 20;            // best heightmap spots that are checked again with raycasts
 
         // limit: no foundation may have more than this share of its top under the ground (the height is lifted
-        // until that holds); spots with foundations in water are skipped. The grid search uses the cheap
-        // heightmap, which does not see rocks, so the best SnapVerify spots are scored again with raycasts.
+        // until that holds); spots with foundations in water are skipped. The grid search uses one raycast per
+        // foundation (rocks) plus the heightmap; the best SnapVerify spots are scored again with full raycasts.
         private Snap FindSnap(Footprint fp, Vector3 aim, Quaternion rotation, int radiusFoundations, float tolerance, float limit)
         {
             float radius = radiusFoundations * 3f;
