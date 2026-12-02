@@ -6,7 +6,10 @@ Carbon plugin and helper scripts for a private Rust **staging** build server (cr
 
 | File | Purpose |
 |------|---------|
-| `plugins/AdminChatCommands.cs` | The plugin (Oxide-compatible, runs on Carbon) |
+| `plugins/AdminChatCommands.cs` | Main admin plugin (Oxide-compatible, runs on Carbon) |
+| `plugins/FootprintTester.cs` | Save and test-place base footprints |
+| `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
+| `tools/` | Compile check and level-logic test, no server needed |
 | `StartServer.example.bat` | Start script; copy to `StartServer.bat` next to `RustDedicated.exe` and set a real `rcon.password` |
 | `rcon.ps1` | Sends one console command over WebRCON, e.g. `powershell -File rcon.ps1 "server.save"` |
 
@@ -18,7 +21,7 @@ Carbon plugin and helper scripts for a private Rust **staging** build server (cr
    ```
 2. Download Carbon's staging build (`Carbon.Windows.Minimal.zip` from the `rustbeta_staging_build` release on
    https://github.com/CarbonCommunity/Carbon/releases) and extract it into the server folder.
-3. Copy `plugins/AdminChatCommands.cs` to `<server dir>/carbon/plugins/`. Carbon hot-reloads it on every change.
+3. Copy the files from `plugins/` to `<server dir>/carbon/plugins/`. Carbon hot-reloads them on every change.
 4. Copy `StartServer.example.bat` and `rcon.ps1` into the server folder, rename the bat to `StartServer.bat`,
    set `rcon.password` and the map (`server.levelurl` or `server.seed` + `server.worldsize`).
 5. Give yourself admin in the server console: `ownerid <SteamID64> "name"`, then `server.writecfg`.
@@ -39,6 +42,8 @@ Type `/help` in game for the full list. Highlights:
 - Hammer + R removes the building block you look at (10 m)
 - Map marker teleports you onto the highest point at that spot
 - `/merge` reconnects your own pieces to one building, `/farbe` unifies container skin colours
+- `/clear [radius]` removes every building (blocks plus attached doors, TCs, boxes) within the radius in foundations
+  (default 80 = 240 m)
 
 Menu choices are stored in `carbon/data/AdminChatCommands_Build.json` and survive reloads and restarts.
 
@@ -57,6 +62,36 @@ Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (
 3. `/footload` lists your saves (max 5), `/footload <name>` gives you a named rock as the tool. Hold it: the outline
    follows your aim and view direction, R raises it (wraps back after 6 m), left click builds it.
 4. `/footdelete <name>` removes a save.
+5. `/foot snap 1-100` sets the snap radius in foundations (default 20). Holding space with the tool moves the
+   preview to the best spot nearby: first a spot where everything fits on one level (nearest wins), otherwise the
+   spot and level with the least foundation in the ground (orange). Snap never picks a spot where a foundation
+   would hang in the air or sit fully under ground, and the final spot is re-checked with raycasts (rocks, cliffs).
+   Left click while holding space builds there.
 
 Saves are in `carbon/data/FootprintTester.json`. The terrain thresholds are constants at the top of the plugin
 and in `FootLevels`; `powershell -File tools/test-footlevels.ps1` checks the level logic without a server.
+
+## Lorax (`plugins/Lorax.cs`, admins)
+
+`/lorax nodes|trees|farm|animals|all [1-500]` speeds the chosen category up (default 50x, `1` = normal).
+`/lorax off` resets everything, `/lorax status` shows the values, `/lorax list` shows how the game's spawn
+populations were sorted into categories. Settings survive restarts (`carbon/data/Lorax.json`).
+
+- **nodes, trees, animals**: populations are sorted by what they spawn (ore node, tree, animal). Each tick refills
+  the whole gap at once and extra ticks run up to once per second, so the top speed-up is about 60x the game's
+  `spawn.tick_populations` (60 s by default); higher amounts change nothing more.
+- **farm**: crops grow faster (`server.planttickscale`), get perfect light, water, ground and temperature
+  (the game's own god-plant flag) and stay ripe instead of dying. A crop still moves at most one stage per plant
+  update (`server.planttick`), so very high amounts end at that limit. Chickens keep every need at 100% and lay eggs
+  that much faster.
+
+## Compile check (no server needed)
+
+`powershell -File tools/compile-plugins.ps1 -Refs <folder>` compiles every plugin against the real game DLLs.
+`<folder>` needs:
+
+- `rust/RustDedicated_Data/Managed/*.dll`: from [DepotDownloader](https://github.com/SteamRE/DepotDownloader),
+  `DepotDownloader -app 258550 -os windows -branch staging -filelist list.txt -dir rust` with
+  `regex:RustDedicated_Data/Managed/.*\.dll` in `list.txt`
+- `carbon/`: `Carbon.Windows.Minimal.zip` unpacked
+- `roslyn/`: the `Microsoft.Net.Compilers.Toolset` NuGet package unpacked
