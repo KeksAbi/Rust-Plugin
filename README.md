@@ -35,9 +35,9 @@ Type `/help` in game for the full list. Highlights:
 - `/creative` toggles all admin buffs (legit mode vs. creative)
 - `/noclip`, `/god`, `/heal`, `/unlockall`, `/time hh:mm`, `/save`
 - `/speed 0.1-10` multiplies the speed of the vehicle you ride (car, heli, boat, horse); `/speed 1` resets
-- `/rambo [0.5-5]` (no number = on/off): infinite ammo that never needs a reload, also outside creative. From level 2
-  the rocket launcher fires extra rockets spread over a 2 s window (level 3 = 3 rockets). Gun fire rate and recoil
-  are set by the game client, so the server cannot change them
+- `/rambo [real|hv|pyro]` (no word = on/off with a normal rocket, `/rambo off` = off): every gun shot also fires a
+  rocket of the chosen type (real, high velocity or incendiary) and ammo never runs out. The gun's own bullet is
+  simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`
 - Build menu (`/menu` or middle mouse with hammer/building plan): auto-upgrade grade and skin, rotational
   symmetry (2/3/4/6 sided, detected from the foundations), symmetric delete
