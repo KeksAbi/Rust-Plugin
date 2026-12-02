@@ -6,13 +6,14 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Lorax", "Alex", "1.0.0")]
+    [Info("Lorax", "Alex", "1.1.0")]
     [Description("/lorax speeds up ore nodes, trees, farming (crops and chickens) and wild animals")]
     public class Lorax : RustPlugin
     {
         private const float DefaultAmount = 50f;
         private const float MaxAmount = 500f;
         private const float MinExtraTick = 1f;        // extra spawn ticks never run more often than this (seconds)
+        private const int MaxCropUpdates = 10;        // extra plant updates per crop per second at most
         private const string HarmonyName = "alex.lorax";
 
         private static readonly string[] Categories = { "nodes", "trees", "farm", "animals" };
@@ -20,9 +21,8 @@ namespace Oxide.Plugins
         private static Lorax _instance;
         private Harmony _harmony;
         private Dictionary<string, float> _amounts = new Dictionary<string, float>();
-        private readonly Dictionary<SpawnPopulationBase, float> _originalRates = new Dictionary<SpawnPopulationBase, float>();
         private readonly Dictionary<string, float> _sinceTick = new Dictionary<string, float>();
-        private float _originalPlantTickScale = -1f;
+        private float _cropUpdates;                   // extra plant updates owed, carried between seconds
 
         // ---------- setup ----------
 
@@ -43,17 +43,14 @@ namespace Oxide.Plugins
 
         private void OnServerInitialized()
         {
-            _originalPlantTickScale = ConVar.Server.planttickscale;
-            ApplyAll();
+            ApplyFarm();
             timer.Every(1f, ExtraSpawnTick);
+            timer.Every(1f, CropTick);
         }
 
         private void Unload()
         {
             if (_harmony != null) _harmony.UnpatchAll(HarmonyName);
-            // put the game back exactly as it was
-            foreach (var pair in _originalRates) if (pair.Key != null) pair.Key.SpawnRate = pair.Value;
-            if (_originalPlantTickScale > 0f) ConVar.Server.planttickscale = _originalPlantTickScale;
             SetCropGod(false);
             CategoryCache.Clear();
             _instance = null;
@@ -84,7 +81,7 @@ namespace Oxide.Plugins
             {
                 _amounts.Clear();
                 SaveData();
-                ApplyAll();
+                ApplyFarm();
                 SendReply(player, "Lorax aus: alles wieder normal.");
                 return;
             }
@@ -109,7 +106,7 @@ namespace Oxide.Plugins
                 else _amounts[category] = amount;
             }
             SaveData();
-            ApplyAll();
+            ApplyFarm();
             SendReply(player, string.Format("Lorax {0}: {1:0.#}x\n{2}", all ? "alles" : what, amount, StatusText()));
         }
 
@@ -133,12 +130,6 @@ namespace Oxide.Plugins
         }
 
         // ---------- apply ----------
-
-        private void ApplyAll()
-        {
-            ApplySpawnRates();
-            ApplyFarm();
-        }
 
         private static IEnumerable<SpawnPopulationBase> Populations()
         {
@@ -170,22 +161,9 @@ namespace Oxide.Plugins
             return category;
         }
 
-        private void ApplySpawnRates()
-        {
-            foreach (var pop in Populations())
-            {
-                string category = Category(pop);
-                if (category == null) continue;
-                float original;
-                if (!_originalRates.TryGetValue(pop, out original)) _originalRates[pop] = original = pop.SpawnRate;
-                // the game spawns (missing x rate) per tick, so a rate above a full refill would overshoot the cap;
-                // the rest of the speed-up comes from the extra ticks
-                float fullRefill = 1f / Mathf.Max(ConVar.Spawn.max_rate, 0.01f);
-                pop.SpawnRate = Mathf.Min(original * AmountOf(category), Mathf.Max(original, fullRefill));
-            }
-        }
-
-        // the game spawns every population once per spawn.tick_populations; with lorax the affected ones get extra ticks
+        // The game spawns RoundToInt(missing x rate) per population tick, and with few players the rate is scaled
+        // down, so a handful of missing nodes rounds to 0 and nothing comes back. Lorax refills everything that is
+        // missing (up to MaxSpawnsPerTick at once), tick_populations / amount seconds apart.
         private void ExtraSpawnTick()
         {
             var handler = SingletonComponent<SpawnHandler>.Instance;
@@ -202,15 +180,34 @@ namespace Oxide.Plugins
                 foreach (var pop in Populations())
                 {
                     SpawnDistribution distribution;
-                    if (Category(pop) == category && handler.population2distribution.TryGetValue(pop, out distribution))
-                        handler.SpawnRepeating(pop, distribution);
+                    if (Category(pop) != category || !handler.population2distribution.TryGetValue(pop, out distribution)) continue;
+                    int missing = pop.GetTargetCount(distribution) - distribution.Count;
+                    if (missing > 0) pop.Fill(handler, distribution, Mathf.Min(missing, Mathf.Max(handler.MaxSpawnsPerTick, 1)), false);
                 }
             }
         }
 
+        // A crop moves at most one stage per plant update (every server.planttick seconds), so a bigger tick scale
+        // alone barely shows. Lorax runs extra updates instead: amount times as many in total.
+        private void CropTick()
+        {
+            if (!Active("farm")) { _cropUpdates = 0f; return; }
+            _cropUpdates += (AmountOf("farm") - 1f) / Mathf.Max(ConVar.Server.planttick, 1f);
+            int runs = Mathf.Min((int)_cropUpdates, MaxCropUpdates);
+            _cropUpdates = Mathf.Min(_cropUpdates - runs, MaxCropUpdates);
+            if (runs <= 0) return;
+            var crops = new List<GrowableEntity>();
+            foreach (var entity in BaseNetworkable.serverEntities)
+            {
+                var crop = entity as GrowableEntity;
+                if (crop != null && !crop.IsDestroyed && crop.State < PlantProperties.State.Ripe) crops.Add(crop);
+            }
+            foreach (var crop in crops)
+                for (int k = 0; k < runs && !crop.IsDestroyed; k++) crop.RunUpdate();
+        }
+
         private void ApplyFarm()
         {
-            if (_originalPlantTickScale > 0f) ConVar.Server.planttickscale = _originalPlantTickScale * AmountOf("farm");
             SetCropGod(Active("farm"));
         }
 
