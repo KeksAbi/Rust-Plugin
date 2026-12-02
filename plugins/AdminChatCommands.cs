@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.14.0")]
+    [Info("Admin Chat Commands", "Alex", "1.16.1")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -101,6 +101,7 @@ namespace Oxide.Plugins
             ulong id = player.userID;
             _godPlayers.Remove(id);
             _speed.Remove(id);
+            _rambo.Remove(id);
         }
 
         // Everyone gets creative mode unless they switched it off; admins in creative also get all blueprints.
@@ -163,6 +164,7 @@ namespace Oxide.Plugins
                 HelpLine("/god", "God Mode an/aus") +
                 HelpLine("/heal", "Leben, Essen, Wasser auffüllen") +
                 HelpLine("/speed 0.1-10", "Fahrzeug-Tempo (Auto, Heli, Boot, Pferd), /speed 1 = normal") +
+                HelpLine("/rambo [real|hv|pyro|off]", "jeder Schuss wird eine Rakete, C4 und Granaten ohne Ende und Cooldown") +
                 HelpLine("/unlockall", "alle Blueprints freischalten") +
                 Section("Bauen") +
                 HelpLine("/menu", "Bau-Menü (auch mittlere Maustaste mit Hammer/Bauplan)") +
@@ -589,25 +591,110 @@ namespace Oxide.Plugins
 
         private readonly Dictionary<string, List<ItemDefinition>> _ammoByWeapon = new Dictionary<string, List<ItemDefinition>>();
 
+        // ---------- rambo: every shot is a rocket ----------
+
+        // rocket type -> its ammo item; the rocket prefab is read from the item, so it always matches the game
+        private static readonly Dictionary<string, string> RocketAmmo = new Dictionary<string, string>
+        {
+            { "real", "ammo.rocket.basic" },
+            { "hv", "ammo.rocket.hv" },
+            { "pyro", "ammo.rocket.fire" }
+        };
+        private readonly Dictionary<ulong, string> _rambo = new Dictionary<ulong, string>();
+
+        // The gun's own bullet is simulated by the client and cannot be removed, so a rocket flies along with it.
+        [ChatCommand("rambo")]
+        private void CmdRambo(BasePlayer player, string command, string[] args)
+        {
+            if (!IsAllowed(player)) return;
+            ulong id = player.userID;
+            string type = args.Length > 0 ? args[0].ToLowerInvariant() : null;
+            if (type == "off" || (type == null && _rambo.ContainsKey(id)))
+            {
+                _rambo.Remove(id);
+                SendReply(player, "Rambo AUS.");
+                return;
+            }
+            if (type == null) type = "real";
+            if (args.Length > 1 || RocketPrefab(type) == null)
+            {
+                SendReply(player, "Benutzung: /rambo [real|hv|pyro|off] (ohne Wort = an/aus)");
+                return;
+            }
+            _rambo[id] = type;
+            var item = player.GetActiveItem();
+            var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
+            RefillMagazine(weapon);
+            TopUpAmmo(player, weapon);
+            SendReply(player, "Rambo " + type.ToUpperInvariant() + ": jeder Schuss ist eine Rakete, unendlich Munition. Wechseln: /rambo real|hv|pyro, aus: /rambo off");
+        }
+
+        private static string RocketPrefab(string type)
+        {
+            string shortname;
+            if (type == null || !RocketAmmo.TryGetValue(type, out shortname)) return null;
+            var def = ItemManager.FindItemDefinition(shortname);
+            var mod = def != null ? def.GetComponent<ItemModProjectile>() : null;
+            return mod != null && mod.projectileObject != null ? mod.projectileObject.resourcePath : null;
+        }
+
+        private bool InfiniteAmmo(BasePlayer player)
+        {
+            if (player == null) return false;
+            ulong id = player.userID;
+            return HasBuffs(player) || _rambo.ContainsKey(id);
+        }
+
         private void OnWeaponFired(BaseProjectile projectile, BasePlayer player, ItemModProjectile mod, ProtoBuf.ProjectileShoot projectiles)
         {
-            if (!HasBuffs(player)) return;
+            if (!InfiniteAmmo(player)) return;
             RefillMagazine(projectile);
             TopUpAmmo(player, projectile);
+            string type;
+            ulong id = player.userID;
+            // one rocket per trigger pull, also for shotguns with many pellets
+            if (_rambo.TryGetValue(id, out type)) FireRocket(player, RocketPrefab(type));
         }
 
         private void OnRocketLaunched(BasePlayer player, BaseEntity entity)
         {
-            if (!HasBuffs(player)) return;
+            if (!InfiniteAmmo(player)) return;
             var item = player.GetActiveItem();
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
             RefillMagazine(weapon);
             TopUpAmmo(player, weapon);
         }
 
+        // C4, satchels, grenades: the stack never runs out (the item stays in hand) and the server cooldown is cleared,
+        // so the next throw is ready as soon as the client's own throw animation ends
+        private void OnExplosiveThrown(BasePlayer player, BaseEntity entity, ThrownWeapon weapon)
+        {
+            ulong id = player != null ? (ulong)player.userID : 0UL;
+            if (weapon == null || !_rambo.ContainsKey(id)) return;
+            var item = weapon.GetOwnerItem();
+            if (item != null) { item.amount++; item.MarkDirty(); } // the game takes 1 right after this hook
+            NextTick(() => { if (weapon != null && !weapon.IsDestroyed) weapon.ResetAttackCooldown(); });
+        }
+
+        // spawned like the launcher does it: creator set, speed from the rocket itself (HV flies faster)
+        private static void FireRocket(BasePlayer player, string prefab)
+        {
+            if (prefab == null || player == null || player.IsDead()) return;
+            Vector3 direction = player.eyes.HeadForward();
+            Vector3 start = player.eyes.position + direction * 1.5f;
+            var rocket = GameManager.server.CreateEntity(prefab, start, Quaternion.LookRotation(direction), true);
+            if (rocket == null) return;
+            rocket.creatorEntity = player;
+            var explosive = rocket as TimedExplosive;
+            if (explosive != null) explosive.SetCreator(player);
+            var flight = rocket.GetComponent<ServerProjectile>();
+            if (flight != null) flight.InitializeVelocity(direction * flight.speed);
+            rocket.Spawn();
+        }
+
         private void OnActiveItemChanged(BasePlayer player, Item oldItem, Item newItem)
         {
-            if (newItem == null || !HasBuffs(player)) return;
+            if (newItem == null || !InfiniteAmmo(player)) return;
             TopUpAmmo(player, newItem.GetHeldEntity() as BaseProjectile);
         }
 
