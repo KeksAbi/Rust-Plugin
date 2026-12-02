@@ -182,6 +182,7 @@ namespace Oxide.Plugins
                 HelpLine("/footload [Name] [1|2|3]", "Werkzeug: 1 ignoriert Terrain, 2 passt Höhe an, 3 nur eben") +
                 HelpLine("/footdelete Name", "Footprint löschen (max. 5)") +
                 HelpLine("/foot snap [1-100]", "mit Werkzeug: besten Platz suchen und sofort bauen (Standard 20)") +
+                HelpLine("/foot tol 0-100", "wie viel % der Oberfläche einer Foundation im Boden sein darf (Standard 20)") +
                 HelpLine("Mausrad-Klick", "mit Footprint-Werkzeug: Menü (Modus, drehen, schieben, Höhe, Snap)") +
                 Section("Natur (Plugin Lorax)") +
                 HelpLine("/lorax Was [1-500]", "nodes, trees, farm, animals oder all schneller (Standard 50x)") +
