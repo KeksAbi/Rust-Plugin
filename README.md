@@ -35,8 +35,8 @@ Type `/help` in game for the full list. Highlights:
 - `/creative` toggles all admin buffs (legit mode vs. creative)
 - `/noclip`, `/god`, `/heal`, `/unlockall`, `/time hh:mm`, `/save`
 - `/speed 0.1-10` multiplies the speed of the vehicle you ride (car, heli, boat, horse); `/speed 1` resets
-- `/rambo [real|hv|pyro]` (no word = on/off with a normal rocket, `/rambo off` = off): every gun shot also fires a
-  rocket of the chosen type (real, high velocity or incendiary) and ammo never runs out. The gun's own bullet is
+- `/rambo [real|hv|pyro]` (no word = on/off with a normal rocket, `/rambo off` = off): every bullet fires a
+  rocket of the chosen type (real, high velocity or incendiary), buckshot one per pellet, and ammo never runs out. The gun's own bullet is
   simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
   cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`
@@ -65,20 +65,29 @@ Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (
 
 1. `/foot save <name>`, then hit two corner foundations with the hammer (hit again to unselect), or look at one and
    use `/foot setpos1` / `/foot setpos2`. Every foundation in the rectangle between them gets an outline.
-2. `/foot confirm 1|2|3` saves it with a placement mode:
+2. `/foot confirm` saves it.
+3. `/footload` lists your saves (max 5). `/footload <name> [1|2|3]` gives you a named rock as the tool, with the
+   placement mode chosen here (default 2):
    - **1**: ignores the terrain completely, places exactly where you aim.
    - **2**: each foundation steps up or down in half-wall levels until it is less than 50% buried and not floating.
      Preview colour: green = all one height, yellow = one level difference, blue = two or more (a whole wall).
    - **3**: only places when every foundation fits on one common level, otherwise red.
-   Modes 2 and 3 also turn red when something is already built there.
-3. `/footload` lists your saves (max 5), `/footload <name>` gives you a named rock as the tool. Hold it: the outline
-   follows your aim and view direction, R raises it (wraps back after 6 m), left click builds it.
-4. `/footdelete <name>` removes a save.
-5. `/foot snap 1-100` sets the snap radius in foundations (default 20). Holding space with the tool moves the
-   preview to the best spot nearby: first a spot where everything fits on one level (nearest wins), otherwise the
-   spot and level with the least foundation in the ground (orange). Snap never picks a spot where a foundation
-   would hang in the air or sit fully under ground, and the final spot is re-checked with raycasts (rocks, cliffs).
-   Left click while holding space builds there.
+   Hold the tool: every foundation is drawn as a box (top edge, inner edge, posts) that follows your aim and view,
+   with a label showing name, mode and status. In mode 2 each foundation shows its own step (green = lowest,
+   yellow = one up, blue = two or more). A foundation that cannot go there is red on its own (no-build zone, or in
+   modes 2 and 3: already built there, floating or buried). No-build volumes within 60 m are drawn as red boxes;
+   mode 1 shows them but still builds. Left click builds.
+4. Arrow keys fine-tune the preview. The server cannot see arrow keys, so bind them once in the F1 console
+   (`/foot keys` prints the lines): `bind leftarrow foot.nudge left`, `rightarrow ... right`, `uparrow ... up`,
+   `downarrow ... down`, `backspace ... reset`. Left/right turns 5°, up/down moves 0.5 m forward/back; while
+   holding R, left/right moves sideways and up/down changes the height by 0.25 m.
+5. `/footdelete <name>` removes a save.
+6. `/foot snap` turns snap on or off, `/foot snap 1-100` turns it on with that radius in foundations (default 20),
+   `/foot snap off` turns it off. While on, the preview always sits on the best spot in the circle (drawn on the
+   ground, with a line and ball to the chosen spot): first a spot where everything fits on one level (nearest
+   wins), otherwise the spot and level with the least foundation in the ground (orange). Snap never picks a spot
+   in a no-build zone, where a foundation would hang in the air or sit fully under ground, and the final spot is
+   re-checked with raycasts (rocks, cliffs).
 
 Saves are in `carbon/data/FootprintTester.json`. The terrain thresholds are constants at the top of the plugin
 and in `FootLevels`; `powershell -File tools/test-footlevels.ps1` checks the level logic without a server.
