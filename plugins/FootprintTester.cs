@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Footprint Tester", "Alex", "1.5.1")]
+    [Info("Footprint Tester", "Alex", "1.6.0")]
     [Description("Save the foundation footprint of a base and test-place it anywhere with a preview")]
     public class FootprintTester : RustPlugin
     {
@@ -78,6 +78,7 @@ namespace Oxide.Plugins
         {
             public float Raise, Turn, Right, Forward; // nudges from the menu
             public int SnapRadius = SnapDefault;
+            public float SnapLimit = 0.5f;            // snap: no foundation more than this share of its top under ground
             public float Tolerance = FootLevels.DefaultTolerance; // share of a foundation's top that may be under ground
             public string LastKey;                    // aim, view and settings of the last calculated preview
             public Plan LastPlan;
@@ -612,10 +613,11 @@ namespace Oxide.Plugins
 
         // Ground heights spread over each foundation's top surface: the centre plus points halfway and almost at
         // every corner (9 for a square), so "buried" is the share of the surface under the ground. Each
-        // foundation's top at level 0 goes to tops. fast = terrain heightmap at centre and corners (snap search),
-        // otherwise raycasts that also see rocks and cliffs.
-        private void SampleGround(Footprint fp, Vector3 aim, Quaternion rotation, float raise, bool fast, float[][] grounds, float[] tops)
+        // foundation's top at level 0 goes to tops. fast = terrain heightmap only (snap search, misses rocks),
+        // otherwise raycasts that also see rocks and cliffs. Returns how many foundations stand in water (> 0.5 m).
+        private int SampleGround(Footprint fp, Vector3 aim, Quaternion rotation, float raise, bool fast, float[][] grounds, float[] tops)
         {
+            int wet = 0;
             var samples = new List<float>();
             for (int i = 0; i < fp.Foundations.Count; i++)
             {
@@ -635,12 +637,15 @@ namespace Oxide.Plugins
                 samples.Clear();
                 samples.Add(fast ? TerrainMeta.HeightMap.GetHeight(centre) : GroundAt(centre));
                 foreach (var corner in cornerPoints)
-                {
-                    if (fast) { samples.Add(TerrainMeta.HeightMap.GetHeight(corner)); continue; }
-                    foreach (float t in SampleRings) samples.Add(GroundAt(Vector3.Lerp(centre, corner, t)));
-                }
+                    foreach (float t in SampleRings)
+                    {
+                        Vector3 at = Vector3.Lerp(centre, corner, t);
+                        samples.Add(fast ? TerrainMeta.HeightMap.GetHeight(at) : GroundAt(at));
+                    }
                 grounds[i] = samples.ToArray();
+                if (TerrainMeta.WaterMap.GetHeight(centre) > TerrainMeta.HeightMap.GetHeight(centre) + 0.5f) wet++;
             }
+            return wet;
         }
 
         // Every foundation is judged on its own: red when it floats, when more of its top surface than the
@@ -747,21 +752,27 @@ namespace Oxide.Plugins
         // Ranking: fewest foundations that do not fit on one common height (floating counts most), then the
         // flattest spot (least wall showing above the ground), then the nearest to the aim. Every land spot outside no-build zones counts, so on land there is
         // always a result.
-        private Snap FindSnap(Footprint fp, Vector3 aim, Quaternion rotation, float raise, int radiusFoundations, float tolerance)
+        private const int SnapVerify = 20;            // best heightmap spots that are checked again with raycasts
+
+        // limit: no foundation may have more than this share of its top under the ground (the height is lifted
+        // until that holds); spots with foundations in water are skipped. The grid search uses the cheap
+        // heightmap, which does not see rocks, so the best SnapVerify spots are scored again with raycasts.
+        private Snap FindSnap(Footprint fp, Vector3 aim, Quaternion rotation, int radiusFoundations, float tolerance, float limit)
         {
             float radius = radiusFoundations * 3f;
             float step = Mathf.Max(FootLevels.Step, radius / SnapGrid);
-            Snap best = null;
-            float bestScore = float.MaxValue;
             Vector3 centre = aim;
             float searchRadius = radius;
             int count = fp.Foundations.Count;
             var grounds = new float[count][];
             var tops = new float[count];
+            var found = new List<KeyValuePair<float, Vector3>>();
 
             // coarse grid over the whole circle, then two finer passes around the best spot
             for (int pass = 0; pass < 3; pass++)
             {
+                float bestScore = float.MaxValue;
+                Vector3 bestPoint = centre;
                 for (float dx = -searchRadius; dx <= searchRadius + 0.01f; dx += step)
                 for (float dz = -searchRadius; dz <= searchRadius + 0.01f; dz += step)
                 {
@@ -769,23 +780,33 @@ namespace Oxide.Plugins
                     float fromAim = Dist2D(point, aim);
                     if (fromAim > radius) continue;
                     point.y = TerrainMeta.HeightMap.GetHeight(point);
-                    if (TerrainMeta.WaterMap.GetHeight(point) > point.y + 0.5f) continue; // no spots under water
                     if (Physics.CheckSphere(point + Vector3.up, 1.5f, _noBuildMask, QueryTriggerInteraction.Collide)) continue;
-                    SampleGround(fp, point, rotation, 0f, true, grounds, tops);
+                    if (SampleGround(fp, point, rotation, 0f, true, grounds, tops) > 0) continue; // foundations in water
                     int bad;
                     float cost;
-                    float height = FootLevels.CommonHeight(grounds, tops, tolerance, out bad, out cost);
+                    FootLevels.SnapHeight(grounds, tops, tolerance, limit, out bad, out cost);
                     float score = bad * 1000000f + cost * 1000f + fromAim;
-                    if (score < bestScore)
-                    {
-                        bestScore = score;
-                        best = new Snap { Point = point, Height = height };
-                    }
+                    found.Add(new KeyValuePair<float, Vector3>(score, point));
+                    if (score < bestScore) { bestScore = score; bestPoint = point; }
                 }
-                if (best == null) break;
-                centre = best.Point;
+                if (bestScore == float.MaxValue) break;
+                centre = bestPoint;
                 searchRadius = step;
                 step = Mathf.Max(0.5f, step / 3f);
+            }
+
+            found.Sort((a, b) => a.Key.CompareTo(b.Key));
+            Snap best = null;
+            float bestReal = float.MaxValue;
+            for (int k = 0; k < found.Count && k < SnapVerify; k++)
+            {
+                var point = found[k].Value;
+                SampleGround(fp, point, rotation, 0f, false, grounds, tops);
+                int bad;
+                float cost;
+                float height = FootLevels.SnapHeight(grounds, tops, tolerance, limit, out bad, out cost);
+                float score = bad * 1000000f + cost * 1000f + Dist2D(point, aim);
+                if (score < bestReal) { bestReal = score; best = new Snap { Point = point, Height = height }; }
             }
             return best;
         }
@@ -807,8 +828,8 @@ namespace Oxide.Plugins
             Vector3 aim;
             Quaternion rotation;
             if (!BaseAim(player, state, out aim, out rotation)) { SendReply(player, "Schau auf den Boden (max. " + AimRange + " m)."); return; }
-            var snap = FindSnap(fp, aim, rotation, state.Raise, radius, state.Tolerance);
-            if (snap == null) { SendReply(player, "Im Umkreis von " + radius + " Foundations gibt es kein Land außerhalb von No-Build-Zonen."); return; }
+            var snap = FindSnap(fp, aim, rotation, radius, state.Tolerance, state.SnapLimit);
+            if (snap == null) { SendReply(player, "Im Umkreis von " + radius + " Foundations gibt es keinen Platz an Land (ohne Wasser und No-Build-Zonen)."); return; }
             var plan = MakePlan(player, fp, mode, state, snap);
             if (plan == null) return;
             Line(player, 6f, Cyan, aim + Vector3.up * 0.3f, snap.Point + Vector3.up * 0.3f);
@@ -1012,7 +1033,9 @@ namespace Oxide.Plugins
             MenuButton(ui, "-10%", "foot.menu tol -0.1", Grey, 0.27f, 0.36f, 0.61f, 0.42f);
             MenuButton(ui, "+10%", "foot.menu tol 0.1", Grey, 0.63f, 0.36f, 0.97f, 0.42f);
 
-            MenuButton(ui, "Snap: besten Platz im Umkreis " + s.SnapRadius + " suchen und sperren", "foot.menu snap", "0.2 0.45 0.6 1", 0.03f, 0.25f, 0.97f, 0.32f);
+            MenuButton(ui, "Snap (Umkreis " + s.SnapRadius + ", max. " + Mathf.RoundToInt(s.SnapLimit * 100f) + "% im Boden)", "foot.menu snap", "0.2 0.45 0.6 1", 0.03f, 0.25f, 0.65f, 0.32f);
+            MenuButton(ui, "-10%", "foot.menu snaplimit -0.1", Grey, 0.67f, 0.25f, 0.81f, 0.32f);
+            MenuButton(ui, "+10%", "foot.menu snaplimit 0.1", Grey, 0.83f, 0.25f, 0.97f, 0.32f);
             MenuButton(ui, s.Locked != null ? "Gesperrt bauen" : "Hier bauen", "foot.menu build", "0.25 0.55 0.2 1", 0.03f, 0.14f, 0.49f, 0.22f);
             MenuButton(ui, s.Locked != null ? "Lock: AN (lösen)" : "Lock: aus", "foot.menu lock", s.Locked != null ? "0.2 0.5 0.65 1" : Grey, 0.51f, 0.14f, 0.97f, 0.22f);
             MenuButton(ui, "Zurücksetzen", "foot.menu reset", Grey, 0.03f, 0.03f, 0.49f, 0.11f);
@@ -1076,6 +1099,7 @@ namespace Oxide.Plugins
                     break;
                 case "height": s.Raise = Mathf.Clamp(s.Raise + ArgFloat(arg, 1), -RaiseMax, RaiseMax); break;
                 case "tol": s.Tolerance = Mathf.Clamp01(Mathf.Round((s.Tolerance + ArgFloat(arg, 1)) * 100f) / 100f); break;
+                case "snaplimit": s.SnapLimit = Mathf.Clamp01(Mathf.Round((s.SnapLimit + ArgFloat(arg, 1)) * 100f) / 100f); break;
                 case "reset": s.Raise = s.Turn = s.Right = s.Forward = 0f; break;
                 case "build": CuiHelper.DestroyUi(player, MenuUi); Place(player, fp, mode, s); return;
                 case "snap": CuiHelper.DestroyUi(player, MenuUi); SnapBuild(player, null); return;
@@ -1327,20 +1351,43 @@ namespace Oxide.Plugins
                 for (int j = 0; j < tops.Length; j++)
                 {
                     float h = LowestTop(grounds[j], tolerance) - tops[j];
-                    int b = 0;
-                    float c = 0f;
-                    for (int i = 0; i < tops.Length; i++)
-                    {
-                        float top = tops[i] + h;
-                        float buried = Buried(grounds[i], top);
-                        foreach (float g in grounds[i]) c += System.Math.Max(0f, top - g) / grounds[i].Length;
-                        if (FloatExcess(grounds[i], top) > 0f) b += 3;
-                        else if (buried >= 0.999f) b += 2;
-                        else if (buried > tolerance + 0.0001f) b += 1;
-                    }
+                    float c;
+                    int b = Evaluate(grounds, tops, h, tolerance, out c);
                     if (b < bad || (b == bad && h < best)) { best = h; bad = b; cost = c; }
                 }
                 return best;
+            }
+
+            // penalty sum at height h (floating 3, completely under the ground 2, over the tolerance 1) and how
+            // much wall shows above the ground
+            public static int Evaluate(float[][] grounds, float[] tops, float h, float tolerance, out float cost)
+            {
+                int b = 0;
+                cost = 0f;
+                for (int i = 0; i < tops.Length; i++)
+                {
+                    float top = tops[i] + h;
+                    float buried = Buried(grounds[i], top);
+                    foreach (float g in grounds[i]) cost += System.Math.Max(0f, top - g) / grounds[i].Length;
+                    if (FloatExcess(grounds[i], top) > 0f) b += 3;
+                    else if (buried >= 0.999f) b += 2;
+                    else if (buried > tolerance + 0.0001f) b += 1;
+                }
+                return b;
+            }
+
+            // snap: the common height, lifted until no foundation has more than limit of its top under the ground
+            public static float SnapHeight(float[][] grounds, float[] tops, float tolerance, float limit, out int bad, out float cost)
+            {
+                float h = CommonHeight(grounds, tops, tolerance, out bad, out cost);
+                float lift = float.MinValue;
+                for (int i = 0; i < tops.Length; i++) lift = System.Math.Max(lift, LowestTop(grounds[i], limit) - tops[i]);
+                if (h < lift)
+                {
+                    h = lift;
+                    bad = Evaluate(grounds, tops, h, tolerance, out cost);
+                }
+                return h;
             }
 
         }

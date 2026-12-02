@@ -76,6 +76,15 @@ public static class FootLevelsTest
         Host.FootLevels.CommonHeight(new[] { Flat(0f), Flat(6f) }, new[] { Top, Top }, 0.2f, out bad, out cost);
         Check(bad > 0 && bad < int.MaxValue, "common height: always picks one");
 
+        // snap limit: one foundation 60% under a 3 m rock; 50% limit lifts everything over it, 70% keeps it low
+        var rock = new[] { 0f, 0f, 3f, 3f, 3f };
+        var four = new[] { Flat(0f), Flat(0f), Flat(0f), rock };
+        var fourTops = new[] { Top, Top, Top, Top };
+        h = Host.FootLevels.SnapHeight(four, fourTops, 0.2f, 0.5f, out bad, out cost);
+        Check(Near(Top + h, 3f + C) && bad > 0, "snap limit 50% lifts over a 60% buried foundation");
+        h = Host.FootLevels.SnapHeight(four, fourTops, 0.2f, 0.7f, out bad, out cost);
+        Check(Near(Top + h, C) && bad == 1, "snap limit 70% keeps the low height");
+
         Console.WriteLine(failures == 0 ? "all passed" : failures + " failed");
         return failures == 0 ? 0 : 1;
     }
