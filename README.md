@@ -37,8 +37,8 @@ Type `/help` in game for the full list, or `/help <topic>` (spieler, bauen, base
 - `/creative` toggles all admin buffs (legit mode vs. creative)
 - `/noclip`, `/god`, `/heal`, `/unlockall`, `/time hh:mm`, `/save`
 - `/speed 0.1-10` multiplies the speed of the vehicle you ride (car, heli, boat, horse); `/speed 1` resets
-- `/rambo [real|hv|pyro]` (no word = on/off with a normal rocket, `/rambo off` = off): every bullet fires a
-  rocket of the chosen type (real, high velocity or incendiary), buckshot one per pellet, and ammo never runs out. The gun's own bullet is
+- `/rambo [real|hv|pyro|he|smoke|40mm]` (no word = on/off with a normal rocket, `/rambo off` = off): every bullet fires a
+  rocket or grenade of the chosen type (rockets: real, high velocity, incendiary; grenades: F1, smoke, 40 mm HE), buckshot one per pellet, and ammo never runs out. The gun's own bullet is
   simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
   cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`

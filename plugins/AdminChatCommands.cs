@@ -753,8 +753,12 @@ namespace Oxide.Plugins
         {
             { "real", "ammo.rocket.basic" },
             { "hv", "ammo.rocket.hv" },
-            { "pyro", "ammo.rocket.fire" }
+            { "pyro", "ammo.rocket.fire" },
+            { "he", "grenade.f1" },
+            { "smoke", "grenade.smoke" },
+            { "40mm", "ammo.grenadelauncher.he" }
         };
+        private const float GrenadeSpeed = 25f;   // thrown grenades fly like a hard throw, rockets keep their own speed
         private readonly Dictionary<ulong, string> _rambo = new Dictionary<ulong, string>();
 
         // The gun's own bullet is simulated by the client and cannot be removed, so a rocket flies along with it.
@@ -773,7 +777,7 @@ namespace Oxide.Plugins
             if (type == null) type = "real";
             if (args.Length > 1 || RocketPrefab(type) == null)
             {
-                SendReply(player, "Benutzung: /rambo [real|hv|pyro|off] (ohne Wort = an/aus)");
+                SendReply(player, "Benutzung: /rambo [real|hv|pyro|he|smoke|40mm|off] (ohne Wort = an/aus)");
                 return;
             }
             _rambo[id] = type;
@@ -781,7 +785,7 @@ namespace Oxide.Plugins
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
             RefillMagazine(weapon);
             TopUpAmmo(player, weapon);
-            SendReply(player, "Rambo " + type.ToUpperInvariant() + ": jeder Schuss ist eine Rakete, unendlich Munition. Wechseln: /rambo real|hv|pyro, aus: /rambo off");
+            SendReply(player, "Rambo " + type.ToUpperInvariant() + ": jeder Schuss ist eine Rakete oder Granate, unendlich Munition. Wechseln: /rambo real|hv|pyro|he|smoke|40mm, aus: /rambo off");
         }
 
         private static string RocketPrefab(string type)
@@ -790,7 +794,11 @@ namespace Oxide.Plugins
             if (type == null || !RocketAmmo.TryGetValue(type, out shortname)) return null;
             var def = ItemManager.FindItemDefinition(shortname);
             var mod = def != null ? def.GetComponent<ItemModProjectile>() : null;
-            return mod != null && mod.projectileObject != null ? mod.projectileObject.resourcePath : null;
+            if (mod != null && mod.projectileObject != null) return mod.projectileObject.resourcePath;
+            // thrown grenades: the entity the grenade item throws
+            var held = def != null ? def.GetComponent<ItemModEntity>() : null;
+            var thrown = held != null && held.entityPrefab != null && held.entityPrefab.Get() != null ? held.entityPrefab.Get().GetComponent<ThrownWeapon>() : null;
+            return thrown != null && thrown.prefabToThrow != null ? thrown.prefabToThrow.resourcePath : null;
         }
 
         private bool InfiniteAmmo(BasePlayer player)
@@ -847,6 +855,7 @@ namespace Oxide.Plugins
             if (explosive != null) explosive.SetCreator(player);
             var flight = rocket.GetComponent<ServerProjectile>();
             if (flight != null) flight.InitializeVelocity(direction * flight.speed);
+            else rocket.SetVelocity(direction * GrenadeSpeed);
             rocket.Spawn();
         }
 
