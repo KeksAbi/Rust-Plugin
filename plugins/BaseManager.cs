@@ -752,8 +752,13 @@ namespace Oxide.Plugins
                             Line(player, d, Cyan, c[k], c[k | bit]);
                             Line(player, d, Cyan, c[k] + Vector3.up * 0.04f, c[k | bit] + Vector3.up * 0.04f);
                         }
-                player.SendConsoleCommand("ddraw.sphere", d, Green, s.P1.Value, 0.4f);
-                if (s.P2 != null) player.SendConsoleCommand("ddraw.sphere", d, Yellow, s.P2.Value, 0.4f);
+                Sphere(player, d, Green, s.P1.Value, 0.4f);
+                if (s.P2 != null) Sphere(player, d, Yellow, s.P2.Value, 0.4f);
+                // text keeps its colour at any distance: corner labels and the box's top corners stay visible far away
+                player.SendConsoleCommand("ddraw.text", d, Green, s.P1.Value + Vector3.up * 0.8f, "<size=14><b>Ecke 1</b></size>");
+                if (s.P2 != null) player.SendConsoleCommand("ddraw.text", d, Yellow, s.P2.Value + Vector3.up * 0.8f, "<size=14><b>Ecke 2</b></size>");
+                for (int k = 2; k < 8; k++)
+                    if ((k & 2) != 0) player.SendConsoleCommand("ddraw.text", d, Cyan, c[k], "<size=20><b>+</b></size>");
                 player.SendConsoleCommand("ddraw.text", d, Cyan, box.center + Vector3.up * (box.extents.y + 0.5f), "<size=16>" + s.Base.Name + " · Phase " + (s.Base.Phases.Count + 1) + "</size>");
             }
         }
@@ -2661,7 +2666,7 @@ namespace Oxide.Plugins
             var plan = MakePlan(player, fp, mode, state, snap);
             if (plan == null) return;
             Line(player, 6f, Cyan, aim + Vector3.up * 0.3f, snap.Point + Vector3.up * 0.3f);
-            player.SendConsoleCommand("ddraw.sphere", 6f, Cyan, snap.Point + Vector3.up * 0.3f, 0.6f);
+            Sphere(player, 6f, Cyan, snap.Point + Vector3.up * 0.3f, 0.6f);
             Lock(state, fp, plan);
             SendReply(player, "Gesnappt und gesperrt, " + Dist2D(aim, snap.Point).ToString("0") + " m vom Zielpunkt" +
                 (plan.BadCount > 0 ? ". Rot: " + ReasonSummary(plan) : ", alles passt") +
@@ -2914,7 +2919,18 @@ namespace Oxide.Plugins
 
         private static void Line(BasePlayer player, float duration, Color colour, Vector3 a, Vector3 b)
         {
-            player.SendConsoleCommand("ddraw.line", duration, colour, a, b);
+            player.SendConsoleCommand("ddraw.line", duration, Glow(colour), a, b);
+        }
+
+        // ddraw lines and spheres are shaded by the world's fog and light, so plain colours fade to black a few metres away
+        // (ddraw text is drawn as overlay and keeps its colour). Over-bright HDR values stay coloured after that darkening.
+        // ponytail: factor picked without a client test; raise it if the box still darkens far away.
+        private const float GlowFactor = 6f;
+        private static Color Glow(Color c) => new Color(c.r * GlowFactor, c.g * GlowFactor, c.b * GlowFactor, 1f);
+
+        private static void Sphere(BasePlayer player, float duration, Color colour, Vector3 at, float radius)
+        {
+            player.SendConsoleCommand("ddraw.sphere", duration, Glow(colour), at, radius);
         }
 
         // One foundation: outline, fill lines across it, and glow rings around the outline (red 2, yellow 1).
