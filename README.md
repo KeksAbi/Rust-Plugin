@@ -82,14 +82,17 @@ Saving:
 
 Loading: `/base load <name> [phase|final] [1|2|3]` gives you the placement tool with the foundation preview (modes,
 snap, lock, middle-mouse menu as before). Left click builds the chosen phase animated, `/base speed` sets parts per
-second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, build everything, and
-real or fake materials. Fake materials paint every part in container colours: green = just built, yellow = this
+second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, "Phase neu laden"
+(`/base redo`: rebuild the current phase from its start), build everything, power always on, crops grown, and real or
+fake materials. Fake materials paint every part in container colours: green = just built, yellow = this
 phase, blue = earlier phases. Loaded parts never collapse.
 
-The menu (`/base`) lists your bases with description, floor plan, a photo per phase (the Foto button gives you an instant
-camera; your next photo becomes the picture), build cost, upkeep and TC count per phase, and a raid calculator (rockets, C4,
-satchels, explosive ammo or the cheapest mix; default satchels for phase 1, rockets later). Options per base: power
-always on, crops grown when loaded.
+The menu (`/base`) shows each base with name, description, its newest photo, build cost, upkeep and TC count, and a raid
+calculator (rockets, C4, satchels, explosive ammo or the cheapest mix; default satchels for phase 1, rockets later). The
+raid route is found in 3D: through walls, doors or windows on any floor, or down through roofs and floors, whichever is
+cheapest. The plan picture shows the foundation footprint with that route drawn on it (steps labelled E1, E2, ... by
+floor). "Base laden" at the bottom right gives the placement tool for a finished base; a base still being built is
+rebuilt at its own spot. While a base is being built the menu also offers tracking, photo (instant camera) and area.
 
 Saves are in `carbon/data/BaseManager.json` (photos in `BaseManager_photos.json`).
 `powershell -File tools/test-footlevels.ps1` checks the terrain level logic and `tools/test-baseraid.ps1` the raid
