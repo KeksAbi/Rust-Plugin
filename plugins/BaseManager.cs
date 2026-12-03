@@ -3069,7 +3069,7 @@ namespace Oxide.Plugins
             {
                 // one height for the whole base (walls on foundations must not be pulled apart); low ground is
                 // filled with stacked foundations below, so mode 2 still raises where the terrain drops
-                height = FootLevels.BaseHeight(grounds, tops, tolerance, fp.Foundations.Select(f => f.Sink).ToArray());
+                height = FootLevels.BaseHeight(grounds, tops, tolerance, new bool[fp.Foundations.Count]); // no foundation may sink past the limit
                 plan.Status = FootLevels.Status.Flat;
             }
             else plan.Status = FootLevels.Pick(grounds, tops, mode, tolerance, levels, out height);
@@ -3087,12 +3087,11 @@ namespace Oxide.Plugins
                 float buried = FootLevels.Buried(grounds[i], top);
                 // too high: stacked foundations underneath; too low: fine for one that carries nothing
                 plan.Supports[i] = FootLevels.Supports(grounds[i], top);
-                // each foundation on its own: over the limit is red; one that carries nothing may sink deeper,
-                // but never completely under the ground
+                // each foundation on its own: over the limit is red, also one that carries nothing (shown as "versenkt")
                 bool deep = buried > tolerance + 0.0001f, full = buried >= 0.999f;
                 plan.Sunk[i] = deep && p.Sink && !full;
                 plan.BuriedShare += buried / count;
-                string why = deep && (!p.Sink || full) ? (full ? "ganz im Boden" : "zu tief " + Mathf.RoundToInt(buried * 100f) + "%") : null;
+                string why = deep ? (full ? "ganz im Boden" : (p.Sink ? "versenkt " : "zu tief ") + Mathf.RoundToInt(buried * 100f) + "%") : null; // sunk past the limit is not OK either
                 if (why != null) plan.TooDeep++;
                 string blocker = NoBuild(player, pivot, q, p, 0f);
                 if (blocker == null && mode != 1 && snap == null && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) blocker = "schon bebaut";

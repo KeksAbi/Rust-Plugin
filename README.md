@@ -95,7 +95,7 @@ default on). Roads, no-build zones, buildings and map props still block. Foundat
 foundations underneath (blue, "+N Unterbau"). Where every edge can take a half wall (no neighbour foundation at base
 level and no terrain in the way), a sandwich is used instead (orange): the foundation goes one half wall lower, half
 walls stand on its edges and a floor on them carries the base. A sandwich counts as underground in the snap limit. The underground limit holds for every foundation on its own:
-one over it is red, one completely under the ground is always red ("ganz im Boden"), and a snap spot with such a foundation never counts as fitting.
+one over it is red, also one that carries nothing ("versenkt"), one completely under the ground shows "ganz im Boden", and a snap spot with such a foundation never counts as fitting.
 
 `/base snap` (or `/build snap`, or "Snap-Suche" in the tool menu) opens the snap menu. It lists the search conditions,
 each with a short German explanation: how much may be in the ground, stability (must hold or don't care), sandwich
