@@ -43,6 +43,7 @@ namespace Oxide.Plugins
             public int GroupSize;                  // > 0: start fires in groups of this many, the next group waits until they are all empty
             public int CdMs;                       // each truck of a group fires after a random 0..CdMs ms
             public readonly HashSet<MLRS> Waiting = new HashSet<MLRS>();
+            public float NextAt;                   // when the last scheduled truck fires; the next one rolls its delay on top
             public readonly List<MLRS> Group = new List<MLRS>();
             public readonly List<BaseEntity> Markers = new List<BaseEntity>();  // shop icon + yellow circle on the map
             public MapMarkerGenericRadius TargetMarker;                         // red circle at the target
@@ -123,7 +124,7 @@ namespace Oxide.Plugins
                 "<color=#ffd966>/mlrs start</color>  feuern, Truck nach Truck\n" +
                 "<color=#ffd966>/mlrs start sync</color>  alle gleichzeitig\n" +
                 "<color=#ffd966>/mlrs battery [Anzahl | off]</color>  danach feuert /mlrs start in Gruppen: so viele gleichzeitig, dann die nächsten\n" +
-                "<color=#ffd966>/mlrs battery cd [ms]</color>  jeder Truck einer Gruppe feuert zufällig 0 bis ms später (0 = aus)\n" +
+                "<color=#ffd966>/mlrs battery cd [ms]</color>  in einer Gruppe startet jeder Truck zufällig 0 bis ms nach dem vorigen (0 = aus)\n" +
                 "<color=#ffd966>/mlrs stop</color>  Feuer stoppen, Raketen bleiben drin\n" +
                 "<color=#ffd966>/mlrs tppos | tptruck</color>  zum Ziel oder zu den Trucks teleportieren\n" +
                 "<color=#ffd966>/mlrs delete</color>  alle Trucks löschen\n" +
@@ -359,6 +360,7 @@ namespace Oxide.Plugins
             b.Mode = mode;
             b.Group.Clear();
             b.Waiting.Clear();
+            b.NextAt = 0f;
             b.Started.Clear();
             SendReply(player, mode == Mode.Sync ? "Alle " + b.Trucks.Count + " Trucks feuern gleichzeitig." :
                 mode == Mode.Groups ? "Feuer in Gruppen zu " + b.GroupSize + ", " + b.Trucks.Count + " Trucks." :
@@ -380,6 +382,7 @@ namespace Oxide.Plugins
             b.Mode = Mode.Idle;
             b.Group.Clear();
             b.Waiting.Clear();
+            b.NextAt = 0f;
             SetAmmoAll(b, left, null);
             SendReply(player, "Gestoppt. " + b.Trucks.Count + " Trucks mit je " + left + " Raketen.");
         }
@@ -503,10 +506,13 @@ namespace Oxide.Plugins
                 Repair(t);
                 if (sync && b.CdMs > 0 && !b.Started.Contains(t))
                 {
-                    // random delay per truck; if it is not ready then, the next poll tries again
+                    // staggered: the first truck fires at once, each next one a random 0..CdMs ms after the one before
+                    float now = Time.realtimeSinceStartup;
+                    float at = b.NextAt >= now ? b.NextAt + UnityEngine.Random.Range(0, b.CdMs + 1) / 1000f : now;
+                    b.NextAt = at;
                     var truck = t;
                     b.Waiting.Add(truck);
-                    timer.Once(UnityEngine.Random.Range(0, b.CdMs + 1) / 1000f, () =>
+                    timer.Once(at - now, () =>
                     {
                         if (!b.Waiting.Remove(truck) || b.Mode == Mode.Idle || truck == null || truck.IsDestroyed || truck.IsRealigning) return;
                         Fire(truck, b.Owner);
