@@ -763,10 +763,10 @@ namespace Oxide.Plugins
             CuiHelper.DestroyUi(player, AreaUi);
             if (!s.Selecting) return;
             var ui = new CuiElementContainer();
-            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.94" }, RectTransform = { AnchorMin = "0.78 0.3", AnchorMax = "0.98 0.66" }, CursorEnabled = true }, "Overlay", AreaUi);
+            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.94" }, RectTransform = { AnchorMin = "0.78 0.3", AnchorMax = "0.98 0.66" } }, "Overlay", AreaUi);   // no cursor: look and hammer freely, Tab for the buttons
             UiText(ui, AreaUi, "<b>Bereich: " + s.Base.Name + "</b>  (Phase " + (s.Base.Phases.Count + 1) + ")", 14, 0.04f, 0.88f, 0.96f, 0.98f);
             UiText(ui, AreaUi, "Ecke 1 " + (s.P1 != null ? "<color=#40ff40>gesetzt</color>" : "fehlt") + "   Ecke 2 " + (s.P2 != null ? "<color=#ffee20>gesetzt</color>" : "fehlt") +
-                "\nHinlaufen und drücken = Ecke dort, wo du stehst", 11, 0.04f, 0.74f, 0.96f, 0.88f);
+                "\nHinlaufen und drücken = Ecke dort, wo du stehst\n<color=#ffd966>Tab = Maus für die Knöpfe</color>", 11, 0.04f, 0.74f, 0.96f, 0.88f);
             UiButton(ui, AreaUi, "Ecke 1 = hier", "base.ui area pos1", Grey, 0.04f, 0.63f, 0.49f, 0.72f);
             UiButton(ui, AreaUi, "Ecke 2 = hier", "base.ui area pos2", Grey, 0.51f, 0.63f, 0.96f, 0.72f);
             UiText(ui, AreaUi, "oben +" + s.AreaUp.ToString("0.0") + " m", 11, 0.04f, 0.52f, 0.4f, 0.61f);
@@ -1816,8 +1816,8 @@ namespace Oxide.Plugins
             int start = PhaseStart(b, job.PhaseIndex), end = b.Phases[job.PhaseIndex].End;
             int done = Mathf.Clamp(job.Cursor - start, 0, end - start);
             var ui = new CuiElementContainer();
-            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.92" }, RectTransform = { AnchorMin = "0.8 0.25", AnchorMax = "0.99 0.7" }, CursorEnabled = true }, "Overlay", BuildUi);
-            UiText(ui, BuildUi, "<b>" + b.Name + "</b>", 15, 0.05f, 0.9f, 0.95f, 0.98f);
+            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.92" }, RectTransform = { AnchorMin = "0.8 0.25", AnchorMax = "0.99 0.7" } }, "Overlay", BuildUi);   // no cursor: Tab for the buttons
+            UiText(ui, BuildUi, "<b>" + b.Name + "</b>  <size=10><color=#ffd966>Tab = Maus für die Knöpfe</color></size>", 15, 0.05f, 0.9f, 0.95f, 0.98f);
             UiText(ui, BuildUi, "Phase " + (job.PhaseIndex + 1) + "/" + b.Phases.Count + ": " + b.Phases[job.PhaseIndex].Name +
                 "\n" + done + " / " + (end - start) + " Schritte" + (job.Cursor >= job.Target ? "  <color=#40ff40>fertig</color>" : job.Paused ? "  <color=#ffee20>Pause</color>" : ""), 11, 0.05f, 0.78f, 0.95f, 0.9f);
             UiText(ui, BuildUi, "Tempo " + F(job.Speed) + "/s", 11, 0.05f, 0.69f, 0.42f, 0.77f);
