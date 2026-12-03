@@ -118,8 +118,8 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - `/mlrs start` fires truck after truck: once a truck is empty it deletes itself and the next one fires.
   `/mlrs start sync` fires all trucks at once.
 - `/mlrs battery n` sets group firing (`off` = back to truck after truck); `/mlrs start` then fires n trucks at once,
-  the next n start when the whole group is empty. `/mlrs battery cd ms`: each truck of a group fires after a random
-  0 to ms milliseconds (also for `start sync`).
+  the next n start when the whole group is empty. `/mlrs battery cd ms`: within a group the first truck fires at once and
+  each next one a random 0 to ms milliseconds after the one before (also for `start sync`).
 - The battery shows on the map as a shop with a yellow circle until its last truck is gone; the target shows as a red
   circle the size of the rocket spread. The map areas of the trucks and the target stay loaded for you, so after
   `/mlrs tptruck` or `/mlrs tppos` the trucks are there at once.
