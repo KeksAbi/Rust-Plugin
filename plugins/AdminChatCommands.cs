@@ -103,6 +103,7 @@ namespace Oxide.Plugins
             _godPlayers.Remove(id);
             _speed.Remove(id);
             _keep.Remove(id);
+            _menuOpen.Remove(id);
             _rambo.Remove(id);
         }
 
@@ -204,8 +205,8 @@ namespace Oxide.Plugins
             new[] { "base", "Basen speichern und laden (Base Manager)",
                 "/base", "Menü: Basen, Phasen, Kosten, Raid-Rechner",
                 "/base start Name", "mitschreiben: bauen, upgraden, abreißen",
-                "/base save [Phase]", "Stand als nächste Phase speichern",
-                "/base save finish", "letzte Phase, Base fertig",
+                "/base save [Name]", "laufende Phase speichern, nächste startet",
+                "/base save finish", "letzte Phase speichern, Base fertig",
                 "/base area", "Bereich mit dem Hammer wählen, als Phase speichern",
                 "/base load Name [Phase]", "Werkzeug mit Vorschau, Linksklick baut",
                 "/base next | prev | complete", "beim Bauen: Phase vor, zurück, alles",
@@ -892,10 +893,11 @@ namespace Oxide.Plugins
             var item = player.GetActiveItem();
             string shortname = item != null ? item.info.shortname : null;
 
-            // middle mouse with hammer or building plan opens the build menu
+            // middle mouse with hammer or building plan opens the build menu, or closes it when it is open
             if (middle && (shortname == "hammer" || shortname == "building.planner"))
             {
-                ShowMenu(player);
+                if (_menuOpen.Contains(player.userID)) CloseMenu(player);
+                else ShowMenu(player);
                 return;
             }
             if (!reload || shortname != "hammer") return;
@@ -962,6 +964,8 @@ namespace Oxide.Plugins
             public bool Enabled;            // "Toggle Symmetry" keeps the centre but pauses copying
             public uint ContainerColour;    // locked container colour, 0 = not decided yet
             public bool BgradeOn = true;    // BGRADE switch in the menu; keeps the chosen grade while off
+            public bool AutoLock = true;    // every door you place gets a code lock with your code
+            public string LockCode = "";    // your code, made once; you and your team are on every lock
 
             [Newtonsoft.Json.JsonIgnore]
             public Vector3 Center
@@ -1145,6 +1149,7 @@ namespace Oxide.Plugins
             var state = StateOf(player);
             SaveBuildStates(); // every menu change ends here, so this is the one save point
             CuiHelper.DestroyUi(player, MenuUi);
+            _menuOpen.Add(player.userID);
 
             var ui = new CuiElementContainer();
             ui.Add(new CuiPanel { Image = { Color = "0 0 0 0.45" }, RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" }, CursorEnabled = true }, "Overlay", MenuUi);
@@ -1153,6 +1158,8 @@ namespace Oxide.Plugins
             Text(ui, window, "BAU-MENÜ", 20, ColText, TextAnchor.MiddleLeft, 0.025f, 0.91f, 0.5f, 0.99f);
             Panel(ui, window, null, ColAccent, 0f, 0.905f, 1f, 0.908f);
             Button(ui, window, "SCHLIESSEN  ✕", "menu.close", "0.13 0.14 0.2 1", 0.83f, 0.925f, 0.98f, 0.98f, 13);
+            Text(ui, window, "AUTO-LOCK" + (state.LockCode.Length > 0 ? "  Code " + state.LockCode : ""), 12, ColText, TextAnchor.MiddleRight, 0.45f, 0.925f, 0.73f, 0.98f);
+            Toggle(ui, window, "menu.autolock", state.AutoLock, 0.745f, 0.93f, 0.815f, 0.975f);
 
             DrawBgradeCard(ui, window, state);
             DrawSymmetryCard(ui, window, state);
@@ -1400,7 +1407,70 @@ namespace Oxide.Plugins
         private void ConMenuClose(ConsoleSystem.Arg arg)
         {
             var player = arg.Player();
-            if (player != null) CuiHelper.DestroyUi(player, MenuUi);
+            if (player != null) CloseMenu(player);
+        }
+
+        private readonly HashSet<ulong> _menuOpen = new HashSet<ulong>();
+
+        private void CloseMenu(BasePlayer player)
+        {
+            _menuOpen.Remove(player.userID);
+            CuiHelper.DestroyUi(player, MenuUi);
+        }
+
+        [ConsoleCommand("menu.autolock")]
+        private void ConMenuAutoLock(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            state.AutoLock = !state.AutoLock;
+            ShowMenu(player);
+        }
+
+        // ---------- auto-lock: doors get a code lock with your code, and so does every code lock you place ----------
+
+        private const string CodeLockPrefab = "assets/prefabs/locks/keypad/lock.code.prefab";
+
+        private void OnItemDeployed(Deployer deployer, BaseEntity entity, BaseEntity slotEntity)
+        {
+            var player = deployer != null ? deployer.GetOwnerPlayer() : null;
+            if (!HasBuffs(player) || !StateOf(player).AutoLock) return;
+            var codeLock = slotEntity as CodeLock;
+            if (codeLock != null) NextTick(() => { if (codeLock != null && !codeLock.IsDestroyed) ApplyCode(player, codeLock); });
+            else if (entity is Door) NextTick(() => AutoLockDoor(player, entity));
+        }
+
+        private void AutoLockDoor(BasePlayer player, BaseEntity door)
+        {
+            if (door == null || door.IsDestroyed || !door.HasSlot(BaseEntity.Slot.Lock) || door.GetSlot(BaseEntity.Slot.Lock) != null) return;
+            var codeLock = GameManager.server.CreateEntity(CodeLockPrefab, Vector3.zero, Quaternion.identity) as CodeLock;
+            if (codeLock == null) return;
+            codeLock.OwnerID = player.userID;
+            codeLock.SetParent(door, door.GetSlotAnchorName(BaseEntity.Slot.Lock));
+            codeLock.Spawn();
+            door.SetSlot(BaseEntity.Slot.Lock, codeLock);
+            ApplyCode(player, codeLock);
+        }
+
+        // sets your code, puts you and your team on the lock and locks it: it opens for you without typing
+        private void ApplyCode(BasePlayer player, CodeLock codeLock)
+        {
+            var state = StateOf(player);
+            if (state.LockCode.Length != 4)
+            {
+                state.LockCode = UnityEngine.Random.Range(0, 10000).ToString("0000");
+                SaveBuildStates();
+                SendReply(player, "Auto-Lock: dein Code ist " + state.LockCode + " (steht auch im Bau-Menü).");
+            }
+            codeLock.code = state.LockCode;
+            codeLock.hasCode = true;
+            if (!codeLock.whitelistPlayers.Contains(player.userID)) codeLock.whitelistPlayers.Add(player.userID);
+            if (player.Team != null)
+                foreach (var member in player.Team.members)
+                    if (!codeLock.whitelistPlayers.Contains(member)) codeLock.whitelistPlayers.Add(member);
+            codeLock.SetFlag(BaseEntity.Flags.Locked, true);
+            codeLock.SendNetworkUpdate();
         }
 
         // ---------- symmetry analysis ----------
@@ -1604,7 +1674,9 @@ namespace Oxide.Plugins
         {
             var player = planner != null ? planner.GetOwnerPlayer() : null;
             if (!HasBuffs(player)) return;
-            var block = go != null ? go.ToBaseEntity() as BuildingBlock : null;
+            var built = go != null ? go.ToBaseEntity() : null;
+            if (built is Door && StateOf(player).AutoLock) NextTick(() => AutoLockDoor(player, built));
+            var block = built as BuildingBlock;
             if (block == null) return;
             ulong ownerId = player.userID;
             var state = StateOf(player);
