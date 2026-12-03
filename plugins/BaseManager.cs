@@ -30,11 +30,10 @@ namespace Oxide.Plugins
         private const string ToolPrefix = "Base: ";
         private const string PhaseTag = " | Phase ";
         private const string ModeTag = " | Modus ";
-        private const int SnapDefault = 20;
-        private const int SnapMax = 100;
+        private const int SnapDefault = 60;           // snap search radius in metres
+        private const int SnapMax = 300;
         private const int FillLines = 3;
         private const float NoBuildRange = 60f;
-        private const float SnapGrid = 12f;
         private const float JobTick = 0.1f;           // the animated build runs in steps of this many seconds
         private const float DefaultSpeed = 8f;        // building parts per second
         private const float MaxSpeed = 200f;
@@ -339,7 +338,7 @@ namespace Oxide.Plugins
                 "<color=#ffd966>/base nextphase | previousphase | complete</color>  beim Bauen: Phase vor/zurück, alles fertig\n" +
                 "<color=#ffd966>/base speed 1-" + MaxSpeed + "</color>  Teile pro Sekunde  ·  <color=#ffd966>/base fake | real</color>  Farb-Modus oder echte Materialien\n" +
                 "<color=#ffd966>/base delete Name</color>  ·  <color=#ffd966>/base list</color>  ·  max. " + MaxBases + " Basen\n" +
-                "<color=#ffd966>/base snap [1-" + SnapMax + "] | lock | tol 0-100</color>  Vorschau: Platz suchen, festhalten, im Boden erlaubt");
+                "<color=#ffd966>/base snap [Meter] | lock | tol 0-100</color>  Vorschau: Snap-Menü (Platz suchen), festhalten, im Boden erlaubt");
         }
 
         private void ListBases(BasePlayer player)
@@ -1588,10 +1587,11 @@ namespace Oxide.Plugins
         // every edge can take a half wall: an edge shared with a neighbour that stays at base level (its body is
         // in the way) or with terrain above the half wall's foot rules it out. Stacked foundations are never a
         // sandwich. A sandwich counts as underground (Unterbau) in the buried share.
-        private void PickSandwiches(Footprint fp, Plan plan)
+        private void PickSandwiches(Footprint fp, Plan plan, bool allowed)
         {
             int count = fp.Foundations.Count;
             plan.Sandwich = new bool[count];
+            if (!allowed) return;
             var corners = new List<Vector3>[count];
             for (int i = 0; i < count; i++)
             {
@@ -2636,6 +2636,15 @@ namespace Oxide.Plugins
             public string HudText;                    // text in the on-screen box, redrawn only when it changes
             public bool Clear = true;                 // remove trees, nodes, piles and loot in the way when building
             public bool Snapping;                     // a snap search is running
+            public bool Sandwich = true;              // sandwiches allowed (preview and snap)
+            public bool SnapStable = true;            // snap: only spots where nothing is red
+            public bool SnapRaise = true;             // snap: stacked foundations allowed
+            public bool SnapMenuOpen;
+            public string SnapProgress;
+            public List<SnapHit> SnapHits;            // best spots of the last search
+            public int SnapPick;
+            public Footprint SnapFp;
+            public Vector3 SnapOrigin;
         }
 
         private PreviewState PreviewOf(BasePlayer player)
@@ -2880,7 +2889,7 @@ namespace Oxide.Plugins
                 if (plan.Bad[i]) plan.BadCount++;
             }
             plan.Centre = centre / Mathf.Max(1, count);
-            PickSandwiches(fp, plan);
+            PickSandwiches(fp, plan, state.Sandwich);
             if (plan.Status == FootLevels.Status.Blocked) plan.Reason = BlockerSummary(plan);
             if (state.Clear) FindObstacles(fp, plan);
             foreach (var tc in fp.Cupboards)
@@ -2993,86 +3002,218 @@ namespace Oxide.Plugins
 
         private const float NoBuildWarn = 4f;          // metres: warn this early before a foundation reaches a no-build zone or road
 
-        // ---------- snap: one command, find the best spot nearby and build there at once ----------
+        // ---------- snap: menu with the search conditions, search outward from the player, best 3 spots ----------
 
         private class Snap
         {
             public Vector3 Point;
             public float Height;
-            public Quaternion Rotation;               // the view when the search started (the player may turn meanwhile)
+            public Quaternion Rotation;
         }
 
-        // Ranking: fewest foundations that do not fit on one common height (floating counts most), then the
-        // flattest spot (least wall showing above the ground), then the nearest to the aim. Every land spot outside no-build zones counts, so on land there is
-        // always a result.
-        private const int SnapVerify = 20;            // best heightmap spots that are checked again with raycasts
-
-        // limit: no foundation may have more than this share of its top under the ground (the height is lifted
-        // until that holds); spots with foundations in water are skipped. The grid search uses one raycast per
-        // foundation (rocks) plus the heightmap; the best SnapVerify spots are scored again with full raycasts.
-        private System.Collections.IEnumerator FindSnap(BasePlayer player, Footprint fp, Vector3 aim, Quaternion rotation, int radiusFoundations, float tolerance, float limit, Snap[] result)
+        private class SnapHit
         {
-            float radius = radiusFoundations * 3f;
-            float step = Mathf.Max(FootLevels.Step, radius / SnapGrid);
-            Vector3 centre = aim;
-            float searchRadius = radius;
+            public Snap Snap;
+            public Plan Plan;
+            public bool Ok;                           // meets every condition of the menu
+            public float Score;                       // lower is better
+        }
+
+        private const float SnapStep = 3f;            // spot spacing: one foundation
+        private const int SnapTurns = 12;             // rotations tried per spot (every 30 degrees)
+        private const int SnapVerify = 4;             // best spots of each ring checked with a full plan
+        private const int SnapBatch = 40;             // spot-rotations checked per frame
+        private const float SnapApart = 6f;           // the 3 results lie at least this far apart
+
+        // /base snap [metres] and the tool menu: open the snap menu
+        private void SnapBuild(BasePlayer player, string text)
+        {
+            var state = PreviewOf(player);
+            if (text != null)
+            {
+                int radius;
+                if (!int.TryParse(text, out radius) || radius < 10 || radius > SnapMax)
+                {
+                    SendReply(player, "Benutzung: /base snap [10-" + SnapMax + "] (Suchradius in Metern, Standard " + SnapDefault + ")");
+                    return;
+                }
+                state.SnapRadius = radius;
+            }
+            int mode;
+            var fp = HeldFootprint(player, out mode) ?? state.LockedFp;
+            if (fp == null) { SendReply(player, "Halt erst das Base-Werkzeug in der Hand (/base load Name)."); return; }
+            ShowSnapMenu(player, fp, state);
+        }
+
+        private static string JaNein(bool v) => v ? "ja" : "nein";
+
+        private void ShowSnapMenu(BasePlayer player, Footprint fp, PreviewState s)
+        {
+            s.SnapMenuOpen = true;
+            CuiHelper.DestroyUi(player, MenuUi);
+            var ui = new CuiElementContainer();
+            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.94" }, RectTransform = { AnchorMin = "0.58 0.1", AnchorMax = "0.98 0.9" }, CursorEnabled = true }, "Overlay", MenuUi);
+            MenuText(ui, "<b>Snap-Suche: " + fp.Name + "</b>", 15, 0.03f, 0.94f, 0.97f, 0.99f);
+            MenuText(ui, "<color=#a8b0b8>Sucht ab deinem Standort nach außen und probiert jede Drehung (alle 30°). Stell ein, was der Platz erfüllen muss:</color>", 10, 0.03f, 0.88f, 0.97f, 0.94f);
+            SnapRow(ui, 0, "Im Boden: höchstens " + Mathf.RoundToInt(s.Tolerance * 100f) + " %",
+                "Wie viel der Foundation-Flächen im Schnitt in der Erde stecken darf. Mehr = die Base darf tiefer in einen Hang.", "base.tool snapset tol -0.05", "base.tool snapset tol 0.05");
+            SnapRow(ui, 1, "Stabilität am Ende: " + (s.SnapStable ? "muss halten" : "egal"),
+                "Muss halten = nur Plätze, an denen kein Teil rot ist (nichts zu tief im Boden, nichts blockiert).", "base.tool snapset stable", null);
+            SnapRow(ui, 2, "Sandwich erlaubt: " + JaNein(s.Sandwich),
+                "Foundation eine halbe Wand tiefer, Halbwände an den Kanten, Decke oben drauf (orange). Zählt als im Boden.", "base.tool snapset sandwich", null);
+            SnapRow(ui, 3, "Unterbau (hochbauen) erlaubt: " + JaNein(s.SnapRaise),
+                "Gestapelte Foundations unter Teilen, die über tiefem Boden stehen (blau).", "base.tool snapset raise", null);
+            SnapRow(ui, 4, "Suchradius: " + s.SnapRadius + " m",
+                "So weit um dich herum wird gesucht. Größer = mehr Plätze, dauert länger.", "base.tool snapset radius -10", "base.tool snapset radius 10");
+            MenuButton(ui, s.Snapping ? "Suche läuft ..." : "Suche starten", "base.tool snapgo", "0.2 0.45 0.6 1", 0.03f, 0.25f, 0.4f, 0.31f);
+            MenuText(ui, s.SnapProgress ?? "", 11, 0.42f, 0.25f, 0.97f, 0.31f);
+            var hits = s.SnapHits;
+            if (hits == null || hits.Count == 0)
+                MenuText(ui, "<color=#a8b0b8>Die besten 3 Plätze erscheinen hier. Mit < und > durchschalten, die Vorschau in der Welt zeigt den gewählten.</color>", 10, 0.03f, 0.13f, 0.97f, 0.23f);
+            else
+                for (int i = 0; i < hits.Count; i++)
+                {
+                    var h = hits[i];
+                    var plan = h.Plan;
+                    string line = (i == s.SnapPick ? "<b>» " : "   ") + (i + 1) + ") " + Dist2D(h.Snap.Point, s.SnapOrigin).ToString("0") + " m, im Boden " + Mathf.RoundToInt(plan.BuriedShare * 100f) + " %, " +
+                        plan.Supports.Count(k => k > 0) + " hochgebaut, " + plan.Sandwich.Count(x => x) + " Sandwich, Stabilität " + (plan.BadCount == 0 ? "OK" : "NICHT OK") +
+                        (h.Ok ? "" : " (erfüllt nicht alles)") + (i == s.SnapPick ? "</b>" : "");
+                    MenuText(ui, "<color=" + (h.Ok ? "#70ff70" : "#ffa040") + ">" + line + "</color>", 11, 0.03f, 0.19f - i * 0.04f, 0.97f, 0.23f - i * 0.04f);
+                }
+            MenuButton(ui, "<", "base.tool snappick -1", Grey, 0.03f, 0.02f, 0.15f, 0.09f);
+            MenuButton(ui, ">", "base.tool snappick 1", Grey, 0.17f, 0.02f, 0.29f, 0.09f);
+            MenuButton(ui, "Hier bauen", "base.tool build", "0.25 0.55 0.2 1", 0.31f, 0.02f, 0.64f, 0.09f);
+            MenuButton(ui, "Schließen", "base.tool close", "0.5 0.2 0.2 1", 0.66f, 0.02f, 0.97f, 0.09f);
+            CuiHelper.AddUi(player, ui);
+        }
+
+        // one condition: name and value, -/+ or a toggle, one short explanation under it
+        private static void SnapRow(CuiElementContainer ui, int row, string label, string help, string minusOrToggle, string plus)
+        {
+            float top = 0.86f - row * 0.11f;
+            MenuText(ui, label, 13, 0.03f, top - 0.05f, 0.62f, top);
+            if (plus == null) MenuButton(ui, "umschalten", minusOrToggle, Grey, 0.64f, top - 0.05f, 0.97f, top);
+            else
+            {
+                MenuButton(ui, "-", minusOrToggle, Grey, 0.64f, top - 0.05f, 0.8f, top);
+                MenuButton(ui, "+", plus, Grey, 0.81f, top - 0.05f, 0.97f, top);
+            }
+            MenuText(ui, "<color=#a8b0b8>" + help + "</color>", 10, 0.03f, top - 0.1f, 0.97f, top - 0.05f);
+        }
+
+        private void StartSnap(BasePlayer player, PreviewState state)
+        {
+            int mode;
+            var fp = HeldFootprint(player, out mode);
+            if (fp == null) { SendReply(player, "Halt das Base-Werkzeug in der Hand, dann \"Suche starten\"."); return; }
+            if (state.Snapping) { SendReply(player, "Snap sucht noch ..."); return; }
+            Unlock(state);
+            state.Snapping = true;
+            state.SnapHits = null;
+            state.SnapFp = fp;
+            state.SnapOrigin = player.transform.position;
+            state.SnapProgress = "Suche läuft ...";
+            ShowSnapMenu(player, fp, state);
+            ServerMgr.Instance.StartCoroutine(SnapRun(player, fp, mode, state));
+        }
+
+        private System.Collections.IEnumerator SnapRun(BasePlayer player, Footprint fp, int mode, PreviewState state)
+        {
+            var search = SnapSearch(player, fp, mode, state);
+            while (true)
+            {
+                bool more;
+                try { more = search.MoveNext(); }
+                catch (Exception e) { PrintWarning("Snap failed: " + e.Message); more = false; }
+                if (!more) break;
+                yield return search.Current;
+            }
+            state.Snapping = false;
+            if (player == null || player.IsDestroyed) yield break;
+            var hits = state.SnapHits;
+            if (hits == null || hits.Count == 0)
+            {
+                state.SnapProgress = "Kein Platz an Land gefunden (Wasser, No-Build-Zonen).";
+                SendReply(player, "Snap: " + state.SnapProgress);
+            }
+            else
+            {
+                state.SnapPick = 0;
+                ShowSnapHit(player, state);
+                int ok = hits.Count(h => h.Ok);
+                state.SnapProgress = state.SnapProgress + ", " + ok + " von " + hits.Count + " erfüllen alles";
+                SendReply(player, "Snap: " + hits.Count + " Plätze gefunden, " + ok + " erfüllen alles. Die Vorschau zeigt Platz 1; im Menü mit < > wechseln, \"Hier bauen\" baut.");
+            }
+            if (state.SnapMenuOpen) ShowSnapMenu(player, fp, state);
+        }
+
+        // Rings outward from the player, one foundation apart. Each spot is scored with every rotation on the
+        // heightmap (fast); at the end of a ring its best SnapVerify spots get a full plan and are checked against
+        // the conditions. Stops once 3 spots meet them all, or at the radius.
+        // ponytail: 12 rotations and 4 full checks per ring; more of either if good spots get missed
+        private System.Collections.IEnumerator SnapSearch(BasePlayer player, Footprint fp, int mode, PreviewState state)
+        {
+            Vector3 origin = state.SnapOrigin;
             int count = fp.Foundations.Count;
             var grounds = new float[count][];
             var tops = new float[count];
-            var found = new List<KeyValuePair<float, Vector3>>();
-
-            // coarse grid over the whole circle, then two finer passes around the best spot
-            int total = 0, done = 0, told = 0;
-            for (float dx = -searchRadius; dx <= searchRadius + 0.01f; dx += step)
-                for (float dz = -searchRadius; dz <= searchRadius + 0.01f; dz += step)
-                    if (dx * dx + dz * dz <= radius * radius) total++;
-            for (int pass = 0; pass < 3; pass++)
+            var spots = new List<Vector3> { origin };
+            var ringEnd = new List<int> { 1 };
+            for (float r = SnapStep; r <= state.SnapRadius + 0.01f; r += SnapStep)
             {
-                float bestScore = float.MaxValue;
-                Vector3 bestPoint = centre;
-                for (float dx = -searchRadius; dx <= searchRadius + 0.01f; dx += step)
-                for (float dz = -searchRadius; dz <= searchRadius + 0.01f; dz += step)
+                int n = Mathf.Max(6, Mathf.RoundToInt(2f * Mathf.PI * r / SnapStep));
+                for (int k = 0; k < n; k++)
                 {
-                    var point = new Vector3(centre.x + dx, 0f, centre.z + dz);
-                    float fromAim = Dist2D(point, aim);
-                    if (fromAim > radius) continue;
-                    if (pass == 0)
-                    {
-                        done++;
-                        if (done % SnapBatch == 0) yield return null;
-                        if (done * 4 >= total * (told + 1) && told < 3 && player != null) { told++; player.ChatMessage("Snap: " + done + "/" + total + " Plätze geprüft ..."); }
-                    }
-                    point.y = TerrainMeta.HeightMap.GetHeight(point);
-                    if (Physics.CheckSphere(point + Vector3.up, 1.5f, _noBuildMask, QueryTriggerInteraction.Collide)) continue;
-                    if (SampleGround(fp, point, rotation, 0f, true, grounds, tops) > 0) continue; // foundations in water
-                    float height;
-                    float score = SnapScore(grounds, tops, tolerance, limit, fromAim, out height);
-                    found.Add(new KeyValuePair<float, Vector3>(score, point));
-                    if (score < bestScore) { bestScore = score; bestPoint = point; }
+                    float angle = k * 2f * Mathf.PI / n;
+                    spots.Add(origin + new Vector3(Mathf.Cos(angle) * r, 0f, Mathf.Sin(angle) * r));
                 }
-                if (bestScore == float.MaxValue) break;
-                centre = bestPoint;
-                searchRadius = step;
-                step = Mathf.Max(0.5f, step / 3f);
+                ringEnd.Add(spots.Count);
             }
-
-            found.Sort((a, b) => a.Key.CompareTo(b.Key));
-            Snap best = null;
-            float bestReal = float.MaxValue;
-            for (int k = 0; k < found.Count && k < SnapVerify; k++)
+            var hits = new List<SnapHit>();
+            var ring = new List<KeyValuePair<float, Snap>>();
+            int work = 0, shown = 0, told = 0, ringIndex = 0;
+            for (int s = 0; s < spots.Count; s++)
             {
-                var point = found[k].Value;
-                SampleGround(fp, point, rotation, 0f, false, grounds, tops);
-                float height;
-                float score = SnapScore(grounds, tops, tolerance, limit, Dist2D(point, aim), out height);
-                if (score < bestReal) { bestReal = score; best = new Snap { Point = point, Height = height, Rotation = rotation }; }
-                if (k % 5 == 4) yield return null;
+                if (player == null || player.IsDestroyed) yield break;
+                var point = spots[s];
+                point.y = TerrainMeta.HeightMap.GetHeight(point);
+                if (!Physics.CheckSphere(point + Vector3.up, 1.5f, _noBuildMask, QueryTriggerInteraction.Collide))
+                    for (int turn = 0; turn < SnapTurns; turn++)
+                    {
+                        var q = Quaternion.Euler(0f, turn * 360f / SnapTurns, 0f);
+                        if (SampleGround(fp, point, q, 0f, true, grounds, tops) == 0)
+                        {
+                            float height;
+                            float score = SnapScore(grounds, tops, state.Tolerance, state.SnapLimit, Dist2D(point, origin), out height);
+                            ring.Add(new KeyValuePair<float, Snap>(score, new Snap { Point = point, Height = height, Rotation = q }));
+                        }
+                        if (++work % SnapBatch == 0) yield return null;
+                    }
+                int done = s + 1;
+                state.SnapProgress = done + "/" + spots.Count + " Plätze geprüft";
+                if (done * 20 >= spots.Count * (shown + 1))
+                {
+                    shown = done * 20 / spots.Count;
+                    if (state.SnapMenuOpen) ShowSnapMenu(player, fp, state);
+                    else if (done * 4 >= spots.Count * (told + 1)) { told = done * 4 / spots.Count; player.ChatMessage("Snap: " + state.SnapProgress + " ..."); }
+                }
+                if (done < ringEnd[ringIndex]) continue;
+                ringIndex++;
+                ring.Sort((x, y) => x.Key.CompareTo(y.Key));
+                for (int k = 0; k < ring.Count && k < SnapVerify; k++)
+                {
+                    var hit = CheckSpot(player, fp, mode, state, ring[k].Value, origin, grounds, tops);
+                    if (hit != null) hits.Add(hit);
+                    yield return null;
+                }
+                ring.Clear();
+                if (BestSpots(hits).Count(h => h.Ok) >= 3) break;
             }
-            result[0] = best;
+            state.SnapHits = BestSpots(hits);
         }
 
-        // lower is better: misfits first, then more underground in total than the tolerance, raised foundations
-        // (stacks), the underground share, wall showing above the ground, distance from the aim
+        // heightmap score of a spot, lower is better: misfits first, then more underground in total than the
+        // tolerance, raised foundations (stacks), the underground share, wall showing above the ground, distance
         private static float SnapScore(float[][] grounds, float[] tops, float tolerance, float limit, float fromAim, out float height)
         {
             int bad;
@@ -3089,63 +3230,49 @@ namespace Oxide.Plugins
             return bad * 1000000f + (buried > tolerance + 0.0001f ? 500000f : 0f) + raised * 20000f + buried * 10000f + cost * 1000f + fromAim;
         }
 
-        // /base snap [radius]: needs the tool in hand, searches around the aim and builds right away
-        private void SnapBuild(BasePlayer player, string text)
+        // a full plan at the spot, checked against the menu's conditions
+        private SnapHit CheckSpot(BasePlayer player, Footprint fp, int mode, PreviewState state, Snap snap, Vector3 origin, float[][] grounds, float[] tops)
         {
-            var state = PreviewOf(player);
-            int radius = state.SnapRadius;
-            if (text != null && (!int.TryParse(text, out radius) || radius < 1 || radius > SnapMax))
-            {
-                SendReply(player, "Benutzung: /base snap [1-" + SnapMax + "] (Umkreis in Foundations, Standard " + SnapDefault + ")");
-                return;
-            }
-            state.SnapRadius = radius;
-            int mode;
-            var fp = HeldFootprint(player, out mode);
-            if (fp == null) { SendReply(player, "Halt erst das Base-Werkzeug in der Hand (/base load Name)."); return; }
-            Vector3 aim;
-            Quaternion rotation;
-            if (!BaseAim(player, state, out aim, out rotation)) { SendReply(player, "Schau auf den Boden (max. " + AimRange + " m)."); return; }
-            if (state.Snapping) { SendReply(player, "Snap sucht noch ..."); return; }
-            state.Snapping = true;
-            SendReply(player, "Snap sucht im Umkreis von " + radius + " Foundations ...");
-            ServerMgr.Instance.StartCoroutine(SnapRun(player, fp, mode, state, aim, rotation, radius));
-        }
-
-        private const int SnapBatch = 40;             // spots checked per frame
-
-        private System.Collections.IEnumerator SnapRun(BasePlayer player, Footprint fp, int mode, PreviewState state, Vector3 aim, Quaternion rotation, int radius)
-        {
-            var result = new Snap[1];
-            var search = FindSnap(player, fp, aim, rotation, radius, state.Tolerance, state.SnapLimit, result);
-            while (true)
-            {
-                bool more;
-                try { more = search.MoveNext(); }
-                catch (Exception e) { PrintWarning("Snap failed: " + e.Message); more = false; }
-                if (!more) break;
-                yield return search.Current;
-            }
-            state.Snapping = false;
-            if (player == null || player.IsDestroyed) yield break;
-            var snap = result[0];
-            if (snap == null) { SendReply(player, "Im Umkreis von " + radius + " Foundations gibt es keinen Platz an Land (ohne Wasser und No-Build-Zonen)."); yield break; }
+            SampleGround(fp, snap.Point, snap.Rotation, 0f, false, grounds, tops);
+            SnapScore(grounds, tops, state.Tolerance, state.SnapLimit, 0f, out snap.Height);
             var plan = MakePlan(player, fp, mode, state, snap);
-            if (plan == null) yield break;
-            Line(player, 6f, Cyan, aim + Vector3.up * 0.3f, snap.Point + Vector3.up * 0.3f);
-            Sphere(player, 6f, Cyan, snap.Point + Vector3.up * 0.3f, 0.6f);
-            Lock(state, fp, plan);
-            int raised = plan.Supports.Count(k => k > 0), sunk = plan.Sunk.Count(x => x), sandwiches = plan.Sandwich.Count(x => x);
-            bool under = plan.BuriedShare > state.Tolerance + 0.0001f;
-            // stable: nothing red, every foundation that carries something stands on the ground or on its stack,
-            // only foundations that carry nothing are sunk (MakePlan's rules)
-            bool stable = plan.BadCount == 0;
-            SendReply(player, "Snap: " + Dist2D(aim, snap.Point).ToString("0") + " m vom Zielpunkt, im Boden Ø " + Mathf.RoundToInt(plan.BuriedShare * 100f) + "% (Grenze " +
-                Mathf.RoundToInt(state.Tolerance * 100f) + "%), " + raised + " hochgebaut, " + sandwiches + " Sandwich, " + sunk + " versenkt, Stabilität " + (stable ? "OK" : "NICHT OK: " + ReasonSummary(plan)) +
-                (stable && !under ? ". Passt." : under ? ". Zu viel im Boden, lieber anderen Platz suchen." : ".") +
-                " Gesperrt: Linksklick mit Werkzeug oder Menü \"Bauen\" baut, /base lock löst.");
+            if (plan == null) return null;
+            int raised = plan.Supports.Count(k => k > 0), sandwiches = plan.Sandwich.Count(x => x);
+            bool ok = plan.BuriedShare <= state.Tolerance + 0.0001f && (!state.SnapStable || plan.BadCount == 0) && (state.SnapRaise || raised == 0);
+            float score = plan.BadCount * 1000f + plan.BuriedShare * 100f + raised * 5f + sandwiches * 2f + Dist2D(snap.Point, origin) * 0.1f;
+            return new SnapHit { Snap = snap, Plan = plan, Ok = ok, Score = score };
         }
 
+        // the best 3: spots meeting every condition first, then by score; at least SnapApart from each other
+        private static List<SnapHit> BestSpots(List<SnapHit> hits)
+        {
+            var best = new List<SnapHit>();
+            foreach (var h in hits.OrderBy(h => h.Ok ? 0 : 1).ThenBy(h => h.Score))
+            {
+                if (best.Any(b => Dist2D(b.Snap.Point, h.Snap.Point) < SnapApart)) continue;
+                best.Add(h);
+                if (best.Count == 3) break;
+            }
+            return best;
+        }
+
+        private void PickSnap(BasePlayer player, PreviewState s, int delta)
+        {
+            var hits = s.SnapHits;
+            if (hits == null || hits.Count == 0 || s.SnapFp == null) return;
+            s.SnapPick = ((s.SnapPick + delta) % hits.Count + hits.Count) % hits.Count;
+            ShowSnapHit(player, s);
+            ShowSnapMenu(player, s.SnapFp, s);
+        }
+
+        // the chosen spot as the locked preview, with a line from where the search started
+        private static void ShowSnapHit(BasePlayer player, PreviewState s)
+        {
+            var h = s.SnapHits[s.SnapPick];
+            Lock(s, s.SnapFp, h.Plan);
+            Line(player, 6f, Cyan, s.SnapOrigin + Vector3.up * 0.3f, h.Snap.Point + Vector3.up * 0.3f);
+            Sphere(player, 6f, Cyan, h.Snap.Point + Vector3.up * 0.3f, 0.6f);
+        }
 
         private void SetTolerance(BasePlayer player, string text)
         {
@@ -3258,6 +3385,7 @@ namespace Oxide.Plugins
         private void ShowMenu(BasePlayer player, Footprint fp, int mode)
         {
             var s = PreviewOf(player);
+            s.SnapMenuOpen = false;
             CuiHelper.DestroyUi(player, MenuUi);
             var ui = new CuiElementContainer();
             ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.94" }, RectTransform = { AnchorMin = "0.74 0.2", AnchorMax = "0.98 0.72" }, CursorEnabled = true }, "Overlay", MenuUi);
@@ -3288,9 +3416,7 @@ namespace Oxide.Plugins
             MenuButton(ui, "-10%", "base.tool tol -0.1", Grey, 0.27f, 0.36f, 0.61f, 0.42f);
             MenuButton(ui, "+10%", "base.tool tol 0.1", Grey, 0.63f, 0.36f, 0.97f, 0.42f);
 
-            MenuButton(ui, "Snap (Umkreis " + s.SnapRadius + ", max. " + Mathf.RoundToInt(s.SnapLimit * 100f) + "% im Boden)", "base.tool snap", "0.2 0.45 0.6 1", 0.03f, 0.25f, 0.65f, 0.32f);
-            MenuButton(ui, "-10%", "base.tool snaplimit -0.1", Grey, 0.67f, 0.25f, 0.81f, 0.32f);
-            MenuButton(ui, "+10%", "base.tool snaplimit 0.1", Grey, 0.83f, 0.25f, 0.97f, 0.32f);
+            MenuButton(ui, "Snap-Suche: besten Platz finden ...", "base.tool snap", "0.2 0.45 0.6 1", 0.03f, 0.25f, 0.97f, 0.32f);
             MenuButton(ui, s.Locked != null ? "Gesperrt bauen" : "Hier bauen", "base.tool build", "0.25 0.55 0.2 1", 0.03f, 0.14f, 0.49f, 0.22f);
             MenuButton(ui, s.Locked != null ? "Lock: AN (lösen)" : "Lock: aus", "base.tool lock", s.Locked != null ? "0.2 0.5 0.65 1" : Grey, 0.51f, 0.14f, 0.97f, 0.22f);
             MenuButton(ui, "Zurücksetzen", "base.tool reset", Grey, 0.03f, 0.03f, 0.32f, 0.11f);
@@ -3337,7 +3463,7 @@ namespace Oxide.Plugins
             var s = PreviewOf(player);
             if (fp == null) fp = s.LockedFp;
             string action = arg.GetString(0, "close").ToLowerInvariant();
-            if (fp == null || action == "close") { CuiHelper.DestroyUi(player, MenuUi); return; }
+            if (fp == null || action == "close") { s.SnapMenuOpen = false; CuiHelper.DestroyUi(player, MenuUi); return; }
             switch (action)
             {
                 case "lock": ToggleLock(player); break;
@@ -3355,14 +3481,27 @@ namespace Oxide.Plugins
                     break;
                 case "height": s.Raise = Mathf.Clamp(s.Raise + ArgFloat(arg, 1), -RaiseMax, RaiseMax); break;
                 case "tol": s.Tolerance = Mathf.Clamp01(Mathf.Round((s.Tolerance + ArgFloat(arg, 1)) * 100f) / 100f); break;
-                case "snaplimit": s.SnapLimit = Mathf.Clamp01(Mathf.Round((s.SnapLimit + ArgFloat(arg, 1)) * 100f) / 100f); break;
                 case "reset": s.Raise = s.Turn = s.Right = s.Forward = 0f; break;
                 case "clear":
                     s.Clear = !s.Clear;
                     if (s.Locked != null) { s.Locked.Obstacles.Clear(); if (s.Clear) FindObstacles(s.LockedFp, s.Locked); }
                     break;
-                case "build": CuiHelper.DestroyUi(player, MenuUi); Place(player, fp, mode, s); return;
-                case "snap": CuiHelper.DestroyUi(player, MenuUi); SnapBuild(player, null); return;
+                case "build": s.SnapMenuOpen = false; CuiHelper.DestroyUi(player, MenuUi); Place(player, fp, mode, s); return;
+                case "snap": SnapBuild(player, null); return;
+                case "snapgo": StartSnap(player, s); return;
+                case "snappick": PickSnap(player, s, arg.GetInt(1, 1)); return;
+                case "snapset":
+                    switch (arg.GetString(1, ""))
+                    {
+                        case "tol": s.Tolerance = Mathf.Clamp01(Mathf.Round((s.Tolerance + ArgFloat(arg, 2)) * 100f) / 100f); break;
+                        case "stable": s.SnapStable = !s.SnapStable; break;
+                        case "sandwich": s.Sandwich = !s.Sandwich; break;
+                        case "raise": s.SnapRaise = !s.SnapRaise; break;
+                        case "radius": s.SnapRadius = Mathf.Clamp(s.SnapRadius + arg.GetInt(2, 0), 10, SnapMax); break;
+                    }
+                    s.LastKey = null;
+                    ShowSnapMenu(player, fp, s);
+                    return;
             }
             ShowMenu(player, fp, mode);
         }

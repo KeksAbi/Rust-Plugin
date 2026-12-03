@@ -89,7 +89,14 @@ the preview marks them orange ("weg") and they are removed before the base is bu
 default on). Roads, no-build zones, buildings and map props still block. Foundations above low ground get stacked
 foundations underneath (blue, "+N Unterbau"). Where every edge can take a half wall (no neighbour foundation at base
 level and no terrain in the way), a sandwich is used instead (orange): the foundation goes one half wall lower, half
-walls stand on its edges and a floor on them carries the base. A sandwich counts as underground in the snap limit. Fake materials paint every part in container colours: green = just built, yellow = this
+walls stand on its edges and a floor on them carries the base. A sandwich counts as underground in the snap limit.
+
+`/base snap` (or `/build snap`, or "Snap-Suche" in the tool menu) opens the snap menu. It lists the search conditions,
+each with a short German explanation: how much may be in the ground, stability (must hold or don't care), sandwich
+allowed, raising (stacked foundations) allowed, and search radius in metres (default 60). "Suche starten" searches
+in rings outward from where you stand, tries every rotation (every 30 degrees), shows progress ("120/800 Plätze
+geprüft") and stops once 3 spots meet every condition or at the radius. The best 3 spots are listed; < and > switch
+the locked preview between them, "Hier bauen" builds the chosen one. Fake materials paint every part in container colours: green = just built, yellow = this
 phase, blue = earlier phases. Loaded parts never collapse.
 
 The menu (`/base`) shows each base with name, description, its newest photo, build cost, upkeep and TC count, and a raid
