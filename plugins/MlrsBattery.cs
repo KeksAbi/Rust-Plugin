@@ -5,18 +5,19 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("MlrsBattery", "Alex", "1.0.0")]
-    [Description("/mlrs: a row of synced MLRS trucks. Rockets and target are copied to every truck, firing runs truck after truck or all at once")]
+    [Info("MlrsBattery", "Alex", "1.1.0")]
+    [Description("/mlrs: a row of synced MLRS trucks. Rockets and target are copied to every truck, firing runs truck after truck, all at once or in groups")]
     public class MlrsBattery : RustPlugin
     {
         private const int DefaultCount = 10;
-        private const int MaxCount = 20;
+        private const int MaxCount = 50;
         private const float Spacing = 6f;           // metres between trucks, side by side
         private const float Ahead = 14f;            // the row stands this far in front of the player
         private const float Tick = 0.5f;
         private const string RocketItem = "ammo.rocket.mlrs";
         private const string ModuleItem = "aiming.module.mlrs";
-        private const int MaxRockets = 24;          // vanilla box holds 12 (one salvo); it is enlarged so a truck can fire two
+        private const int MaxRockets = 12;          // one salvo, the vanilla rocket box
+        private const int DefaultGroup = 5;
 
         private static readonly BindingFlags Priv = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;  // Carbon publicizes members
         private static readonly MethodInfo SetTarget = typeof(MLRS).GetMethod("SetUserTargetHitPos", Priv);
@@ -27,8 +28,9 @@ namespace Oxide.Plugins
         private static readonly FieldInfo RadiusIndex = typeof(MLRS).GetField("radiusModIndex", Priv);
         private static readonly FieldInfo OwnerRef = typeof(MLRS).GetField("rocketOwnerRef", Priv);
         private static readonly FieldInfo Tubes = typeof(MLRS).GetField("rocketTubes", Priv);
+        private static readonly MethodInfo EndFire = typeof(MLRS).GetMethod("EndFiring", Priv);
 
-        private enum Mode { Idle, Sequence, Sync }
+        private enum Mode { Idle, Sequence, Sync, Groups }
 
         private class Battery
         {
@@ -38,6 +40,8 @@ namespace Oxide.Plugins
             public Vector3 Target;
             public Mode Mode;
             public readonly HashSet<MLRS> Started = new HashSet<MLRS>();  // trucks that fired at least once in this run
+            public int GroupSize;                  // Groups: this many fire together, the next group waits until they are all empty
+            public readonly List<MLRS> Group = new List<MLRS>();
         }
 
         private readonly Dictionary<ulong, Battery> _batteries = new Dictionary<ulong, Battery>();
@@ -49,7 +53,7 @@ namespace Oxide.Plugins
         private void OnServerInitialized()
         {
             if (SetTarget == null || FireNext == null || RocketBox == null || DashBox == null ||
-                NextIndex == null || RadiusIndex == null || OwnerRef == null || Tubes == null)
+                NextIndex == null || RadiusIndex == null || OwnerRef == null || Tubes == null || EndFire == null)
                 PrintError("MLRS internals changed (reflection lookup failed), firing will not work: " +
                     (SetTarget == null) + (FireNext == null) + (RocketBox == null) + (DashBox == null) +
                     (NextIndex == null) + (RadiusIndex == null) + (OwnerRef == null) + (Tubes == null));
@@ -93,7 +97,11 @@ namespace Oxide.Plugins
                 case "spawn": Spawn(player, args.Length > 1 ? args[1] : null); break;
                 case "load": Load(player, args.Length > 1 ? args[1] : null); break;
                 case "pos": Pos(player, args); break;
-                case "start": Start(player, args.Length > 1 && args[1].ToLowerInvariant() == "sync"); break;
+                case "start": Start(player, args.Length > 1 && args[1].ToLowerInvariant() == "sync" ? Mode.Sync : Mode.Sequence, null); break;
+                case "battery": Start(player, Mode.Groups, args.Length > 1 ? args[1] : null); break;
+                case "stop": Stop(player); break;
+                case "tppos": TpPos(player); break;
+                case "tptruck": TpTruck(player); break;
                 case "delete": Delete(player); break;
                 default: Usage(player); break;
             }
@@ -107,6 +115,9 @@ namespace Oxide.Plugins
                 "<color=#ffd966>/mlrs pos [G4 | x z]</color>  Ziel für alle, ohne Angabe: deine Position\n" +
                 "<color=#ffd966>/mlrs start</color>  feuern, Truck nach Truck\n" +
                 "<color=#ffd966>/mlrs start sync</color>  alle gleichzeitig\n" +
+                "<color=#ffd966>/mlrs battery [Anzahl]</color>  in Gruppen: so viele gleichzeitig, dann die nächsten (Standard " + DefaultGroup + ")\n" +
+                "<color=#ffd966>/mlrs stop</color>  Feuer stoppen, Raketen bleiben drin\n" +
+                "<color=#ffd966>/mlrs tppos | tptruck</color>  zum Ziel oder zu den Trucks teleportieren\n" +
                 "<color=#ffd966>/mlrs delete</color>  alle Trucks löschen\n" +
                 "Raketen einlegen oder Ziel im Truck setzen gilt für alle. Feuern im Truck startet die Reihe.");
         }
@@ -147,14 +158,11 @@ namespace Oxide.Plugins
             timer.Once(1f, () =>
             {
                 var module = ItemManager.FindItemDefinition(ModuleItem);
-                var rocket = ItemManager.FindItemDefinition(RocketItem);
                 foreach (var truck in b.Trucks)
                 {
                     if (truck == null || truck.IsDestroyed) continue;
                     var dash = Dash(truck);
                     if (dash != null && dash.inventory.IsEmpty()) dash.inventory.AddItem(module, 1);
-                    var box = Rockets(truck);
-                    if (box != null) box.inventory.capacity = Mathf.Max(box.inventory.capacity, Mathf.CeilToInt(MaxRockets / (float)rocket.stackable));
                 }
                 if (b.Trucks.Count > 0) { b.Target = b.Trucks[0].UserTargetHitPos; b.Ammo = AmmoOf(b.Trucks[0]); }
             });
@@ -218,16 +226,63 @@ namespace Oxide.Plugins
                 (near < b.Trucks[0].minRange ? ". <color=#ff8040>Achtung: unter " + b.Trucks[0].minRange.ToString("0") + " m, so nah schießt der MLRS nicht.</color>" : "."));
         }
 
-        private void Start(BasePlayer player, bool sync)
+        private void Start(BasePlayer player, Mode mode, string sizeArg)
         {
             var b = Mine(player);
             if (b == null) return;
-            if (b.Mode != Mode.Idle) { SendReply(player, "Läuft schon."); return; }
+            if (b.Mode != Mode.Idle) { SendReply(player, "Läuft schon. /mlrs stop"); return; }
             if (b.Ammo <= 0) { SendReply(player, "Keine Raketen drin: /mlrs load."); return; }
+            int size;
+            if (sizeArg == null || !int.TryParse(sizeArg, out size)) size = DefaultGroup;
             b.Owner = player;
-            b.Mode = sync ? Mode.Sync : Mode.Sequence;
+            b.Mode = mode;
+            b.GroupSize = Mathf.Clamp(size, 1, MaxCount);
+            b.Group.Clear();
             b.Started.Clear();
-            SendReply(player, sync ? "Alle " + b.Trucks.Count + " Trucks feuern gleichzeitig." : "Feuer: Truck nach Truck, " + b.Trucks.Count + " Trucks.");
+            SendReply(player, mode == Mode.Sync ? "Alle " + b.Trucks.Count + " Trucks feuern gleichzeitig." :
+                mode == Mode.Groups ? "Feuer in Gruppen zu " + b.GroupSize + ", " + b.Trucks.Count + " Trucks." :
+                "Feuer: Truck nach Truck, " + b.Trucks.Count + " Trucks.");
+        }
+
+        // stops every truck; rockets not yet fired stay, and all trucks get the same count again for the next start
+        private void Stop(BasePlayer player)
+        {
+            var b = Mine(player);
+            if (b == null) return;
+            int left = 0;
+            foreach (var t in b.Trucks)
+            {
+                if (t.IsFiringRockets) EndFire.Invoke(t, null);
+                Repair(t);
+                left = Mathf.Max(left, AmmoOf(t));
+            }
+            b.Mode = Mode.Idle;
+            b.Group.Clear();
+            SetAmmoAll(b, left, null);
+            SendReply(player, "Gestoppt. " + b.Trucks.Count + " Trucks mit je " + left + " Raketen.");
+        }
+
+        private void TpPos(BasePlayer player)
+        {
+            var b = Mine(player);
+            if (b == null) return;
+            Vector3 ground;
+            if (!Ground(b.Target, out ground))
+                ground = new Vector3(b.Target.x, Mathf.Max(TerrainMeta.HeightMap.GetHeight(b.Target), TerrainMeta.WaterMap.GetHeight(b.Target)) + 0.5f, b.Target.z);
+            player.Teleport(ground + Vector3.up);
+            SendReply(player, "Am Ziel (" + MapHelper.PositionToString(ground) + ").");
+        }
+
+        // behind the first truck
+        private void TpTruck(BasePlayer player)
+        {
+            var b = Mine(player);
+            if (b == null) return;
+            var t = b.Trucks[0];
+            Vector3 ground;
+            if (!Ground(t.transform.position - t.transform.forward * 8f, out ground)) ground = t.transform.position + Vector3.up * 4f;
+            player.Teleport(ground + Vector3.up);
+            SendReply(player, "Bei den Trucks (" + b.Trucks.Count + ").");
         }
 
         private void Delete(BasePlayer player)
@@ -295,29 +350,32 @@ namespace Oxide.Plugins
             }
         }
 
-        // Sequence: one truck at a time; Sync: every truck at once. A truck fires salvo after salvo
-        // (12 tubes, so 24 rockets = 2 salvos, it is repaired in between) and removes itself once empty.
+        // Sequence: one truck at a time; Sync: every truck at once; Groups: GroupSize trucks at once, the next
+        // group starts once the whole group is empty. A truck removes itself once empty.
         private void Run(Battery b)
         {
-            bool sync = b.Mode == Mode.Sync;
-            for (int i = 0; i < b.Trucks.Count; i++)
+            bool sync = b.Mode != Mode.Sequence;
+            var list = b.Trucks;
+            if (b.Mode == Mode.Groups)
             {
-                var t = b.Trucks[i];
+                b.Group.RemoveAll(t => t == null || t.IsDestroyed);
+                if (b.Group.Count == 0)
+                    for (int k = 0; k < b.Trucks.Count && b.Group.Count < b.GroupSize; k++) b.Group.Add(b.Trucks[k]);
+                list = b.Group;
+            }
+            for (int i = 0; i < list.Count; i++)
+            {
+                var t = list[i];
                 if (t.IsFiringRockets) { if (sync) continue; return; }
                 if (AmmoOf(t) <= 0)
                 {
                     Kill(t);
-                    b.Trucks.RemoveAt(i);
+                    list.RemoveAt(i);
+                    if (list != b.Trucks) b.Trucks.Remove(t);
                     i--;
                     continue;
                 }
-                if (t.IsBroken())
-                {
-                    // a salvo wears the aiming module out; put a fresh one in so the truck stays usable from the seat
-                    t.SetFlag(BaseEntity.Flags.Broken, false);
-                    var dash = Dash(t);
-                    if (dash != null && dash.inventory.IsEmpty()) dash.inventory.AddItem(ItemManager.FindItemDefinition(ModuleItem), 1);
-                }
+                Repair(t);
                 if (!t.IsRealigning)
                 {
                     Fire(t, b.Owner);
@@ -331,6 +389,15 @@ namespace Oxide.Plugins
                 b.Ammo = 0;
                 if (b.Owner != null) SendReply(b.Owner, "MLRS fertig, alle Raketen raus.");
             }
+        }
+
+        // a salvo wears the aiming module out; put a fresh one in so the truck stays usable from the seat
+        private static void Repair(MLRS t)
+        {
+            if (!t.IsBroken()) return;
+            t.SetFlag(BaseEntity.Flags.Broken, false);
+            var dash = Dash(t);
+            if (dash != null && dash.inventory.IsEmpty()) dash.inventory.AddItem(ItemManager.FindItemDefinition(ModuleItem), 1);
         }
 
         private static bool AllIdleEmpty(Battery b)
@@ -373,7 +440,6 @@ namespace Oxide.Plugins
                 var box = Rockets(t);
                 if (box == null) continue;
                 int want = Mathf.Min(count, MaxRockets);
-                box.inventory.capacity = Mathf.Max(box.inventory.capacity, Mathf.CeilToInt(want / (float)def.stackable));
                 result = want;
                 box.inventory.Clear();
                 ItemManager.DoRemoves();
