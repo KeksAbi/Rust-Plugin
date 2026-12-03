@@ -436,8 +436,20 @@ namespace Oxide.Plugins
         // hammer hits toggle the kept foundations while /clear except is active (no repair or upgrade on that hit)
         private object OnHammerHit(BasePlayer player, HitInfo info)
         {
+            if (player == null || info == null) return null;
+            BuildState sym;
+            if (_build.TryGetValue(player.userID, out sym) && sym.Pick != null)
+            {
+                var hit = info.HitEntity as BuildingBlock;
+                if (hit == null || !IsFoundation(hit)) return null;
+                bool picked = sym.Pick.Add(hit);
+                if (!picked) sym.Pick.Remove(hit);
+                SendReply(player, (picked ? "Muster: " : "Abgewählt: ") + sym.Pick.Count + " Foundations. Fertig: /menu, MUSTER FERTIG.");
+                DrawPick(player, sym.Pick, KeepMarkInterval + 0.1f);
+                return true;
+            }
             HashSet<BuildingBlock> keep;
-            if (player == null || info == null || !_keep.TryGetValue(player.userID, out keep)) return null;
+            if (!_keep.TryGetValue(player.userID, out keep)) return null;
             var block = info.HitEntity as BuildingBlock;
             if (block == null || !block.ShortPrefabName.Contains("foundation")) return null;
             bool added = keep.Add(block);
@@ -453,6 +465,8 @@ namespace Oxide.Plugins
             {
                 HashSet<BuildingBlock> keep;
                 if (player != null && _keep.TryGetValue(player.userID, out keep)) DrawKeep(player, keep, KeepMarkInterval + 0.1f);
+                BuildState sym;
+                if (player != null && _build.TryGetValue(player.userID, out sym) && sym.Pick != null) DrawPick(player, sym.Pick, KeepMarkInterval + 0.1f);
             }
         }
 
@@ -466,6 +480,18 @@ namespace Oxide.Plugins
                 Vector3 top = f.transform.position + Vector3.up * 0.2f;
                 player.SendConsoleCommand("ddraw.box", duration, green, top, 2.6f);
                 player.SendConsoleCommand("ddraw.text", duration, green, top + Vector3.up * 0.6f, "<size=16><b>BLEIBT</b></size>");
+            }
+        }
+
+        private static void DrawPick(BasePlayer player, HashSet<BuildingBlock> pick, float duration)
+        {
+            var blue = new Color(0.3f, 0.7f, 1f);
+            foreach (var f in pick)
+            {
+                if (f == null || f.IsDestroyed) continue;
+                Vector3 top = f.transform.position + Vector3.up * 0.2f;
+                player.SendConsoleCommand("ddraw.box", duration, blue, top, 2.6f);
+                player.SendConsoleCommand("ddraw.text", duration, blue, top + Vector3.up * 0.6f, "<size=16><b>MUSTER</b></size>");
             }
         }
 
@@ -1031,6 +1057,9 @@ namespace Oxide.Plugins
             }
 
             [Newtonsoft.Json.JsonIgnore]
+            public HashSet<BuildingBlock> Pick;    // while choosing the pattern: foundations hit with the hammer
+
+            [Newtonsoft.Json.JsonIgnore]
             public int ActiveOrder => HasCenter && Enabled && Order >= 0 && Order < Orders.Count ? Orders[Order] : 0;
         }
 
@@ -1306,8 +1335,8 @@ namespace Oxide.Plugins
             Button(ui, card, "◀", "menu.sym -1", ColTile, 0.05f, 0.36f, 0.14f, 0.80f, 16);
             Button(ui, card, "▶", "menu.sym 1", ColTile, 0.86f, 0.36f, 0.95f, 0.80f, 16);
 
-            Text(ui, card, state.HasCenter ? state.CenterInfo : "Stell dich ins Zentrum deiner Base und setz die Symmetrie.", 11, ColMuted, TextAnchor.MiddleCenter, 0.05f, 0.27f, 0.95f, 0.35f);
-            Button(ui, card, "SET SYMMETRY", "menu.center", ColAccent, 0.05f, 0.15f, 0.95f, 0.25f, 14);
+            Text(ui, card, state.Pick != null ? "Foundations des Musters mit dem Hammer wählen." : state.HasCenter ? state.CenterInfo : "SET SYMMETRY, dann die symmetrischen Foundations mit dem Hammer wählen.", 11, ColMuted, TextAnchor.MiddleCenter, 0.05f, 0.27f, 0.95f, 0.35f);
+            Button(ui, card, state.Pick != null ? "MUSTER FERTIG (" + state.Pick.Count + ")" : "SET SYMMETRY", "menu.center", ColAccent, 0.05f, 0.15f, 0.95f, 0.25f, 14);
             Button(ui, card, "DELETE SYMMETRY", "menu.delete", ColDanger, 0.05f, 0.04f, 0.95f, 0.13f, 13);
         }
 
@@ -1457,7 +1486,19 @@ namespace Oxide.Plugins
         {
             var player = MenuPlayer(arg);
             if (player == null) return;
-            SetCenter(player, StateOf(player));
+            var state = StateOf(player);
+            if (state.Pick == null)
+            {
+                state.Pick = new HashSet<BuildingBlock>();
+                CloseMenu(player);
+                SendReply(player, "Schlag mit dem Hammer auf die Foundations, die symmetrisch sind (nochmal = abwählen). " +
+                    "Dann im Menü MUSTER FERTIG drücken. Ohne Auswahl zählt die ganze Base um dich herum.");
+                return;
+            }
+            var pick = state.Pick;
+            state.Pick = null;
+            pick.RemoveWhere(f => f == null || f.IsDestroyed);
+            SetCenter(player, state, pick.Count > 0 ? pick : null);
             ShowMenu(player);
         }
 
@@ -1654,7 +1695,7 @@ namespace Oxide.Plugins
             return block.transform.TransformPoint(local);
         }
 
-        private void SetCenter(BasePlayer player, BuildState state)
+        private void SetCenter(BasePlayer player, BuildState state, HashSet<BuildingBlock> pick = null)
         {
             state.HasCenter = false;
             state.Enabled = false;
@@ -1662,11 +1703,15 @@ namespace Oxide.Plugins
             state.Order = 0;
 
             var nearby = new List<BuildingBlock>();
-            Vis.Entities(player.transform.position, CenterSearchRadius, nearby, LayerMask.GetMask("Construction"));
             BuildingBlock anchor = null;
-            foreach (var block in nearby)
-                if (IsFoundation(block) && (anchor == null || Dist2D(block.transform.position, player.transform.position) < Dist2D(anchor.transform.position, player.transform.position)))
-                    anchor = block;
+            if (pick != null) foreach (var f in pick) { anchor = f; break; }
+            else
+            {
+                Vis.Entities(player.transform.position, CenterSearchRadius, nearby, LayerMask.GetMask("Construction"));
+                foreach (var block in nearby)
+                    if (IsFoundation(block) && (anchor == null || Dist2D(block.transform.position, player.transform.position) < Dist2D(anchor.transform.position, player.transform.position)))
+                        anchor = block;
+            }
             if (anchor == null)
             {
                 SendReply(player, "Keine Foundation in der Nähe gefunden.");
@@ -1678,7 +1723,8 @@ namespace Oxide.Plugins
 
             var building = anchor.GetBuilding();
             var foundations = new List<BuildingBlock>();
-            if (building != null) foreach (var block in building.buildingBlocks) if (IsFoundation(block)) foundations.Add(block);
+            if (pick != null) foundations.AddRange(pick);
+            else if (building != null) foreach (var block in building.buildingBlocks) if (IsFoundation(block)) foundations.Add(block);
             if (foundations.Count == 0) foundations.Add(anchor);
             var centers = new List<Vector3>(foundations.Count);
             var corners = new List<List<Vector3>>(foundations.Count);
@@ -1689,16 +1735,25 @@ namespace Oxide.Plugins
             }
 
             // candidate centres: foundation centres plus every socket (corners and edge midpoints) near the player
+            // with a picked pattern: all of its sockets, nearest to the pattern's centroid first (the player may stand anywhere)
+            Vector3 aim = player.transform.position;
+            if (pick != null)
+            {
+                aim = Vector3.zero;
+                foreach (var c in centers) aim += c;
+                aim /= centers.Count;
+            }
             var candidates = new List<Vector3>();
+            if (pick != null) candidates.Add(aim);
             for (int i = 0; i < foundations.Count; i++)
             {
-                if (Dist2D(centers[i], player.transform.position) > CenterSearchRadius) continue;
+                if (pick == null && Dist2D(centers[i], player.transform.position) > CenterSearchRadius) continue;
                 candidates.Add(centers[i]);
                 var sockets = foundations[i].blockDefinition != null ? foundations[i].blockDefinition.allSockets : null;
                 if (sockets == null) continue;
                 foreach (var socket in sockets) candidates.Add(foundations[i].transform.TransformPoint(socket.position));
             }
-            candidates.Sort((a, b) => Dist2D(a, player.transform.position).CompareTo(Dist2D(b, player.transform.position)));
+            candidates.Sort((a, b) => Dist2D(a, aim).CompareTo(Dist2D(b, aim)));
 
             // nearest candidate the base is actually symmetric around wins; this snaps small standing offsets
             foreach (var candidate in candidates)
@@ -1721,7 +1776,8 @@ namespace Oxide.Plugins
 
             if (!state.HasCenter)
             {
-                SendReply(player, "Um diesen Punkt ist die Base nicht symmetrisch. Stell dich näher ans Zentrum.");
+                SendReply(player, pick != null ? "Die gewählten Foundations sind nicht symmetrisch. SET SYMMETRY und neu wählen."
+                    : "Um diesen Punkt ist die Base nicht symmetrisch. Stell dich näher ans Zentrum.");
                 return;
             }
             var names = new List<string>();

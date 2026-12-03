@@ -43,7 +43,7 @@ Type `/help` in game for the full list, or `/help <topic>` (spieler, bauen, base
   cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`
 - Build menu (`/menu` or middle mouse with hammer/building plan): auto-upgrade grade and skin, rotational
-  symmetry (2/3/4/6 sided, detected from the foundations; deployables and doors are copied too, except tool cupboards), symmetric delete
+  symmetry (2/3/4/6 sided: SET SYMMETRY, hit the symmetric foundations with the hammer, MUSTER FERTIG, then pick the pattern; deployables and doors are copied too, except tool cupboards), symmetric delete
 - Instant and free crafting, no workbench needed, free building, infinite ammo with ammo-type switching
 - Hammer + R removes the building block you look at (10 m)
 - Map marker teleports you onto the highest point at that spot
