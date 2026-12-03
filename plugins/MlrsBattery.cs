@@ -1,0 +1,423 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+
+namespace Oxide.Plugins
+{
+    [Info("MlrsBattery", "Alex", "1.0.0")]
+    [Description("/mlrs: a row of synced MLRS trucks. Rockets and target are copied to every truck, firing runs truck after truck or all at once")]
+    public class MlrsBattery : RustPlugin
+    {
+        private const int DefaultCount = 10;
+        private const int MaxCount = 20;
+        private const float Spacing = 6f;           // metres between trucks, side by side
+        private const float Ahead = 14f;            // the row stands this far in front of the player
+        private const float Tick = 0.5f;
+        private const string RocketItem = "ammo.rocket.mlrs";
+        private const string ModuleItem = "aiming.module.mlrs";
+        private const int MaxRockets = 24;          // vanilla box holds 12 (one salvo); it is enlarged so a truck can fire two
+
+        private static readonly BindingFlags Priv = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;  // Carbon publicizes members
+        private static readonly MethodInfo SetTarget = typeof(MLRS).GetMethod("SetUserTargetHitPos", Priv);
+        private static readonly MethodInfo FireNext = typeof(MLRS).GetMethod("FireNextRocket", Priv);
+        private static readonly MethodInfo RocketBox = typeof(MLRS).GetMethod("GetRocketContainer", Priv);
+        private static readonly MethodInfo DashBox = typeof(MLRS).GetMethod("GetDashboardContainer", Priv);
+        private static readonly FieldInfo NextIndex = typeof(MLRS).GetField("nextRocketIndex", Priv);
+        private static readonly FieldInfo RadiusIndex = typeof(MLRS).GetField("radiusModIndex", Priv);
+        private static readonly FieldInfo OwnerRef = typeof(MLRS).GetField("rocketOwnerRef", Priv);
+        private static readonly FieldInfo Tubes = typeof(MLRS).GetField("rocketTubes", Priv);
+
+        private enum Mode { Idle, Sequence, Sync }
+
+        private class Battery
+        {
+            public BasePlayer Owner;
+            public readonly List<MLRS> Trucks = new List<MLRS>();
+            public int Ammo;                       // rockets every truck holds while idle
+            public Vector3 Target;
+            public Mode Mode;
+            public readonly HashSet<MLRS> Started = new HashSet<MLRS>();  // trucks that fired at least once in this run
+        }
+
+        private readonly Dictionary<ulong, Battery> _batteries = new Dictionary<ulong, Battery>();
+        private readonly Dictionary<ulong, int> _counts = new Dictionary<ulong, int>();
+        private string _prefab;
+
+        // ---------- setup ----------
+
+        private void OnServerInitialized()
+        {
+            if (SetTarget == null || FireNext == null || RocketBox == null || DashBox == null ||
+                NextIndex == null || RadiusIndex == null || OwnerRef == null || Tubes == null)
+                PrintError("MLRS internals changed (reflection lookup failed), firing will not work: " +
+                    (SetTarget == null) + (FireNext == null) + (RocketBox == null) + (DashBox == null) +
+                    (NextIndex == null) + (RadiusIndex == null) + (OwnerRef == null) + (Tubes == null));
+            _prefab = FindPrefab();
+            if (_prefab == null) PrintError("No MLRS prefab found, /mlrs spawn will not work.");
+            else Puts("MLRS prefab: " + _prefab);
+            timer.Every(Tick, Poll);
+        }
+
+        private void Unload()
+        {
+            foreach (var b in _batteries.Values) Remove(b);
+            _batteries.Clear();
+        }
+
+        // the prefab path is looked up instead of hard-coded
+        private static string FindPrefab()
+        {
+            string fallback = null;
+            foreach (var path in GameManifest.Current.entities)
+            {
+                if (path.IndexOf("mlrs", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var go = GameManager.server.FindPrefab(path);
+                if (go == null || go.GetComponent<MLRS>() == null) continue;
+                // the normal truck, not the event/modding variants
+                if (path.IndexOf("content/vehicles", StringComparison.OrdinalIgnoreCase) >= 0) return path;
+                if (fallback == null || path.IndexOf("bare", StringComparison.OrdinalIgnoreCase) < 0) fallback = path;
+            }
+            return fallback;
+        }
+
+        // ---------- command ----------
+
+        [ChatCommand("mlrs")]
+        private void CmdMlrs(BasePlayer player, string command, string[] args)
+        {
+            if (!player.IsAdmin) { SendReply(player, "Nur für Admins."); return; }
+            string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            switch (sub)
+            {
+                case "spawn": Spawn(player, args.Length > 1 ? args[1] : null); break;
+                case "load": Load(player, args.Length > 1 ? args[1] : null); break;
+                case "pos": Pos(player, args); break;
+                case "start": Start(player, args.Length > 1 && args[1].ToLowerInvariant() == "sync"); break;
+                case "delete": Delete(player); break;
+                default: Usage(player); break;
+            }
+        }
+
+        private void Usage(BasePlayer player)
+        {
+            SendReply(player,
+                "<color=#ffd966>/mlrs spawn [1-" + MaxCount + "]</color>  Trucks nebeneinander vor dir (Standard " + DefaultCount + ", merkt sich die Zahl)\n" +
+                "<color=#ffd966>/mlrs load [Anzahl]</color>  Raketen in alle Trucks, bis " + MaxRockets + " (ohne Zahl: " + MaxRockets + ")\n" +
+                "<color=#ffd966>/mlrs pos [G4 | x z]</color>  Ziel für alle, ohne Angabe: deine Position\n" +
+                "<color=#ffd966>/mlrs start</color>  feuern, Truck nach Truck\n" +
+                "<color=#ffd966>/mlrs start sync</color>  alle gleichzeitig\n" +
+                "<color=#ffd966>/mlrs delete</color>  alle Trucks löschen\n" +
+                "Raketen einlegen oder Ziel im Truck setzen gilt für alle. Feuern im Truck startet die Reihe.");
+        }
+
+        private void Spawn(BasePlayer player, string countArg)
+        {
+            if (_prefab == null) { SendReply(player, "MLRS-Prefab nicht gefunden."); return; }
+            int count;
+            if (countArg == null || !int.TryParse(countArg, out count))
+                count = _counts.ContainsKey(player.userID) ? _counts[player.userID] : DefaultCount;
+            count = Mathf.Clamp(count, 1, MaxCount);
+            _counts[player.userID] = count;
+
+            Battery old;
+            if (_batteries.TryGetValue(player.userID, out old)) Remove(old);
+            var b = new Battery { Owner = player };
+            _batteries[player.userID] = b;
+
+            var forward = player.eyes.HeadForward();
+            forward.y = 0f;
+            if (forward.sqrMagnitude < 0.01f) forward = Vector3.forward;
+            forward.Normalize();
+            var right = Vector3.Cross(Vector3.up, forward);
+            var rotation = Quaternion.LookRotation(forward);
+            var centre = player.transform.position + forward * Ahead;
+            int skipped = 0;
+            for (int i = 0; i < count; i++)
+            {
+                var spot = centre + right * ((i - (count - 1) / 2f) * Spacing);
+                Vector3 ground;
+                if (!Ground(spot, out ground)) { skipped++; continue; }
+                var truck = GameManager.server.CreateEntity(_prefab, ground, rotation) as MLRS;
+                if (truck == null) { skipped++; continue; }
+                truck.Spawn();
+                b.Trucks.Add(truck);
+            }
+            // the storage boxes are child entities that exist only after spawn, so the aiming module goes in a moment later
+            timer.Once(1f, () =>
+            {
+                var module = ItemManager.FindItemDefinition(ModuleItem);
+                var rocket = ItemManager.FindItemDefinition(RocketItem);
+                foreach (var truck in b.Trucks)
+                {
+                    if (truck == null || truck.IsDestroyed) continue;
+                    var dash = Dash(truck);
+                    if (dash != null && dash.inventory.IsEmpty()) dash.inventory.AddItem(module, 1);
+                    var box = Rockets(truck);
+                    if (box != null) box.inventory.capacity = Mathf.Max(box.inventory.capacity, Mathf.CeilToInt(MaxRockets / (float)rocket.stackable));
+                }
+                if (b.Trucks.Count > 0) { b.Target = b.Trucks[0].UserTargetHitPos; b.Ammo = AmmoOf(b.Trucks[0]); }
+            });
+            SendReply(player, b.Trucks.Count + " MLRS gespawnt" + (skipped > 0 ? ", " + skipped + " Plätze ohne Boden übersprungen" : "") +
+                ". Raketen: /mlrs load oder in einen Truck legen. Ziel: /mlrs pos G4.");
+        }
+
+        private static bool Ground(Vector3 spot, out Vector3 ground)
+        {
+            RaycastHit hit;
+            var from = spot + Vector3.up * 60f;
+            if (Physics.Raycast(from, Vector3.down, out hit, 150f, Rust.Layers.Mask.Terrain | Rust.Layers.Mask.World | Rust.Layers.Mask.Construction))
+            {
+                ground = hit.point + Vector3.up * 0.2f;
+                return ground.y > TerrainMeta.WaterMap.GetHeight(ground) - 0.5f;
+            }
+            ground = spot;
+            return false;
+        }
+
+        private void Load(BasePlayer player, string countArg)
+        {
+            var b = Mine(player);
+            if (b == null) return;
+            if (b.Mode != Mode.Idle) { SendReply(player, "Die Trucks feuern gerade."); return; }
+            int n;
+            if (countArg == null || !int.TryParse(countArg, out n)) n = int.MaxValue;
+            int set = SetAmmoAll(b, Mathf.Max(0, n), null);
+            SendReply(player, set + " Raketen in jedem der " + b.Trucks.Count + " Trucks.");
+        }
+
+        private void Pos(BasePlayer player, string[] args)
+        {
+            var b = Mine(player);
+            if (b == null) return;
+            if (b.Mode != Mode.Idle) { SendReply(player, "Die Trucks feuern gerade."); return; }
+            Vector3 target;
+            string label;
+            float x, z;
+            if (args.Length >= 3 && float.TryParse(args[1], out x) && float.TryParse(args[2], out z))
+            {
+                target = new Vector3(x, 0f, z);
+                label = x.ToString("0") + " " + z.ToString("0");
+            }
+            else if (args.Length >= 2)
+            {
+                var grid = MapHelper.StringToPosition(args[1]);
+                if (!grid.HasValue) { SendReply(player, "Unbekanntes Feld: " + args[1] + " (z. B. G4)."); return; }
+                target = grid.Value;
+                label = args[1].ToUpperInvariant();
+            }
+            else
+            {
+                target = player.transform.position;
+                label = "deine Position (" + MapHelper.PositionToString(target) + ")";
+            }
+            SetTargetAll(b, target, null);
+            float near = float.MaxValue;
+            foreach (var t in b.Trucks) near = Mathf.Min(near, Dist2D(t.transform.position, target));
+            SendReply(player, "Ziel für alle " + b.Trucks.Count + " Trucks: " + label +
+                (near < b.Trucks[0].minRange ? ". <color=#ff8040>Achtung: unter " + b.Trucks[0].minRange.ToString("0") + " m, so nah schießt der MLRS nicht.</color>" : "."));
+        }
+
+        private void Start(BasePlayer player, bool sync)
+        {
+            var b = Mine(player);
+            if (b == null) return;
+            if (b.Mode != Mode.Idle) { SendReply(player, "Läuft schon."); return; }
+            if (b.Ammo <= 0) { SendReply(player, "Keine Raketen drin: /mlrs load."); return; }
+            b.Owner = player;
+            b.Mode = sync ? Mode.Sync : Mode.Sequence;
+            b.Started.Clear();
+            SendReply(player, sync ? "Alle " + b.Trucks.Count + " Trucks feuern gleichzeitig." : "Feuer: Truck nach Truck, " + b.Trucks.Count + " Trucks.");
+        }
+
+        private void Delete(BasePlayer player)
+        {
+            var b = Mine(player);
+            if (b == null) return;
+            int n = b.Trucks.Count;
+            Remove(b);
+            _batteries.Remove(player.userID);
+            SendReply(player, n + " MLRS gelöscht.");
+        }
+
+        private Battery Mine(BasePlayer player)
+        {
+            Battery b;
+            if (_batteries.TryGetValue(player.userID, out b))
+            {
+                b.Trucks.RemoveAll(t => t == null || t.IsDestroyed);
+                if (b.Trucks.Count > 0) return b;
+            }
+            SendReply(player, "Du hast keine MLRS. /mlrs spawn");
+            return null;
+        }
+
+        // ---------- sync + firing ----------
+
+        private void Poll()
+        {
+            List<ulong> done = null;
+            foreach (var pair in _batteries)
+            {
+                var b = pair.Value;
+                b.Trucks.RemoveAll(t => t == null || t.IsDestroyed);
+                if (b.Trucks.Count == 0) { (done ?? (done = new List<ulong>())).Add(pair.Key); continue; }
+                if (b.Mode == Mode.Idle) Mirror(b);
+                if (b.Mode != Mode.Idle) Run(b);
+            }
+            if (done != null) foreach (var id in done) _batteries.Remove(id);
+        }
+
+        // copy what the player did in one truck (rockets, target) to all others; a truck fired from its seat starts the row
+        private void Mirror(Battery b)
+        {
+            foreach (var t in b.Trucks)
+            {
+                if (!t.IsFiringRockets) continue;
+                var rider = t.GetMounted();
+                if (rider != null) b.Owner = rider;
+                b.Mode = Mode.Sequence;
+                b.Started.Clear();
+                b.Started.Add(t);
+                b.Trucks.Remove(t);
+                b.Trucks.Insert(0, t);   // the clicked truck goes first
+                if (b.Owner != null) SendReply(b.Owner, "Feuer: Truck nach Truck, " + b.Trucks.Count + " Trucks.");
+                return;
+            }
+            foreach (var t in b.Trucks)
+            {
+                if (Dist2D(t.UserTargetHitPos, b.Target) > 0.5f) { SetTargetAll(b, t.UserTargetHitPos, t); break; }
+            }
+            foreach (var t in b.Trucks)
+            {
+                int ammo = AmmoOf(t);
+                if (ammo != b.Ammo) { SetAmmoAll(b, ammo, t); break; }
+            }
+        }
+
+        // Sequence: one truck at a time; Sync: every truck at once. A truck fires salvo after salvo
+        // (12 tubes, so 24 rockets = 2 salvos, it is repaired in between) and removes itself once empty.
+        private void Run(Battery b)
+        {
+            bool sync = b.Mode == Mode.Sync;
+            for (int i = 0; i < b.Trucks.Count; i++)
+            {
+                var t = b.Trucks[i];
+                if (t.IsFiringRockets) { if (sync) continue; return; }
+                if (AmmoOf(t) <= 0)
+                {
+                    Kill(t);
+                    b.Trucks.RemoveAt(i);
+                    i--;
+                    continue;
+                }
+                if (t.IsBroken())
+                {
+                    // a salvo wears the aiming module out; put a fresh one in so the truck stays usable from the seat
+                    t.SetFlag(BaseEntity.Flags.Broken, false);
+                    var dash = Dash(t);
+                    if (dash != null && dash.inventory.IsEmpty()) dash.inventory.AddItem(ItemManager.FindItemDefinition(ModuleItem), 1);
+                }
+                if (!t.IsRealigning)
+                {
+                    Fire(t, b.Owner);
+                    b.Started.Add(t);
+                }
+                if (!sync) return;
+            }
+            if (b.Trucks.Count == 0 || AllIdleEmpty(b))
+            {
+                b.Mode = Mode.Idle;
+                b.Ammo = 0;
+                if (b.Owner != null) SendReply(b.Owner, "MLRS fertig, alle Raketen raus.");
+            }
+        }
+
+        private static bool AllIdleEmpty(Battery b)
+        {
+            foreach (var t in b.Trucks) if (t.IsFiringRockets || AmmoOf(t) > 0) return false;
+            return true;
+        }
+
+        // same as MLRS.Fire, minus the "someone sits in it" check; the rockets belong to the player so they show on his map
+        private static void Fire(MLRS t, BasePlayer owner)
+        {
+            int ammo = AmmoOf(t);
+            var tubes = (Array)Tubes.GetValue(t);
+            if (ammo <= 0 || tubes == null) return;
+            t.SetFlag(BaseEntity.Flags.Reserved6, true);
+            RadiusIndex.SetValue(t, 0);
+            NextIndex.SetValue(t, Mathf.Min(ammo - 1, tubes.Length - 1));
+            var owned = new EntityRef();
+            owned.Set(owner);
+            OwnerRef.SetValue(t, owned);
+            // a delegate equal to the one EndFiring cancels (same target, same method)
+            t.InvokeRepeating((Action)Delegate.CreateDelegate(typeof(Action), t, FireNext), 0f, 0.5f);
+        }
+
+        private static void SetTargetAll(Battery b, Vector3 target, MLRS except)
+        {
+            foreach (var t in b.Trucks)
+                if (t != except) SetTarget.Invoke(t, new object[] { target });
+            b.Target = (except ?? b.Trucks[0]).UserTargetHitPos;
+        }
+
+        // returns the count each truck ended up with (capped by the rocket box size)
+        private static int SetAmmoAll(Battery b, int count, MLRS except)
+        {
+            var def = ItemManager.FindItemDefinition(RocketItem);
+            int result = count;
+            foreach (var t in b.Trucks)
+            {
+                if (t == except) continue;
+                var box = Rockets(t);
+                if (box == null) continue;
+                int want = Mathf.Min(count, MaxRockets);
+                box.inventory.capacity = Mathf.Max(box.inventory.capacity, Mathf.CeilToInt(want / (float)def.stackable));
+                result = want;
+                box.inventory.Clear();
+                ItemManager.DoRemoves();
+                for (int left = want; left > 0; left -= def.stackable)
+                {
+                    var item = ItemManager.Create(def, Mathf.Min(left, def.stackable));
+                    if (!item.MoveToContainer(box.inventory)) item.Remove();
+                }
+            }
+            b.Ammo = except != null ? count : result;
+            return b.Ammo;
+        }
+
+        private static int AmmoOf(MLRS t)
+        {
+            var box = Rockets(t);
+            return box == null ? 0 : box.inventory.GetAmmoAmount(Rust.AmmoTypes.MLRS_ROCKET);
+        }
+
+        private static StorageContainer Rockets(MLRS t) => RocketBox.Invoke(t, null) as StorageContainer;
+        private static StorageContainer Dash(MLRS t) => DashBox.Invoke(t, null) as StorageContainer;
+
+        private static void Kill(MLRS t)
+        {
+            if (t == null || t.IsDestroyed) return;
+            // empty the boxes first so nothing drops on the ground
+            var box = Rockets(t);
+            if (box != null) box.inventory.Clear();
+            var dash = Dash(t);
+            if (dash != null) dash.inventory.Clear();
+            ItemManager.DoRemoves();
+            t.Kill();
+        }
+
+        private static void Remove(Battery b)
+        {
+            foreach (var t in b.Trucks) Kill(t);
+            b.Trucks.Clear();
+        }
+
+        private static float Dist2D(Vector3 a, Vector3 c)
+        {
+            a.y = 0f; c.y = 0f;
+            return Vector3.Distance(a, c);
+        }
+    }
+}

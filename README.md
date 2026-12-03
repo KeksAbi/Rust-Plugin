@@ -9,6 +9,7 @@ Carbon plugin and helper scripts for a private Rust **staging** build server (cr
 | `plugins/AdminChatCommands.cs` | Main admin plugin (Oxide-compatible, runs on Carbon) |
 | `plugins/FootprintTester.cs` | Save and test-place base footprints |
 | `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
+| `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks |
 | `tools/` | Compile check and level-logic test, no server needed |
 | `StartServer.example.bat` | Start script; copy to `StartServer.bat` next to `RustDedicated.exe` and set a real `rcon.password` |
 | `rcon.ps1` | Sends one console command over WebRCON, e.g. `powershell -File rcon.ps1 "server.save"` |
@@ -116,6 +117,20 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - **farm**: crops get extra plant updates (amount times as many in total, at most 10 extra per second), so they
   really go through their stages faster. They get perfect light, water, ground and temperature (the game's own
   god-plant flag) and stay ripe instead of dying. Chickens keep every need at 100% and lay eggs that much faster.
+
+## MLRS Battery (`plugins/MlrsBattery.cs`, admins)
+
+- `/mlrs spawn [1-20]` puts that many MLRS trucks side by side, 14 m in front of you, on the ground
+  (default 10; the plugin remembers your last count). Each truck gets an aiming module.
+- `/mlrs load [n]` puts n rockets in every truck (no number: 24). The rocket box is enlarged to 24,
+  so a truck fires two salvos of 12.
+- `/mlrs pos G4`, `/mlrs pos x z` or `/mlrs pos` (your own position) sets the target of every truck.
+- `/mlrs start` fires truck after truck: once a truck is empty it deletes itself and the next one fires.
+  `/mlrs start sync` fires all trucks at once.
+- `/mlrs delete` removes all your trucks.
+- Whatever you do in one truck counts for all: rockets you put in or take out, the target you set from the seat.
+  Firing from the seat starts the row (that truck first). Rockets belong to you, so they show on your map.
+- Targets closer than 200 m are out of the MLRS range; `/mlrs pos` warns about it.
 
 ## Compile check (no server needed)
 
