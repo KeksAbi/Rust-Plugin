@@ -77,7 +77,8 @@ Saving:
    the last phase. If parts from earlier phases were removed, a prompt asks whether to overwrite the earlier phases
    (`/base yes` / `/base no`, default no after 30 s: the removal then belongs to the new phase).
 3. `/base area` saves an existing base that was not recorded: hit two corners with the hammer, set the height in the
-   menu, save. On a saved base it adds only the parts that are new, as the next phase.
+   menu, then "Als Phase speichern" (or "Nur Bereich festlegen" to set the area without saving). On a base that
+   already has an area, `/base area` only says so; saving a phase is always `/base save` or the save button.
 4. Up to 10 bases per admin; `/base list`, `/base delete <name>`.
 
 Loading: `/base load <name> [phase|final] [1|2|3]` gives you the placement tool with the foundation preview (modes,
@@ -105,8 +106,9 @@ The menu (`/base`) shows each base with name, description, its newest photo, bui
 calculator (rockets, C4, satchels, explosive ammo or the cheapest mix; default satchels for phase 1, rockets later). The
 raid route is found in 3D: through walls, doors or windows on any floor, or down through roofs and floors, whichever is
 cheapest. The plan picture shows the foundation footprint with that route drawn on it (steps labelled E1, E2, ... by
-floor). "Base laden" at the bottom right gives the placement tool for a finished base; a base still being built is
-rebuilt at its own spot. While a base is being built the menu also offers tracking, photo (instant camera) and area.
+floor). "Base laden" at the bottom right swaps the phase in place when you stand at the base (the one being recorded
+or any built copy within 150 m); away from it you get the placement tool. "Phase löschen ..." picks a phase with < >
+and deletes it after a yes/no question; parts first built in that phase leave the base, later phases move up. While a base is being built the menu also offers tracking, photo (instant camera) and area.
 
 Helper parts that are built and removed again within a phase (build-out for a far external, gap tricks) stay in
 the recorded order when something built meanwhile stood within 6 m of them; the animation then builds them, the

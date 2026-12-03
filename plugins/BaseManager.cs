@@ -785,9 +785,8 @@ namespace Oxide.Plugins
             {
                 s.Selecting = false;
                 CuiHelper.DestroyUi(player, AreaUi);
-                if (!b.HasArea) StoreArea(s);   // saved before areas were stored: the box around the saved parts
-                SendReply(player, "Gespeicherter Bereich von '" + b.Name + "' wird benutzt (neuen Bereich wählen: /base area " + b.Name + " new).");
-                SavePhase(player, s, null, false);
+                if (!b.HasArea) { StoreArea(s); SaveData(); }   // saved before areas were stored: the box around the saved parts
+                SendReply(player, "'" + b.Name + "' hat schon einen Bereich, der beim Speichern benutzt wird. Speichern: /base save. Neuen Bereich wählen: /base area " + b.Name + " new.");
                 return;
             }
             s.Selecting = true;
@@ -933,7 +932,8 @@ namespace Oxide.Plugins
             UiText(ui, AreaUi, "unten -" + s.AreaDown.ToString("0.0") + " m", 11, 0.04f, 0.41f, 0.4f, 0.5f);
             UiButton(ui, AreaUi, "+", "base.ui area down 1.5", Grey, 0.42f, 0.41f, 0.68f, 0.5f);
             UiButton(ui, AreaUi, "-", "base.ui area down -1.5", Grey, 0.7f, 0.41f, 0.96f, 0.5f);
-            UiButton(ui, AreaUi, "Als Phase " + (s.Base.Phases.Count + 1) + " speichern", "base.ui area save", "0.25 0.55 0.2 1", 0.04f, 0.27f, 0.96f, 0.37f);
+            UiButton(ui, AreaUi, "Nur Bereich festlegen", "base.ui area keep", "0.2 0.45 0.6 1", 0.04f, 0.27f, 0.49f, 0.37f);
+            UiButton(ui, AreaUi, "Als Phase " + (s.Base.Phases.Count + 1) + " speichern", "base.ui area save", "0.25 0.55 0.2 1", 0.51f, 0.27f, 0.96f, 0.37f, 10);
             UiButton(ui, AreaUi, "Als Finish speichern", "base.ui area finish", "0.2 0.45 0.6 1", 0.04f, 0.15f, 0.96f, 0.25f);
             UiButton(ui, AreaUi, "Abbrechen", "base.ui area cancel", "0.5 0.2 0.2 1", 0.04f, 0.03f, 0.96f, 0.13f);
             CuiHelper.AddUi(player, ui);
@@ -953,6 +953,19 @@ namespace Oxide.Plugins
                 case "finish":
                     if (s.P1 == null) { SendReply(player, "Erst Ecke 1 setzen."); return; }
                     SavePhase(player, s, null, action == "finish");
+                    return;
+                case "keep":
+                    // only the area: stored in the base frame when the base has its anchor, else kept for the next save
+                    if (s.P1 == null) { SendReply(player, "Erst Ecke 1 setzen."); return; }
+                    CuiHelper.DestroyUi(player, AreaUi);
+                    if (s.HasAnchor)
+                    {
+                        StoreArea(s);
+                        s.Selecting = false;
+                        SaveData();
+                        SendReply(player, "Bereich von '" + s.Base.Name + "' festgelegt. Gespeichert wird erst mit /base save.");
+                    }
+                    else SendReply(player, "Bereich gemerkt, er gilt beim ersten /base save von '" + s.Base.Name + "'.");
                     return;
                 case "cancel":
                     s.Selecting = false;
@@ -1289,7 +1302,7 @@ namespace Oxide.Plugins
             SaveData();
             string next = finish ? "Base fertig, Mitschreiben beendet."
                 : s.Tracking ? "Jetzt läuft Phase " + (b.Phases.Count + 1) + " (wird mitgeschrieben)."
-                : "Nächste Phase: " + (b.Phases.Count + 1) + ". Weiterbauen, dann " + (b.HasArea ? "/base area (gleicher Bereich) oder " : "") + "/base save.";
+                : "Nächste Phase: " + (b.Phases.Count + 1) + ". Weiterbauen, dann /base save.";
             SendReply(player, "<color=#40ff40>" + b.Name + ": '" + label + "' gespeichert</color> (Phase " + b.Phases.Count + (finish ? ", fertig" : "") + "): " +
                 added + " neu, " + graded + " Upgrades, " + removed + " abgerissen" + (purge != null ? ", frühere Phasen überschrieben" : "") +
                 ". Stand: " + phase.Blocks + " Bauteile, " + phase.Deployables + " Deployables, " + phase.Tcs + " TCs.\n" + next + (finish ? "" : "\n" + PhaseHelp));
@@ -1424,9 +1437,22 @@ namespace Oxide.Plugins
                 SendReply(player, "Modus 1, 2 oder 3 (1 = ignoriert Terrain, 2 = passt Höhe an, 3 = nur eben).");
                 return;
             }
+            // at the base (the one being recorded, or any built copy near the player): swap the phase in place;
+            // away from it: the placement tool
             var s = SessionOf(player);
-            // while the base is still being built, loading previews it on its own spot; a finished base always gives the placement tool
-            if (!b.Finished && s != null && s.Base == b && s.HasAnchor && Standing(s)) { PreviewInPlace(player, s, phase); return; }
+            if (s != null && s.Base == b && s.HasAnchor && Standing(s) && Dist2D(player.transform.position, s.O) <= CopyRange) { PreviewInPlace(player, s, phase); return; }
+            var copy = FindCopy(player, b);
+            if (copy != null)
+            {
+                s = OpenSession(player, b);
+                s.O = copy.O; s.Yaw = copy.Yaw; s.HasAnchor = true;
+                s.Map.Clear(); foreach (var pair in copy.Map) s.Map[pair.Key] = pair.Value;
+                s.Groups.Clear(); foreach (var pair in copy.Groups) s.Groups[pair.Key] = pair.Value;
+                s.Pending.Clear();
+                s.Tracking = false;
+                PreviewInPlace(player, s, phase);
+                return;
+            }
             if (FootprintOf(player, b, phase) == null) { SendReply(player, "Phase " + phase + " von '" + b.Name + "' hat keine Foundation."); return; }
             var item = ItemManager.CreateByName(ToolItem, 1);
             if (item == null) { SendReply(player, "Werkzeug-Item '" + ToolItem + "' fehlt im Spiel."); return; }
@@ -1811,7 +1837,7 @@ namespace Oxide.Plugins
         private void PreviewInPlace(BasePlayer player, Session s, int phase)
         {
             var b = s.Base;
-            if (!b.Finished)
+            if (!b.Finished && s.Tracking)
             {
                 var saved = SavePhase(player, s, null, false, true);
                 if (saved == Saved.Asked) { SendReply(player, "Erst die Frage beantworten, dann die Phase nochmal laden."); return; }
@@ -2287,6 +2313,7 @@ namespace Oxide.Plugins
             public BaseRaid.Result Raid;
             public string RaidPhases;                 // sulfur of every phase with the same tool
             public bool ConfirmDelete;
+            public int PhaseDelete;                   // 0 off, 1 choosing the phase, 2 asking yes/no
         }
 
         private readonly Dictionary<string, uint> _images = new Dictionary<string, uint>();   // image key -> FileStorage crc
@@ -2408,12 +2435,31 @@ namespace Oxide.Plugins
                 UiButton(c, MainUi, "Bereich wählen", "base.ui main area", Grey, 0.48f, 0.095f, 0.59f, 0.17f, 11);
             }
 
-            if (ui.ConfirmDelete)
+            int dk = PhaseIndexOf(ui, sel);
+            if (ui.PhaseDelete == 1 && dk >= 0)
             {
-                UiButton(c, MainUi, "Wirklich löschen?", "base.ui main deleteyes", "0.7 0.15 0.1 1", 0.23f, 0.01f, 0.41f, 0.06f);
-                UiButton(c, MainUi, "Nein", "base.ui main deleteno", Grey, 0.42f, 0.01f, 0.6f, 0.06f);
+                UiButton(c, MainUi, "<", "base.ui main phaseprev", Grey, 0.23f, 0.01f, 0.26f, 0.06f);
+                UiText(c, MainUi, "Phase " + (dk + 1) + "/" + sel.Phases.Count + (string.IsNullOrEmpty(sel.Phases[dk].Name) ? "" : ": " + sel.Phases[dk].Name), 11, 0.27f, 0.01f, 0.47f, 0.06f, TextAnchor.MiddleCenter);
+                UiButton(c, MainUi, ">", "base.ui main phasenext", Grey, 0.48f, 0.01f, 0.51f, 0.06f);
+                UiButton(c, MainUi, "Phase " + (dk + 1) + " löschen", "base.ui main phasedelask", "0.45 0.18 0.15 1", 0.52f, 0.01f, 0.66f, 0.06f, 11);
+                UiButton(c, MainUi, "Abbrechen", "base.ui main phasedelno", Grey, 0.67f, 0.01f, 0.79f, 0.06f, 11);
             }
-            else UiButton(c, MainUi, "Base löschen", "base.ui main delete", "0.45 0.18 0.15 1", 0.23f, 0.01f, 0.41f, 0.06f);
+            else if (ui.PhaseDelete == 2 && dk >= 0)
+            {
+                UiText(c, MainUi, "Wirklich Phase " + (dk + 1) + " löschen? Was in ihr gebaut wurde, verschwindet aus der Base.", 10, 0.23f, 0.01f, 0.55f, 0.06f);
+                UiButton(c, MainUi, "Ja, löschen", "base.ui main phasedelyes", "0.7 0.15 0.1 1", 0.56f, 0.01f, 0.67f, 0.06f, 11);
+                UiButton(c, MainUi, "Nein", "base.ui main phasedelno", Grey, 0.68f, 0.01f, 0.79f, 0.06f, 11);
+            }
+            else
+            {
+                if (ui.ConfirmDelete)
+                {
+                    UiButton(c, MainUi, "Wirklich löschen?", "base.ui main deleteyes", "0.7 0.15 0.1 1", 0.23f, 0.01f, 0.41f, 0.06f);
+                    UiButton(c, MainUi, "Nein", "base.ui main deleteno", Grey, 0.42f, 0.01f, 0.6f, 0.06f);
+                }
+                else UiButton(c, MainUi, "Base löschen", "base.ui main delete", "0.45 0.18 0.15 1", 0.23f, 0.01f, 0.41f, 0.06f);
+                if (!ui.ConfirmDelete && dk >= 0) UiButton(c, MainUi, "Phase löschen ...", "base.ui main phasedel", "0.4 0.25 0.15 1", 0.42f, 0.01f, 0.6f, 0.06f);
+            }
 
             // bottom right: load (phases are picked afterwards in the build menu)
             if (k >= 0) UiButton(c, MainUi, "Base laden", "base.ui main load", "0.25 0.55 0.2 1", 0.8f, 0.01f, 0.99f, 0.07f, 14);
@@ -2577,6 +2623,49 @@ namespace Oxide.Plugins
             }
         }
 
+        // Delete phase k: its events go, and so does everything about parts first built in it (later upgrades or
+        // removals of them); later phases move up. Parts from earlier phases that it upgraded or removed keep
+        // their earlier state.
+        private void DeletePhase(BasePlayer player, BaseSave b, int k)
+        {
+            if (k < 0 || k >= b.Phases.Count) return;
+            var job = JobOf(player);
+            if (job != null && !job.Closed && job.Base == b) { SendReply(player, "Erst das Bauen von '" + b.Name + "' beenden (Bau-Menü schließen), dann Phase löschen."); return; }
+            int start = PhaseStart(b, k), end = b.Phases[k].End;
+            var before = new HashSet<int>(b.Events.Take(start).Select(ev => ev.E));
+            var gone = new HashSet<int>(b.Events.Skip(start).Take(end - start).Select(ev => ev.E).Where(e => !before.Contains(e)));
+            var kept = new List<Ev>();
+            var keptBefore = new int[b.Events.Count + 1];
+            for (int i = 0; i < b.Events.Count; i++)
+            {
+                keptBefore[i] = kept.Count;
+                var ev = b.Events[i];
+                if (i >= start && i < end || gone.Contains(ev.E)) continue;
+                kept.Add(ev);
+            }
+            keptBefore[b.Events.Count] = kept.Count;
+            foreach (var ph in b.Phases) ph.End = keptBefore[ph.End];
+            b.Phases.RemoveAt(k);
+            foreach (var ph in b.Phases) ph.Wires.RemoveAll(w => gone.Contains(w.From) || gone.Contains(w.To));
+            b.Events = kept;
+            var used = new HashSet<int>(kept.Select(ev => ev.E));
+            b.Ents.RemoveAll(e => !used.Contains(e.Id));
+            if (k == b.Phases.Count) b.Finished = false;     // the last phase went: the base can grow again
+            // photos are keyed by phase index: later ones move down
+            string prefix = player.userID + "|" + b.Name + "|";
+            _photos.Remove(prefix + k);
+            for (int i = k + 1; i <= b.Phases.Count; i++)
+            {
+                string photo;
+                if (_photos.TryGetValue(prefix + i, out photo)) { _photos[prefix + (i - 1)] = photo; _photos.Remove(prefix + i); }
+            }
+            foreach (var key in _images.Keys.Where(x => x.Contains(prefix)).ToList()) _images.Remove(key);
+            InvalidateCaches(b);
+            SaveData();
+            SavePhotos();
+            SendReply(player, "Phase " + (k + 1) + " von '" + b.Name + "' gelöscht" + (gone.Count > 0 ? " (" + gone.Count + " Teile aus ihr entfernt)" : "") + ". Jetzt " + b.Phases.Count + " Phasen.");
+        }
+
         private void MainAction(BasePlayer player, string action, ConsoleSystem.Arg arg)
         {
             var ui = UiOf(player);
@@ -2592,9 +2681,27 @@ namespace Oxide.Plugins
                     ui.RaidPhases = null;
                     ui.ToolChosen = false;
                     ui.ConfirmDelete = false;
+                    ui.PhaseDelete = 0;
                     break;
                 case "phase":
                     ui.Phase = arg.GetInt(2, -1);
+                    ui.Raid = null;
+                    ui.RaidPhases = null;
+                    break;
+                case "phasedel": ui.PhaseDelete = 1; break;
+                case "phaseprev":
+                case "phasenext":
+                    if (b == null || b.Phases.Count == 0) break;
+                    ui.Phase = Mathf.Clamp(PhaseIndexOf(ui, b) + (action == "phasenext" ? 1 : -1), 0, b.Phases.Count - 1);
+                    ui.Raid = null;
+                    ui.RaidPhases = null;
+                    break;
+                case "phasedelask": if (ui.PhaseDelete == 1) ui.PhaseDelete = 2; break;
+                case "phasedelno": ui.PhaseDelete = 0; break;
+                case "phasedelyes":
+                    if (ui.PhaseDelete == 2 && b != null && b.Phases.Count > 0) DeletePhase(player, b, PhaseIndexOf(ui, b));
+                    ui.PhaseDelete = 0;
+                    ui.Phase = -1;
                     ui.Raid = null;
                     ui.RaidPhases = null;
                     break;
