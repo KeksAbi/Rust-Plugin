@@ -1707,7 +1707,13 @@ namespace Oxide.Plugins
                 if (orders.Count == 0) continue;
                 state.HasCenter = true;
                 state.Enabled = true;
-                state.Center = new Vector3(candidate.x, anchor.transform.position.y, candidate.z);
+                // a base symmetric around a point has its foundation centroid exactly there; the socket candidate
+                // may be off by up to the tolerance, which would shift every copy and leave roofs hanging
+                Vector3 sum = Vector3.zero;
+                foreach (var c in centers) sum += c;
+                Vector3 exact = sum / centers.Count;
+                Vector3 chosen = Dist2D(exact, candidate) < SymmetryTolerance ? exact : candidate;
+                state.Center = new Vector3(chosen.x, anchor.transform.position.y, chosen.z);
                 state.Orders = orders;
                 state.Order = orders.Count - 1;
                 break;
@@ -2004,10 +2010,11 @@ namespace Oxide.Plugins
             return false;
         }
 
-        // same footprint centre (within 0.5 m) and roughly the same height band; a floor above or stairs on a foundation stay separate
+        // same footprint centre (within 0.5 m) and height band: a half or low wall blocks a wall (0.75-1 m apart),
+        // but a floor and the roof on the same wall tops (about 1.5 m apart) or a floor above stay separate
         private static bool SameSlot(Vector3 a, Vector3 b)
         {
-            return Dist2D(a, b) < 0.5f && Mathf.Abs(a.y - b.y) < 1.6f;
+            return Dist2D(a, b) < 0.5f && Mathf.Abs(a.y - b.y) < 1.2f;
         }
 
         // RCON-only check of the foundation geometry the symmetry relies on
