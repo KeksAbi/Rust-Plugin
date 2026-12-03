@@ -52,6 +52,23 @@ public static class BaseRaidTest
         return b;
     }
 
+    // 1x1 tower: armored walls, wood floors and a wood roof, TC on the ground. The first ceiling is at `first`
+    // (3 m, or 4.5 m with half walls on top of the ground walls), then one floor every 3 m, 5 ceilings in all
+    static List<R.Part> Tower(double first)
+    {
+        var b = new List<R.Part> { Sq("foundation", 4, 0, 0, 0) };
+        Walls(b, 0, 0, 0, 4, Plain);
+        if (first > 3.0) Walls(b, 0, 0, 3.0, 4, new[] { "wall.half", "wall.half", "wall.half", "wall.half" });
+        for (int f = 0; f < 5; f++)
+        {
+            double y = first + f * 3;
+            b.Add(Sq(f == 4 ? "roof" : "floor", 1, 0, 0, y));
+            if (f < 4) Walls(b, 0, 0, y, 4, Plain);
+        }
+        b.Add(Thing("cupboard.tool.deployed", 0, 0, 0));
+        return b;
+    }
+
     public static int Main(string[] args)
     {
         // 1) one room: rockets go through the door
@@ -166,10 +183,33 @@ public static class BaseRaidTest
         honey.Add(Thing("door.hinged.toptier", 4.5, 3, 0));
         honey.Add(Wall("wall.window", 2, -4.5, -1.5, -4.5, 1.5, 3));
         honey.Add(Thing("wall.window.bars.metal", -4.5, 4, 0));
-        byte[] png = R.PlanPng(honey, honeyPath, 16);
+        byte[] png = R.PlanPng(honey, honeyPath);
         Check(png.Length > 100 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G', "PNG signature (" + png.Length + " bytes)");
+        Check(png[18] * 256 + png[19] == R.PlanW && png[22] * 256 + png[23] == R.PlanH, "PNG has the fixed canvas size");
         if (args.Length > 0) System.IO.File.WriteAllBytes(args[0], png);
-        Check(R.PlanPng(OneByOne(), plan, 400).Length > 100, "PNG with a huge scale stays sane");
+
+        // 9) TC under 5 wood ceilings, armored walls on every floor: in through the roof and down (5 x 2 rockets beats 15)
+        r = R.Solve(Tower(3.0), R.Tool.Rocket);
+        Check(r.Ok && Use(r, "rocket") == 10 && r.Steps.Count == 5, "tower: down through roof and 4 floors, 10 rockets (" + r.Sulfur + ", " + r.Steps.Count + " steps)");
+        Check(r.Ok && r.Steps[0].Label.StartsWith("E6"), "tower: first step on the top (E6): " + (r.Ok ? r.Steps[0].Label : r.Error));
+        // 10) same with a 4.5 m ceiling over the ground floor (half wall stack): still closed, not open to the sky
+        var half = Tower(4.5);
+        r = R.Solve(half, R.Tool.Rocket);
+        Check(r.Ok && Use(r, "rocket") == 10, "tower with 4.5 m ceiling: still 10 rockets, no free way in (" + r.Sulfur + ")");
+        if (args.Length > 0) System.IO.File.WriteAllBytes(args[0].Replace(".png", "_tower.png"), R.PlanPng(half, r.Steps.ConvertAll(s => s.Part)));
+
+        // 11) helpers: a foundation chain out to an external wall, then the chain removed again
+        //     ids 1-3 chain (3 m apart), 4 external at its end, 5 a wrong wall placed and removed alone, 6 a far helper
+        var pos = new Dictionary<int, double[]>();
+        pos[1] = new double[] { 3, 0, 0 }; pos[2] = new double[] { 6, 0, 0 }; pos[3] = new double[] { 9, 0, 0 };
+        pos[4] = new double[] { 11, 0, 0 }; pos[5] = new double[] { 0, 0, 1.5 }; pos[6] = new double[] { -30, 0, 0 };
+        var ids = new List<int> { 1, 2, 3, 4, 3, 2, 1, 5, 5, 6, 7, 6 };
+        var types = new List<int> { 0, 0, 0, 0, 2, 2, 2, 0, 2, 0, 0, 2 };
+        pos[7] = new double[] { 0, 0, 3 };
+        var keep = Host.Timeline.NeededHelpers(ids, types, pos, new HashSet<int> { 1, 2, 3, 5, 6 }, 6.0);
+        Check(keep.Contains(1) && keep.Contains(2) && keep.Contains(3), "helper chain to an external is kept (" + string.Join(",", new List<int>(keep).ConvertAll(x => x.ToString()).ToArray()) + ")");
+        Check(!keep.Contains(5), "place + delete with nothing built meanwhile is dropped");
+        Check(!keep.Contains(6), "helper far from what was built meanwhile is dropped");
 
         Console.WriteLine(failures == 0 ? "ALL PASS" : failures + " FAILED");
         return failures == 0 ? 0 : 1;

@@ -192,6 +192,31 @@
             return -1;
         }
 
+        // which side of the edge line a point is on (sign only)
+        static double Side(Edge e, double[] p) { return Math.Sign((e.Bx - e.Ax) * (p[1] - e.Az) - (e.Bz - e.Az) * (p[0] - e.Ax)); }
+
+        // all edges on the line a-b with a height in ylo..yhi, closest to ylo first
+        static List<int> FindEdges(Model m, double ylo, double yhi, double ax, double az, double bx, double bz)
+        {
+            var found = new List<int>();
+            long gx = (long)Math.Round((ax + bx) / 2), gz = (long)Math.Round((az + bz) / 2);
+            for (long gy = (long)Math.Floor(ylo / Level) - 1; gy <= (long)Math.Ceiling(yhi / Level) + 1; gy++)
+                for (long dx = -1; dx <= 1; dx++)
+                    for (long dz = -1; dz <= 1; dz++)
+                    {
+                        List<int> list;
+                        if (!m.Grid.TryGetValue(Key(gx + dx, gy, gz + dz), out list)) continue;
+                        foreach (int i in list)
+                        {
+                            Edge e = m.Edges[i];
+                            if (e.Y < ylo || e.Y > yhi || found.Contains(i)) continue;
+                            if ((Near(e.Ax, e.Az, ax, az) && Near(e.Bx, e.Bz, bx, bz)) || (Near(e.Ax, e.Az, bx, bz) && Near(e.Bx, e.Bz, ax, az))) found.Add(i);
+                        }
+                    }
+            found.Sort((x, y) => m.Edges[x].Y.CompareTo(m.Edges[y].Y));
+            return found;
+        }
+
         static Model Build(IList<Part> parts)
         {
             var m = new Model();
@@ -225,14 +250,31 @@
                 }
                 m.CellEdges.Add(mine);
             }
+            // a wall blocks every floor edge on its line from its bottom up to 2 m higher (half-height floors too)
             for (int i = 0; i < parts.Count; i++)
             {
                 Part p = parts[i];
                 if (p.Short == null || !WallKinds.Contains(p.Short)) continue;
-                int e = FindEdge(m, p.Y, p.Ax, p.Az, p.Bx, p.Bz);
-                if (e < 0) continue; // wall with no floor next to it: not part of any cell
-                m.Edges[e].Walls.Add(i);
-                m.WallEdge[i] = e;
+                var found = FindEdges(m, p.Y - 0.3, p.Y + 2.0, p.Ax, p.Az, p.Bx, p.Bz);
+                if (found.Count == 0) continue; // wall with no floor next to it: not part of any cell
+                foreach (int e in found) m.Edges[e].Walls.Add(i);
+                m.WallEdge[i] = found[0];
+            }
+            // open edges of floors at different heights on the same line (a half step) lead into each other, not outside
+            for (int a = 0; a < m.Edges.Count; a++)
+            {
+                Edge ea = m.Edges[a];
+                if (ea.R >= 0) continue;
+                foreach (int b in FindEdges(m, ea.Y - 1.6, ea.Y + 1.6, ea.Ax, ea.Az, ea.Bx, ea.Bz))
+                {
+                    Edge eb = m.Edges[b];
+                    if (b == a || eb.R >= 0 || eb.L == ea.L) continue;
+                    if (Side(ea, m.Center[ea.L]) * Side(ea, m.Center[eb.L]) >= 0) continue; // stacked, not side by side
+                    ea.R = eb.L; eb.R = ea.L;
+                    foreach (int w in eb.Walls) if (!ea.Walls.Contains(w)) ea.Walls.Add(w);
+                    eb.Walls = new List<int>(ea.Walls);
+                    break;
+                }
             }
             // inserts snap to the nearest matching host on the same level (< 1.6 m)
             for (int i = 0; i < parts.Count; i++)
@@ -330,14 +372,16 @@
                     if (other < 0) // attacker stands outside: mirror the cell centre across the edge
                         adj[0].Add(new Link { To = c + 1, Edge = ei, Px = e.Ax + e.Bx - cx, Pz = e.Az + e.Bz - cz });
                 }
-                // the cell straight above (same shape, one wall height up)
+                // the ceiling: lowest floor-like piece over this cell, 0.5 to 4.6 m up (a half wall stack is 4.5 m), any shape
                 // ponytail: O(cells^2) scan, fine for a few thousand cells; use the edge grid if bases get bigger
                 Part f = parts[m.Cells[c]];
                 int above = -1;
                 for (int u = 0; u < n; u++)
                 {
                     Part g = parts[m.Cells[u]];
-                    if (Math.Abs(g.Y - f.Y - Level) < 0.3 && g.Poly.Length == f.Poly.Length && Dist(m.Center[u][0], m.Center[u][1], cx, cz) < 0.3) { above = u; break; }
+                    double dy = g.Y - f.Y;
+                    if (dy < 0.5 || dy > 4.6 || (above >= 0 && g.Y >= parts[m.Cells[above]].Y)) continue;
+                    if (Inside(g.Poly, cx, cz) || Inside(f.Poly, m.Center[u][0], m.Center[u][1])) above = u;
                 }
                 if (above < 0) { adj[c + 1].Add(new Link { To = 0 }); adj[0].Add(new Link { To = c + 1 }); } // open roof
                 else if (!parts[m.Cells[above]].Short.StartsWith("foundation"))
@@ -391,6 +435,9 @@
                         res.Total[kv.Key] = have + kv.Value;
                     }
                 }
+            // floor of every step for the step list (inserts count on their wall or floor frame)
+            var levels = Levels(parts, m);
+            foreach (Step s in res.Steps) s.Label = "E" + (LevelOf(levels, parts[HostOf(m, s.Part)].Y) + 1) + " " + s.Label;
             res.Ok = true;
             return res;
         }
@@ -436,109 +483,173 @@
         // ---- plan PNG ----
         static readonly byte[][] Fill = { C(236, 222, 200), C(232, 214, 186), C(220, 220, 220), C(185, 185, 190), C(180, 192, 212) };
         static readonly byte[][] Line = { C(170, 140, 90), C(150, 105, 55), C(110, 110, 110), C(55, 55, 60), C(55, 75, 120) };
-        static readonly byte[] InsertCol = C(255, 140, 0), Hi = C(225, 0, 0), Tc = C(0, 160, 80), Ink = C(255, 255, 255), Border = C(200, 200, 200), Bg = C(255, 255, 255), CellLine = C(160, 160, 160);
+        static readonly byte[] InsertCol = C(255, 140, 0), Hi = C(225, 0, 0), HiFill = C(255, 175, 175), FloorBox = C(90, 90, 95), Tc = C(0, 160, 80), Ink = C(255, 255, 255), Border = C(200, 200, 200), Bg = C(255, 255, 255), CellLine = C(160, 160, 160);
         static byte[] C(int r, int g, int b) { return new[] { (byte)r, (byte)g, (byte)b }; }
 
-        public static byte[] PlanPng(IList<Part> parts, IList<int> highlight, int cellPixels)
+        // Canvas of the plan picture. The UI box has about this aspect on a 16:9 screen, so the base keeps
+        // its true proportions instead of being stretched.
+        public const int PlanW = 960, PlanH = 660;
+
+        // floor heights, lowest first: heights less than 2 m apart count as one floor (half-height steps join the floor below)
+        static List<double> Levels(IList<Part> parts, Model m)
+        {
+            var ys = new List<double>();
+            foreach (int c in m.Cells) ys.Add(parts[c].Y);
+            ys.Sort();
+            var levels = new List<double>();
+            foreach (double y in ys) if (levels.Count == 0 || y - levels[levels.Count - 1] > 2.0) levels.Add(y);
+            if (levels.Count == 0) levels.Add(0);
+            return levels;
+        }
+
+        static int LevelOf(List<double> levels, double y)
+        {
+            int best = 0;
+            for (int i = 0; i < levels.Count; i++) if (levels[i] <= y + 0.5) best = i;
+            return best;
+        }
+
+        // the part an insert (door, window, hatch) sits in; the part itself otherwise
+        static int HostOf(Model m, int part)
+        {
+            foreach (var kv in m.Ins) if (kv.Value.Contains(part)) return kv.Key;
+            return part;
+        }
+
+        // The foundation footprint (ground floor with its walls, doors and windows), seen from above, with the
+        // whole raid path on top: steps on upper floors are drawn where they are in x/z; the step list names their floor.
+        public static byte[] PlanPng(IList<Part> parts, IList<int> highlight)
         {
             Model m = Build(parts);
-            var hi = new HashSet<int>(highlight ?? new int[0]);
-            var spot = new Dictionary<int, double[]>();   // part -> pixel spot for its step number
+            var steps = highlight ?? new int[0];
+            var levels = Levels(parts, m);
 
-            // levels = distinct floor heights, lowest first
-            var levels = new List<double>();
+            // frame: the footprint plus every raid step (upper floors may stick out)
             double minX = double.MaxValue, maxX = double.MinValue, minZ = double.MaxValue, maxZ = double.MinValue;
+            Action<double, double> grow = (x, z) => { minX = Math.Min(minX, x); maxX = Math.Max(maxX, x); minZ = Math.Min(minZ, z); maxZ = Math.Max(maxZ, z); };
             foreach (int c in m.Cells)
+                if (LevelOf(levels, parts[c].Y) == 0)
+                    for (int j = 0; j < parts[c].Poly.Length; j += 2) grow(parts[c].Poly[j], parts[c].Poly[j + 1]);
+            foreach (int part in steps)
             {
-                Part f = parts[c];
-                if (!levels.Exists(y => Math.Abs(y - f.Y) < 0.3)) levels.Add(f.Y);
-                for (int j = 0; j < f.Poly.Length; j += 2)
-                {
-                    minX = Math.Min(minX, f.Poly[j]); maxX = Math.Max(maxX, f.Poly[j]);
-                    minZ = Math.Min(minZ, f.Poly[j + 1]); maxZ = Math.Max(maxZ, f.Poly[j + 1]);
-                }
+                Part host = parts[HostOf(m, part)];
+                if (host.Poly != null) for (int j = 0; j < host.Poly.Length; j += 2) grow(host.Poly[j], host.Poly[j + 1]);
+                else { grow(host.Ax, host.Az); grow(host.Bx, host.Bz); }
             }
-            levels.Sort();
-            if (levels.Count == 0) { levels.Add(0); minX = minZ = -1; maxX = maxZ = 1; }
+            if (minX > maxX) { minX = minZ = -1; maxX = maxZ = 1; }
 
             const double margin = 1.5;
             double spanX = maxX - minX + 2 * margin, spanZ = maxZ - minZ + 2 * margin;
-            double s = Math.Max(1, cellPixels);
-            s = Math.Min(s, 1024 / (spanX * levels.Count));
-            s = Math.Min(s, 1024 / spanZ);
-            int panelW = Math.Max(1, (int)(spanX * s)), w = panelW * levels.Count, h = Math.Max(1, (int)(spanZ * s));
+            double s = Math.Min(PlanW / spanX, PlanH / spanZ);
+            double ox = (PlanW - spanX * s) / 2, oy = (PlanH - spanZ * s) / 2;
+            Func<double, double> px = x => ox + (x - minX + margin) * s;
+            Func<double, double> py = z => oy + (maxZ + margin - z) * s;
+            int w = PlanW, h = PlanH;
             var img = new byte[w * h * 3];
             for (int i = 0; i < img.Length; i += 3) { img[i] = Bg[0]; img[i + 1] = Bg[1]; img[i + 2] = Bg[2]; }
-
-            Func<double, int> levelOf = y =>
+            double wallTh = Math.Max(3, 0.35 * s);
+            Func<Part, double[]> poly = f =>
             {
-                int best = 0;
-                for (int i = 0; i < levels.Count; i++) if (levels[i] <= y + 0.5) best = i;
-                return best;
+                var pts = new double[f.Poly.Length];
+                for (int j = 0; j < pts.Length; j += 2) { pts[j] = px(f.Poly[j]); pts[j + 1] = py(f.Poly[j + 1]); }
+                return pts;
             };
-            Func<int, double, double> px = (lv, x) => lv * panelW + (x - minX + margin) * s;
-            Func<double, double> py = z => (maxZ + margin - z) * s;
-            double wallTh = Math.Max(2, 0.3 * s);
+            Action<Part, double, byte[]> mark = (host, th, col) =>
+            {
+                foreach (double[] g in InsertMark(host)) Seg(img, w, h, px(g[0]), py(g[1]), px(g[2]), py(g[3]), th, col);
+            };
 
-            for (int lv = 1; lv < levels.Count; lv++) Seg(img, w, h, lv * panelW, 0, lv * panelW, h, 1, Border);
-
+            // ground floor: cells, walls, doors and windows
             foreach (int c in m.Cells)
             {
                 Part f = parts[c];
-                int lv = levelOf(f.Y);
-                var pts = new double[f.Poly.Length];
-                for (int j = 0; j < pts.Length; j += 2) { pts[j] = px(lv, f.Poly[j]); pts[j + 1] = py(f.Poly[j + 1]); }
-                FillPoly(img, w, h, pts, hi.Contains(c) ? Hi : IsFrame(f.Short) ? Bg : Fill[G(f)]);
-                spot[c] = new[] { px(lv, Centroid(f, 0)), py(Centroid(f, 1)) };
+                if (LevelOf(levels, f.Y) != 0) continue;
+                var pts = poly(f);
+                FillPoly(img, w, h, pts, IsFrame(f.Short) ? Bg : Fill[G(f)]);
                 for (int j = 0; j < pts.Length; j += 2)
                     Seg(img, w, h, pts[j], pts[j + 1], pts[(j + 2) % pts.Length], pts[(j + 3) % pts.Length], 1, CellLine);
             }
             foreach (int wi in m.WallEdge.Keys)
             {
                 Part p = parts[wi];
-                int lv = levelOf(p.Y);
+                if (LevelOf(levels, p.Y) != 0) continue;
                 double th = p.Short == "wall.half" || p.Short == "wall.low" ? wallTh * 0.5 : wallTh;
-                Seg(img, w, h, px(lv, p.Ax), py(p.Az), px(lv, p.Bx), py(p.Bz), hi.Contains(wi) ? th * 1.8 : th, hi.Contains(wi) ? Hi : Line[G(p)]);
-                spot[wi] = new[] { (px(lv, p.Ax) + px(lv, p.Bx)) / 2, (py(p.Az) + py(p.Bz)) / 2 };
+                Seg(img, w, h, px(p.Ax), py(p.Az), px(p.Bx), py(p.Bz), th, Line[G(p)]);
             }
-            foreach (var kv in m.Ins)
-                foreach (int i in kv.Value)
+            foreach (int hostIdx in m.Ins.Keys)
+                if (LevelOf(levels, parts[hostIdx].Y) == 0) mark(parts[hostIdx], wallTh * 1.5, InsertCol);
+
+            // raid path on any floor: the hit pieces in red, a thick red line from step to step and on to the TC
+            var path = new List<double[]>();
+            foreach (int part in steps)
+            {
+                int hostIdx = HostOf(m, part);
+                Part host = parts[hostIdx];
+                bool insert = hostIdx != part;
+                if (host.Poly != null && host.Poly.Length >= 6)
                 {
-                    Part host = parts[kv.Key], p = parts[i];
-                    byte[] col = hi.Contains(i) ? Hi : InsertCol;
-                    int lv = levelOf(host.Y);
-                    if (FloorKinds.Contains(host.Short))
-                    {
-                        double cx = px(lv, Centroid(host, 0)), cz = py(Centroid(host, 1)), r = 0.6 * s;
-                        FillPoly(img, w, h, new[] { cx - r, cz - r, cx + r, cz - r, cx + r, cz + r, cx - r, cz + r }, col);
-                        spot[i] = new[] { cx, cz };
-                    }
+                    if (insert) mark(host, wallTh * 1.6, Hi);
                     else
                     {
-                        // middle half of the wall line
-                        double ax = host.Ax + (host.Bx - host.Ax) * 0.25, az = host.Az + (host.Bz - host.Az) * 0.25;
-                        double bx = host.Ax + (host.Bx - host.Ax) * 0.75, bz = host.Az + (host.Bz - host.Az) * 0.75;
-                        Seg(img, w, h, px(lv, ax), py(az), px(lv, bx), py(bz), hi.Contains(i) ? wallTh * 1.2 : wallTh * 0.7, col);
-                        spot[i] = new[] { (px(lv, ax) + px(lv, bx)) / 2, (py(az) + py(bz)) / 2 };
+                        var pts = poly(host);
+                        for (int j = 0; j < pts.Length; j += 2)
+                            Seg(img, w, h, pts[j], pts[j + 1], pts[(j + 2) % pts.Length], pts[(j + 3) % pts.Length], wallTh, Hi);
                     }
+                    path.Add(new[] { px(Centroid(host, 0)), py(Centroid(host, 1)) });
                 }
+                else
+                {
+                    if (insert) mark(host, wallTh * 1.6, Hi);
+                    else Seg(img, w, h, px(host.Ax), py(host.Az), px(host.Bx), py(host.Bz), wallTh * 1.6, Hi);
+                    path.Add(new[] { px((host.Ax + host.Bx) / 2), py((host.Az + host.Bz) / 2) });
+                }
+            }
+            int numbered = path.Count;
+            if (path.Count > 0 && m.Tcs.Count > 0) path.Add(new[] { px(parts[m.Tcs[0]].X), py(parts[m.Tcs[0]].Z) });
+            double pathTh = Math.Max(6, 0.3 * s);
+            for (int i = 1; i < path.Count; i++) Seg(img, w, h, path[i - 1][0], path[i - 1][1], path[i][0], path[i][1], pathTh, Hi);
+
+            // TC: big green dot with a white ring
             foreach (int t in m.Tcs)
             {
-                Part p = parts[t];
-                double r = Math.Max(2, 0.4 * s);
-                Seg(img, w, h, px(levelOf(p.Y), p.X), py(p.Z), px(levelOf(p.Y), p.X), py(p.Z), 2 * r, Tc);
+                double r = Math.Max(12, 0.5 * s), x = px(parts[t].X), y = py(parts[t].Z);
+                Seg(img, w, h, x, y, x, y, 2 * r + 8, Ink);
+                Seg(img, w, h, x, y, x, y, 2 * r, Tc);
             }
-            // step numbers in raid order: white on red
-            int k = Math.Max(2, (int)Math.Round(s / 6)), n = 0;
-            var numbered = new HashSet<int>();
-            foreach (int part in highlight ?? new int[0])
+
+            // step numbers in raid order: white on red with a white ring. Steps stacked on one spot
+            // (a roof over several floors) are moved apart so every number stays readable.
+            int k = Math.Max(5, Math.Min(7, (int)Math.Round(s / 8)));
+            var used = new List<double[]>();
+            for (int i = 0; i < numbered; i++)
             {
-                n++;
-                double[] at;
-                if (!numbered.Add(part) || !spot.TryGetValue(part, out at)) continue;
-                Number(img, w, h, n, (int)at[0], (int)at[1], k);
+                double x = path[i][0], y = path[i][1];
+                for (int tries = 0; tries < 20; tries++)
+                {
+                    bool clash = false;
+                    foreach (double[] u in used) if (Math.Abs(u[0] - x) < 6 * k && Math.Abs(u[1] - y) < 8 * k) clash = true;
+                    if (!clash) break;
+                    y += 8 * k;
+                }
+                used.Add(new[] { x, y });
+                Number(img, w, h, i + 1, (int)x, (int)y, k, Hi);
             }
             return Png(img, w, h);
+        }
+
+        // where a door/window/hatch is drawn (x,z segments): middle half of its wall, or a cross on its floor frame
+        static List<double[]> InsertMark(Part host)
+        {
+            var list = new List<double[]>();
+            if (host.Poly != null && host.Poly.Length >= 6)
+            {
+                double cx = Centroid(host, 0), cz = Centroid(host, 1), r = 0.6;
+                list.Add(new[] { cx - r, cz, cx + r, cz });
+                list.Add(new[] { cx, cz - r, cx, cz + r });
+            }
+            else
+                list.Add(new[] { host.Ax + (host.Bx - host.Ax) * 0.25, host.Az + (host.Bz - host.Az) * 0.25, host.Ax + (host.Bx - host.Ax) * 0.75, host.Az + (host.Bz - host.Az) * 0.75 });
+            return list;
         }
 
         // 3x5 bitmap digits, one row per string, '#' = ink
@@ -548,14 +659,15 @@
             "####..###..####", "####..####.####", "###..#..#..#..#", "####.#####.####", "####.####..####"
         };
 
-        // a number centred on x,y: red box, white digits, k pixels per font pixel
-        static void Number(byte[] img, int w, int h, int value, int x, int y, int k)
+        // a number centred on x,y: box in the given colour with a white ring, white digits, k pixels per font pixel
+        static void Number(byte[] img, int w, int h, int value, int x, int y, int k, byte[] box)
         {
             string text = value.ToString();
-            int tw = text.Length * 4 * k - k, th = 5 * k, x0 = x - tw / 2, y0 = y - th / 2;
-            for (int yy = y0 - k; yy < y0 + th + k; yy++)
-                for (int xx = x0 - k; xx < x0 + tw + k; xx++)
-                    if (xx >= 0 && yy >= 0 && xx < w && yy < h) Set(img, w, xx, yy, Hi);
+            int tw = text.Length * 4 * k - k, th = 5 * k, x0 = x - tw / 2, y0 = y - th / 2, ring = Math.Max(2, k / 2);
+            for (int yy = y0 - k - ring; yy < y0 + th + k + ring; yy++)
+                for (int xx = x0 - k - ring; xx < x0 + tw + k + ring; xx++)
+                    if (xx >= 0 && yy >= 0 && xx < w && yy < h)
+                        Set(img, w, xx, yy, yy < y0 - k || yy >= y0 + th + k || xx < x0 - k || xx >= x0 + tw + k ? Ink : box);
             for (int c = 0; c < text.Length; c++)
             {
                 string d = Digits[text[c] - '0'];
@@ -642,6 +754,50 @@
             var tail = new byte[4];
             BE(tail, 0, crc ^ 0xFFFFFFFF);
             s.Write(head, 0, 8); s.Write(data, 0, data.Length); s.Write(tail, 0, 4);
+        }
+    }
+    // Parts built and removed again inside one phase: helpers (build-out for a far external, gap tricks, ...).
+    // A helper stays in the timeline when a part built while it stood is within reach of it (socket, standing on
+    // it, or built from it) and that part stays itself: a kept part, or another needed helper (chains count
+    // through each other). Everything else is dropped. When in doubt a helper is kept: reach is generous.
+    public static class Timeline
+    {
+        // ids/types: the phase's events in order (type 0 built, 1 graded, 2 removed); pos: base-frame position per id;
+        // temp: ids built and gone again within the phase. Returns the temp ids to keep.
+        public static HashSet<int> NeededHelpers(IList<int> ids, IList<int> types, Dictionary<int, double[]> pos, HashSet<int> temp, double reach)
+        {
+            var first = new Dictionary<int, int>();
+            var gone = new Dictionary<int, int>();
+            for (int i = 0; i < ids.Count; i++)
+            {
+                if (!temp.Contains(ids[i])) continue;
+                if (types[i] == 0 && !first.ContainsKey(ids[i])) first[ids[i]] = i;
+                if (types[i] == 2) gone[ids[i]] = i;
+            }
+            var needed = new HashSet<int>();
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                foreach (int h in temp)
+                {
+                    int from, to;
+                    if (needed.Contains(h) || !first.TryGetValue(h, out from) || !gone.TryGetValue(h, out to) || !pos.ContainsKey(h)) continue;
+                    for (int i = from + 1; i < to; i++)
+                    {
+                        int x = ids[i];
+                        if (types[i] != 0 || x == h || !pos.ContainsKey(x)) continue;
+                        if (temp.Contains(x) && !needed.Contains(x)) continue;
+                        double[] a = pos[h], b = pos[x];
+                        double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+                        if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+                        needed.Add(h);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            return needed;
         }
     }
     // </baseraid>

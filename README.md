@@ -77,19 +77,47 @@ Saving:
    the last phase. If parts from earlier phases were removed, a prompt asks whether to overwrite the earlier phases
    (`/base yes` / `/base no`, default no after 30 s: the removal then belongs to the new phase).
 3. `/base area` saves an existing base that was not recorded: hit two corners with the hammer, set the height in the
-   menu, save. On a saved base it adds only the parts that are new, as the next phase.
+   menu, then "Als Phase speichern" (or "Nur Bereich festlegen" to set the area without saving). On a base that
+   already has an area, `/base area` only says so; saving a phase is always `/base save` or the save button.
 4. Up to 10 bases per admin; `/base list`, `/base delete <name>`.
 
 Loading: `/base load <name> [phase|final] [1|2|3]` gives you the placement tool with the foundation preview (modes,
 snap, lock, middle-mouse menu as before). Left click builds the chosen phase animated, `/base speed` sets parts per
-second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, build everything, and
-real or fake materials. Fake materials paint every part in container colours: green = just built, yellow = this
-phase, blue = earlier phases. Loaded parts never collapse.
+second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, "Phase neu laden"
+(`/base redo`: rebuild the current phase from its start), build everything, power always on, crops grown, and real or
+fake materials, and "Roof X-Ray" (far right, on by default): roofs and the highest floors of the base being
+built are left out (and removed if already there), so you can watch the inside being built. They stay in the
+plan and are placed again (with anything that fell with them), lowest first with their grade, when you switch it off,
+the last phase is done, you close the build menu, restore,
+disconnect or the plugin unloads. Trees, ore nodes, wood piles, collectibles and loot barrels in the footprint do not block:
+the preview marks them orange ("weg") and they are removed before the base is built (menu "Hindernisse entfernen",
+default on). Roads, no-build zones, buildings and map props still block. Foundations above low ground get stacked
+foundations underneath (blue, "+N Unterbau"). Where every edge can take a half wall (no neighbour foundation at base
+level and no terrain in the way), a sandwich is used instead (orange): the foundation goes one half wall lower, half
+walls stand on its edges and a floor on them carries the base. A sandwich counts as underground in the snap limit. The underground limit holds for every foundation on its own:
+one over it is red, also one that carries nothing ("versenkt"), one completely under the ground shows "ganz im Boden", and a snap spot with such a foundation never counts as fitting.
 
-The menu (`/base`) lists your bases with description, floor plan, a photo per phase (the Foto button gives you an instant
-camera; your next photo becomes the picture), build cost, upkeep and TC count per phase, and a raid calculator (rockets, C4,
-satchels, explosive ammo or the cheapest mix; default satchels for phase 1, rockets later). Options per base: power
-always on, crops grown when loaded.
+`/base snap` (or `/build snap`, or "Snap-Suche" in the tool menu) opens the snap menu. It lists the search conditions,
+each with a short German explanation: how much may be in the ground, stability (must hold or don't care), sandwich
+allowed, raising (stacked foundations) allowed, and search radius in metres (default 60). "Suche starten" searches
+in rings outward from where you stand, tries every rotation (every 30 degrees), shows progress ("120/800 Plätze
+geprüft") and stops once 3 spots meet every condition or at the radius. The best 3 spots are listed; < and > switch
+the locked preview between them, "Hier bauen" builds the chosen one. Fake materials paint every part in container colours: green = just built, yellow = this
+phase, blue = upgraded in this phase, red = an upgrade of this phase that goes down a grade (cannot be done), grey (plain
+sheet metal) = earlier phases. Loaded parts never collapse.
+
+The menu (`/base`) shows each base with name, description, its newest photo, build cost, upkeep and TC count, and a raid
+calculator (rockets, C4, satchels, explosive ammo or the cheapest mix; default satchels for phase 1, rockets later). The
+raid route is found in 3D: through walls, doors or windows on any floor, or down through roofs and floors, whichever is
+cheapest. The plan picture shows the foundation footprint with that route drawn on it (steps labelled E1, E2, ... by
+floor). "Base laden" at the bottom right swaps the phase in place when you stand at the base (the one being recorded
+or any built copy within 150 m); away from it you get the placement tool. "Phase löschen ..." picks a phase with < >
+and deletes it after a yes/no question; parts first built in that phase leave the base, later phases move up. While a base is being built the menu also offers tracking, photo (instant camera) and area.
+
+Helper parts that are built and removed again within a phase (build-out for a far external, gap tricks) stay in
+the recorded order when something built meanwhile stood within 6 m of them; the animation then builds them, the
+parts that needed them, and removes them again. Other build-and-remove pairs are dropped. AdminChatCommands'
+`/clear` cancels a running `/base start` recording (a base with no saved phase is discarded).
 
 Saves are in `carbon/data/BaseManager.json` (photos in `BaseManager_photos.json`).
 `powershell -File tools/test-footlevels.ps1` checks the terrain level logic and `tools/test-baseraid.ps1` the raid
