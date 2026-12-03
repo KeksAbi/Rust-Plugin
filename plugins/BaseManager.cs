@@ -1371,8 +1371,6 @@ namespace Oxide.Plugins
             var b = FindBase(player, rest);
             if (b == null || b.Phases.Count == 0) return null;
             var fp = FootprintOf(player, b, Mathf.Clamp(phase, 1, b.Phases.Count));
-            // a base with walls on its foundations has to stay rigid: mode 2 would move foundations apart
-            if (fp != null && fp.Rigid && mode == 2) mode = 3;
             return fp;
         }
 
@@ -2554,6 +2552,7 @@ namespace Oxide.Plugins
             public List<BaseEntity> Obstacles = new List<BaseEntity>(); // removable things in the way (cleared on build)
             public int[] Supports;                     // per foundation: stacked foundations underneath (low ground)
             public bool[] Sunk;                        // per foundation: deeper in the ground than the tolerance, allowed
+            public int Near;                           // foundations within NoBuildWarn of a no-build zone or road
         }
 
         private bool AimPoint(BasePlayer player, out Vector3 point)
@@ -2647,8 +2646,10 @@ namespace Oxide.Plugins
                 plan.Status = FootLevels.Status.Forced;
             }
             else if (mode == 1) plan.Status = FootLevels.Status.Free;
-            else if (mode == 3)
+            else if (mode == 3 || fp.Rigid)
             {
+                // one height for the whole base (walls on foundations must not be pulled apart); low ground is
+                // filled with stacked foundations below, so mode 2 still raises where the terrain drops
                 height = FootLevels.BaseHeight(grounds, tops, tolerance, fp.Foundations.Select(f => f.Sink).ToArray());
                 plan.Status = FootLevels.Status.Flat;
             }
@@ -2669,8 +2670,9 @@ namespace Oxide.Plugins
                 plan.Supports[i] = FootLevels.Supports(grounds[i], top);
                 plan.Sunk[i] = buried > tolerance + 0.0001f && p.Sink;
                 string why = buried > tolerance + 0.0001f && !p.Sink ? "zu tief " + Mathf.RoundToInt(buried * 100f) + "%" : null;
-                string blocker = InNoBuildZone(pivot, q, p) ? "No-Build-Zone" : null;
+                string blocker = NoBuild(player, pivot, q, p, 0f);
                 if (blocker == null && mode != 1 && snap == null && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) blocker = "schon bebaut";
+                if (blocker == null && NoBuild(player, pivot, q, p, NoBuildWarn) != null) plan.Near++;
                 if (blocker != null)
                 {
                     why = blocker;
@@ -2766,11 +2768,32 @@ namespace Oxide.Plugins
             return false;
         }
 
-        // the game's no-build volumes (monuments, roads, ...)
-        private bool InNoBuildZone(Vector3 pivot, Quaternion q, Piece p)
+        // The game's own placement rules for one foundation, grown by margin (early warning):
+        // no-build volumes over the whole foundation box (monuments, ...), roads and rails like
+        // Construction.TestPlacingCloseToRoad (centre and corners, radius shrinks with height over the
+        // terrain), and someone else's cupboard. Colliders of removable things (trees, nodes) never count.
+        private string NoBuild(BasePlayer player, Vector3 pivot, Quaternion q, Piece p, float margin)
         {
-            return Physics.CheckSphere(pivot + q * new Vector3(0f, p.Top - 0.5f, 0f), 1.4f, _noBuildMask, QueryTriggerInteraction.Collide);
+            float half = 0f;
+            for (int c = 0; c + 1 < p.Corners.Count; c += 2) half = Mathf.Max(half, Mathf.Abs(p.Corners[c]), Mathf.Abs(p.Corners[c + 1]));
+            Vector3 centre = pivot + q * new Vector3(0f, p.Top - 1.5f, 0f);
+            int hits = Physics.OverlapBoxNonAlloc(centre, new Vector3(half + margin, 1.5f + margin, half + margin), _noBuildBuffer, q, _noBuildMask, QueryTriggerInteraction.Collide);
+            for (int h = 0; h < hits; h++)
+                if (!Removable(_noBuildBuffer[h].gameObject.ToBaseEntity())) return "No-Build-Zone";
+            var topo = TerrainMeta.TopologyMap;
+            float over = Mathf.Abs(TerrainMeta.HeightMap.GetHeight(pivot) - (pivot.y + p.Top));
+            if (topo != null && over < 9f)
+            {
+                float radius = Mathf.Lerp(3f, 0f, over / 9f) + margin;
+                int mask = topo.GetTopology(pivot, radius);
+                for (int c = 0; c + 1 < p.Corners.Count; c += 2) mask |= topo.GetTopology(pivot + q * new Vector3(p.Corners[c], 0f, p.Corners[c + 1]), radius);
+                if ((mask & (TerrainTopology.ROAD | TerrainTopology.RAIL)) != 0) return "Straße";
+            }
+            if (margin == 0f && player != null && player.IsBuildingBlocked(pivot, q, new Bounds(new Vector3(0f, p.Top - 1.5f, 0f), new Vector3(2f * half, 3f, 2f * half)))) return "fremder TC";
+            return null;
         }
+
+        private const float NoBuildWarn = 4f;          // metres: warn this early before a foundation reaches a no-build zone or road
 
         // ---------- snap: one command, find the best spot nearby and build there at once ----------
 
@@ -2950,13 +2973,14 @@ namespace Oxide.Plugins
         }
 
         private const string HudUi = "BaseHud";
-        private const string Legend = "<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> hochgebaut (Unterbau) / 2+ Stufen  <color=#ff3020>rot</color> Problem  <color=#ff8000>orange</color> wird weggeräumt";
+        private const string Legend = "<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> hochgebaut (Unterbau) / 2+ Stufen  <color=#ff3020>rot</color> Problem  <color=#ffee20>gelber Ring</color> wird weggeräumt";
 
         private static string ObstacleText(Plan plan)
         {
             int raised = plan.Supports != null ? plan.Supports.Count(k => k > 0) : 0;
             return (raised > 0 ? ",  <color=#40a0ff>" + raised + " hochgebaut</color>" : "") +
-                (plan.Obstacles.Count > 0 ? ",  <color=#ff8000>" + plan.Obstacles.Count + " Hindernisse werden weggeräumt</color>" : "");
+                (plan.Obstacles.Count > 0 ? ",  <color=#ffee20>" + plan.Obstacles.Count + " Hindernisse werden weggeräumt</color>" : "") +
+                (plan.Near > 0 ? "\n<color=#ff8000>Achtung: " + plan.Near + " Foundations unter " + NoBuildWarn + " m an No-Build-Zone/Straße</color>" : "");
         }
 
         // status box at the top of the screen instead of text over the building (ddraw text piles up on redraws);
@@ -3130,9 +3154,10 @@ namespace Oxide.Plugins
             foreach (var e in plan.Obstacles)
             {
                 if (e == null || e.IsDestroyed) continue;
-                Vector3 at = e.transform.position + Vector3.up * 1f;
-                Sphere(player, duration, Orange, at, 0.7f);
-                player.SendConsoleCommand("ddraw.text", duration, Orange, at + Vector3.up * 0.9f, "<size=14>weg</size>");
+                // a plain yellow ring on the ground around it: it will be cleared, no text
+                Vector3 at = e.transform.position + Vector3.up * 0.3f;
+                for (int k = 0; k < 12; k++)
+                    Line(player, duration, Yellow, at + Quaternion.Euler(0f, k * 30f, 0f) * Vector3.forward * 1.2f, at + Quaternion.Euler(0f, (k + 1) * 30f, 0f) * Vector3.forward * 1.2f);
             }
         }
 
