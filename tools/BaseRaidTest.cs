@@ -166,10 +166,37 @@ public static class BaseRaidTest
         honey.Add(Thing("door.hinged.toptier", 4.5, 3, 0));
         honey.Add(Wall("wall.window", 2, -4.5, -1.5, -4.5, 1.5, 3));
         honey.Add(Thing("wall.window.bars.metal", -4.5, 4, 0));
-        byte[] png = R.PlanPng(honey, honeyPath, 16);
+        byte[] png = R.PlanPng(honey, honeyPath, 0);
         Check(png.Length > 100 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G', "PNG signature (" + png.Length + " bytes)");
+        Check(png[18] * 256 + png[19] == R.PlanW && png[22] * 256 + png[23] == R.PlanH, "PNG has the fixed canvas size");
         if (args.Length > 0) System.IO.File.WriteAllBytes(args[0], png);
-        Check(R.PlanPng(OneByOne(), plan, 400).Length > 100, "PNG with a huge scale stays sane");
+        Check(R.PlanPng(OneByOne(), plan, 9).Length > 100, "PNG with a page past the end stays sane");
+
+        // tall tower: 3x3 stone, 5 floors + roof, a half-step floor, triangles on the north side, TC on floor 2
+        var tower = new List<R.Part>();
+        for (int f = 0; f < 6; f++)
+            for (int x = -1; x <= 1; x++)
+                for (int z = -1; z <= 1; z++)
+                {
+                    double y = f * 3;
+                    tower.Add(Sq(f == 0 ? "foundation" : f == 5 ? "roof" : "floor", 2, x * 3, z * 3, y));
+                    if (f < 5 && (x != 0 || z != 0)) Walls(tower, x * 3, z * 3, y, 2, Plain);
+                }
+        for (int x = -1; x <= 1; x++)
+            tower.Add(new R.Part { Short = "foundation.triangle", Grade = 2, X = x * 3, Y = 0, Z = 4.5, Poly = new[] { x * 3 - 1.5, 4.5, x * 3 + 1.5, 4.5, x * 3.0, 4.5 + 2.598 } });
+        tower.Add(Sq("floor", 1, 6, 0, 1.5));
+        Walls(tower, 0, 0, 3, 3, DoorSouth);
+        tower.Add(Thing("door.hinged.metal", 0, 3, -1.5));
+        tower.Add(Thing("cupboard.tool.deployed", 0, 3, 0));
+        r = R.Solve(tower, R.Tool.Rocket);
+        var towerPath = r.Ok ? r.Steps.ConvertAll(s => s.Part) : new List<int>();
+        int floors, pathPage;
+        R.PlanPages(tower, towerPath, out floors, out pathPage);
+        int pages = (floors + R.PlanPerPage - 1) / R.PlanPerPage;
+        Check(floors == 6, "tower: 6 floors, the half-step floor joins the ground floor (" + floors + ")");
+        Check(r.Ok && pathPage == 0, "tower: raid path starts on page 1 (" + r.Ok + ", " + pathPage + ")");
+        for (int pg = 0; pg < pages && args.Length > 0; pg++)
+            System.IO.File.WriteAllBytes(args[0].Replace(".png", "_tower" + pg + ".png"), R.PlanPng(tower, towerPath, pg));
 
         Console.WriteLine(failures == 0 ? "ALL PASS" : failures + " FAILED");
         return failures == 0 ? 0 : 1;
