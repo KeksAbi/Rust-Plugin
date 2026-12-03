@@ -54,6 +54,7 @@ namespace Oxide.Plugins
         private readonly Dictionary<ulong, int> _counts = new Dictionary<ulong, int>();
         private readonly Dictionary<ulong, int> _groupSizes = new Dictionary<ulong, int>();
         private readonly Dictionary<ulong, int> _cds = new Dictionary<ulong, int>();
+        private readonly Dictionary<ulong, Vector3> _lastTarget = new Dictionary<ulong, Vector3>();  // tppos still works once the trucks are gone
         private string _prefab;
 
         // ---------- setup ----------
@@ -389,11 +390,13 @@ namespace Oxide.Plugins
 
         private void TpPos(BasePlayer player)
         {
-            var b = Mine(player);
-            if (b == null) return;
+            Battery b;
+            Vector3 target;
+            if (_batteries.TryGetValue(player.userID, out b) && b.Target != Vector3.zero) target = b.Target;
+            else if (!_lastTarget.TryGetValue(player.userID, out target)) { SendReply(player, "Noch kein Ziel. /mlrs pos"); return; }
             Vector3 ground;
-            if (!Ground(b.Target, out ground))
-                ground = new Vector3(b.Target.x, Mathf.Max(TerrainMeta.HeightMap.GetHeight(b.Target), TerrainMeta.WaterMap.GetHeight(b.Target)) + 0.5f, b.Target.z);
+            if (!Ground(target, out ground))
+                ground = new Vector3(target.x, Mathf.Max(TerrainMeta.HeightMap.GetHeight(target), TerrainMeta.WaterMap.GetHeight(target)) + 0.5f, target.z);
             player.Teleport(ground + Vector3.up);
             SendReply(player, "Am Ziel (" + MapHelper.PositionToString(ground) + ").");
         }
@@ -442,6 +445,7 @@ namespace Oxide.Plugins
                 var b = pair.Value;
                 b.Trucks.RemoveAll(t => t == null || t.IsDestroyed);
                 if (b.Trucks.Count == 0) { Remove(b); (done ?? (done = new List<ulong>())).Add(pair.Key); continue; }
+                if (b.Target != Vector3.zero) _lastTarget[pair.Key] = b.Target;
                 UpdateTargetMarker(b);
                 Pin(b);
                 if (b.Mode == Mode.Idle) Mirror(b);
