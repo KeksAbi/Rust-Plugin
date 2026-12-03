@@ -199,7 +199,7 @@ namespace Oxide.Plugins
         private void OnPlayerDisconnected(BasePlayer player, string reason)
         {
             Job job;
-            if (_jobs.TryGetValue(player.userID, out job)) job.Hidden.Clear(); // a new connection gets every part anyway
+            if (_jobs.TryGetValue(player.userID, out job)) { job.XRay = false; XRay(job); } // nothing stays left out
             _previews.Remove(player.userID);
             _ui.Remove(player.userID);
         }
@@ -1571,49 +1571,75 @@ namespace Oxide.Plugins
             public Dictionary<int, float> Fresh = new Dictionary<int, float>();
             public Dictionary<int, int> PhaseOf = new Dictionary<int, int>();
             public Dictionary<int, State> St = new Dictionary<int, State>();
-            public bool XRay = true;                  // roofs and the top floors hidden for the builder only
-            public HashSet<BaseEntity> Hidden = new HashSet<BaseEntity>();
+            public bool XRay = true;                  // Roof X-Ray: roofs and the top floors are left out while on
+            public HashSet<int> Hidden = new HashSet<int>(); // parts left out or removed by X-Ray (they belong to the build)
+            public HashSet<int> XRaySet;              // roofs and top floors of the state at XRayTarget
+            public int XRayTarget = -1;
             public float NextXRay;
         }
 
         private const float XRayInterval = 0.5f;
 
-        // Roof X-Ray: roofs and the highest floors of the build vanish on the builder's client only; on the server
-        // they stay (stability, other players). A network update (grade, paint) sends a part to the client again,
-        // so the hiding is repeated every XRayInterval. Off, closed or unloaded: everything hidden is sent again.
-        // roofs and the floors on the highest floor level of the build
-        private static HashSet<BaseEntity> XRayParts(Job job)
+        // roofs and the floors on the highest floor level of the build as it stands at the end of the shown phase
+        private static HashSet<int> XRayParts(Job job)
         {
-            var want = new HashSet<BaseEntity>();
+            if (job.XRaySet != null && job.XRayTarget == job.Target) return job.XRaySet;
+            var st = Replay(job.Base, job.Target);
+            var cand = new List<Ent>();
             float top = float.MinValue;
-            foreach (var e in job.Live.Values)
-                if (e is BuildingBlock && !e.IsDestroyed && e.ShortPrefabName.StartsWith("floor")) top = Mathf.Max(top, e.transform.position.y);
-            foreach (var e in job.Live.Values)
+            foreach (var ent in job.ByEnt.Values)
             {
-                if (!(e is BuildingBlock) || e.IsDestroyed) continue;
-                string name = e.ShortPrefabName;
-                if (name.StartsWith("roof") || name.StartsWith("floor") && e.transform.position.y >= top - 0.5f) want.Add(e);
+                State x;
+                if (ent.Parent >= 0 || !ent.Prefab.Contains("/building core/") || !st.TryGetValue(ent.Id, out x) || !x.Built) continue;
+                string name = System.IO.Path.GetFileNameWithoutExtension(ent.Prefab);
+                if (name.StartsWith("floor")) { top = Mathf.Max(top, ent.Y); cand.Add(ent); }
+                else if (name.StartsWith("roof")) cand.Add(ent);
             }
-            return want;
+            job.XRaySet = new HashSet<int>(cand.Where(e => !System.IO.Path.GetFileNameWithoutExtension(e.Prefab).StartsWith("floor") || e.Y >= top - 0.5f).Select(e => e.Id));
+            job.XRayTarget = job.Target;
+            return job.XRaySet;
         }
 
-        private static void XRay(Job job)
+        // Roof X-Ray: while on, roofs and the top floors of the build really are not there (removed on the server,
+        // the animation leaves them out), so you can watch the inside being built. Off, closed, restored,
+        // disconnected or unloaded: every left-out part is placed again, lowest first, with its recorded grade.
+        private void XRay(Job job)
         {
             var player = job.Player;
-            var conn = player != null && player.IsConnected && player.net != null ? player.net.connection : null;
-            if (conn == null) { job.Hidden.Clear(); return; }
-            var want = job.XRay && !job.Closed ? XRayParts(job) : new HashSet<BaseEntity>();
-            foreach (var e in job.Hidden.ToList())
+            bool on = job.XRay && !job.Closed && player != null && player.IsConnected;
+            var want = on ? XRayParts(job) : new HashSet<int>();
+            _quiet = true;
+            try
             {
-                if (want.Contains(e)) continue;
-                job.Hidden.Remove(e);
-                if (e != null && !e.IsDestroyed) e.SendAsSnapshot(conn, false);
+                foreach (int id in want)
+                {
+                    BaseEntity live;
+                    if (!job.Live.TryGetValue(id, out live)) continue;
+                    if (live != null && !live.IsDestroyed)
+                    {
+                        if (live.net != null) job.S.Map.Remove(live.net.ID.Value);
+                        live.Kill();
+                    }
+                    job.Live.Remove(id);
+                    job.Hidden.Add(id);
+                }
+                var back = job.Hidden.Where(id => !want.Contains(id)).ToList();
+                if (back.Count == 0) return;
+                foreach (int id in back) job.Hidden.Remove(id);
+                var backSet = new HashSet<int>(back);
+                var place = job.ByEnt.Values.Where(e => backSet.Contains(e.Id) || e.Parent >= 0 && backSet.Contains(e.Parent))
+                    .OrderBy(e => e.Parent >= 0 ? 1 : 0).ThenBy(e => e.Y).ToList();
+                foreach (var ent in place)
+                {
+                    State x;
+                    BaseEntity live;
+                    if (!job.St.TryGetValue(ent.Id, out x) || !x.Built) continue;
+                    if (job.Live.TryGetValue(ent.Id, out live) && live != null && !live.IsDestroyed) continue;
+                    Spawn(job, ent, null);
+                }
             }
-            foreach (var e in want)
-            {
-                e.DestroyOnClient(conn);
-                job.Hidden.Add(e);
-            }
+            catch (Exception e) { PrintWarning("Roof X-Ray failed: " + e.Message); }
+            finally { _quiet = false; }
         }
 
         private void StartJob(BasePlayer player, Footprint fp, Plan plan)
@@ -1837,6 +1863,8 @@ namespace Oxide.Plugins
         private void PreviewInPlace(BasePlayer player, Session s, int phase)
         {
             var b = s.Base;
+            var earlier = JobOf(player);
+            if (earlier != null) { earlier.XRay = false; XRay(earlier); }
             if (!b.Finished && s.Tracking)
             {
                 var saved = SavePhase(player, s, null, false, true);
@@ -1863,6 +1891,7 @@ namespace Oxide.Plugins
         private void RestoreBase(BasePlayer player, Job job)
         {
             var b = job.Base;
+            job.XRay = false;                         // the restored base is complete
             job.Fake = false;                         // fake mode really changes grades: the restored base needs the real ones
             KillAll(job);
             job.PhaseIndex = b.Phases.Count - 1;
@@ -1918,12 +1947,17 @@ namespace Oxide.Plugins
                             live.Kill();
                         }
                         job.Live.Remove(ev.E);
+                        job.Hidden.Remove(ev.E);
                     }
                     else
                     {
                         job.PhaseOf[ev.E] = job.EventPhase[index];
                         if (!instant) job.Fresh[ev.E] = Time.realtimeSinceStartup;
-                        if (live == null && ev.T == 0) Spawn(job, ent, ev);
+                        if (live == null && ev.T == 0)
+                        {
+                            if (job.XRay && !job.Closed && XRayParts(job).Contains(ev.E)) job.Hidden.Add(ev.E);
+                            else Spawn(job, ent, ev);
+                        }
                         else if (live is BuildingBlock) Paint(job, (BuildingBlock)live, ev.E);
                     }
                 }
@@ -2160,6 +2194,7 @@ namespace Oxide.Plugins
             }
             finally { _quiet = false; }
             job.Live.Clear();
+            job.Hidden.Clear();
             job.Roots.Clear();
             job.Fresh.Clear();
             job.PhaseOf.Clear();
