@@ -87,7 +87,8 @@ second (default 8). A menu on the right offers pause, faster/slower, next or pre
 (`/base redo`: rebuild the current phase from its start), build everything, power always on, crops grown, and real or
 fake materials, and "Roof X-Ray" (far right, on by default): roofs and the highest floors of the base being
 built are left out (and removed if already there), so you can watch the inside being built. They stay in the
-plan and are placed again, lowest first with their grade, when you switch it off, close the build menu, restore,
+plan and are placed again (with anything that fell with them), lowest first with their grade, when you switch it off,
+the last phase is done, you close the build menu, restore,
 disconnect or the plugin unloads. Trees, ore nodes, wood piles, collectibles and loot barrels in the footprint do not block:
 the preview marks them orange ("weg") and they are removed before the base is built (menu "Hindernisse entfernen",
 default on). Roads, no-build zones, buildings and map props still block. Foundations above low ground get stacked

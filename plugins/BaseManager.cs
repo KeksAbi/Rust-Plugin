@@ -1629,9 +1629,9 @@ namespace Oxide.Plugins
                 var back = job.Hidden.Where(id => !want.Contains(id)).ToList();
                 if (back.Count == 0) return;
                 foreach (int id in back) job.Hidden.Remove(id);
-                var backSet = new HashSet<int>(back);
-                var place = job.ByEnt.Values.Where(e => backSet.Contains(e.Id) || e.Parent >= 0 && backSet.Contains(e.Parent))
-                    .OrderBy(e => e.Parent >= 0 ? 1 : 0).ThenBy(e => e.Y).ToList();
+                // every recorded part that is missing comes back, not only the left-out ones: things standing on a
+                // removed floor (boxes, turrets) fell with it. Parents first, lowest first.
+                var place = job.ByEnt.Values.Where(e => !job.Hidden.Contains(e.Id)).OrderBy(e => e.Parent >= 0 ? 1 : 0).ThenBy(e => e.Y).ToList();
                 foreach (var ent in place)
                 {
                     State x;
@@ -2134,6 +2134,7 @@ namespace Oxide.Plugins
                 if (job.Cursor >= job.Target)
                 {
                     job.Budget = 0f;
+                    if (job.PhaseIndex + 1 >= job.Base.Phases.Count && job.XRay) { job.XRay = false; XRay(job); } // the build is done: whole base
                     ShowBuildUi(job.Player, job);
                     SendReply(job.Player, "Phase " + (job.PhaseIndex + 1) + " fertig gebaut." + (job.PhaseIndex + 1 < job.Base.Phases.Count ? " Menü: nächste Phase." : " Das war die letzte Phase."));
                 }
@@ -2229,6 +2230,7 @@ namespace Oxide.Plugins
             job.PhaseIndex = job.Base.Phases.Count - 1;
             job.Target = job.Base.Phases[job.PhaseIndex].End;
             while (job.Cursor < job.Target) Step(job, true);
+            if (job.XRay) { job.XRay = false; XRay(job); } // the build is done: whole base
             if (job.Fake) RepaintAll(job);
             ShowBuildUi(player, job);
             SendReply(player, "'" + job.Base.Name + "' ganz gebaut (" + job.Base.Phases.Count + " Phasen).");
