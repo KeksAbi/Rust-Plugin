@@ -306,6 +306,7 @@ namespace Oxide.Plugins
                 case "no": case "nein": Answer(player, false); break;
                 case "load": Load(player, a1, args.Length > 2 ? args[2] : null, args.Length > 3 ? args[3] : null); break;
                 case "nextphase": case "next": StepPhase(player, 1); break;
+                case "redo": case "neu": RedoPhase(player); break;
                 case "previousphase": case "prev": StepPhase(player, -1); break;
                 case "complete": CompleteBuild(player); break;
                 case "speed": SetSpeed(player, a1); break;
@@ -555,7 +556,7 @@ namespace Oxide.Plugins
             var player = planner.GetOwnerPlayer();
             var e = go.ToBaseEntity();
             if (player == null || e == null || !IsTracking(player)) return;
-            NextTick(() => TrackBuilt(player, e));
+            timer.Once(TrackDelay, () => TrackBuilt(player, e));
         }
 
         private void OnItemDeployed(Deployer deployer, BaseEntity entity, BaseEntity slotEntity)
@@ -563,8 +564,12 @@ namespace Oxide.Plugins
             if (_quiet || deployer == null) return;
             var player = deployer.GetOwnerPlayer();
             if (player == null || !IsTracking(player)) return;
-            NextTick(() => { TrackBuilt(player, entity); TrackBuilt(player, slotEntity); });
+            timer.Once(TrackDelay, () => { TrackBuilt(player, entity); TrackBuilt(player, slotEntity); });
         }
+
+        // Tracking waits a moment so other plugins' next-tick work is done first: auto grade, symmetric
+        // copies, auto locks (they fire no hooks). Those then go into the timeline right after the original.
+        private const float TrackDelay = 0.25f;
 
         private bool IsTracking(BasePlayer player)
         {
@@ -579,19 +584,49 @@ namespace Oxide.Plugins
             if (!s.HasAnchor) SetAnchor(s, e);
             var ent = MakeEnt(s, e);
             s.Pending.Add(EventFor(ent.Id, e, 0));
+            // made by plugins right after this part (symmetric copies, auto locks): newer net ids, not tracked yet
+            var copies = new HashSet<BaseEntity>();
+            AddChildren(e, copies);
+            var building = (e as DecayEntity)?.GetBuilding();
+            if (building != null)
+            {
+                foreach (var x in building.buildingBlocks) if (Savable(x)) copies.Add(x);
+                foreach (var x in building.decayEntities) if (Savable(x)) copies.Add(x);
+            }
+            foreach (var x in copies.ToList()) AddChildren(x, copies);
+            ulong after = e.net.ID.Value;
+            foreach (var x in copies.Where(x => x.net.ID.Value > after && !s.Map.ContainsKey(x.net.ID.Value)).OrderBy(x => x.GetParentEntity() != null ? 1 : 0).ThenBy(x => x.net.ID.Value))
+            {
+                var copy = MakeEnt(s, x);
+                s.Pending.Add(EventFor(copy.Id, x, 0));
+            }
         }
 
-        private void OnStructureUpgrade(BuildingBlock block, BasePlayer player, BuildingGrade.Enum grade)
+        // no grade argument: Carbon unboxes it, and a plugin calling this hook with a null grade threw in the dispatcher
+        private void OnStructureUpgrade(BuildingBlock block, BasePlayer player)
         {
             if (_quiet || block == null || block.net == null || player == null) return;
             var s = SessionOf(player);
             if (s == null || !s.Tracking) return;
             ulong nid = block.net.ID.Value;
-            NextTick(() =>
+            timer.Once(TrackDelay, () =>
             {
                 int id;
-                if (block == null || block.IsDestroyed || !s.Map.TryGetValue(nid, out id)) return;
-                s.Pending.Add(EventFor(id, block, 1));
+                if (block == null || block.IsDestroyed || !s.Map.TryGetValue(nid, out id) || !s.Tracking) return;
+                // this block first, then symmetric twins upgraded by another plugin (no hook): every tracked block
+                // of this building whose look differs from what the timeline says
+                var st = Replay(s.Base, s.Base.Events.Count);
+                foreach (var ev in s.Pending) Apply(st, ev);
+                var building = block.GetBuilding();
+                var blocks = new List<BuildingBlock> { block };
+                if (building != null) blocks.AddRange(building.buildingBlocks.Where(x => x != block).OrderBy(x => x.net != null ? x.net.ID.Value : 0));
+                foreach (var x in blocks)
+                {
+                    int xid;
+                    State known;
+                    if (x == null || x.IsDestroyed || x.net == null || !s.Map.TryGetValue(x.net.ID.Value, out xid) || !st.TryGetValue(xid, out known) || !known.Built) continue;
+                    if ((int)x.grade != known.Grade || x.skinID != known.Skin || x.customColour != known.Colour) s.Pending.Add(EventFor(xid, x, 1));
+                }
             });
         }
 
@@ -969,7 +1004,8 @@ namespace Oxide.Plugins
                 return Saved.Failed;
             }
 
-            foreach (var e in fresh)
+            // untracked parts: net ids grow with spawn order, so that is the closest guess of the build order
+            foreach (var e in fresh.OrderBy(e => e.net.ID.Value)) // a child always spawns after its parent
             {
                 var ent = MakeEnt(s, e);
                 byEnt[ent.Id] = ent;
@@ -1258,7 +1294,8 @@ namespace Oxide.Plugins
                 return;
             }
             var s = SessionOf(player);
-            if (s != null && s.Base == b && s.HasAnchor && Standing(s)) { PreviewInPlace(player, s, phase); return; }
+            // while the base is still being built, loading previews it on its own spot; a finished base always gives the placement tool
+            if (!b.Finished && s != null && s.Base == b && s.HasAnchor && Standing(s)) { PreviewInPlace(player, s, phase); return; }
             if (FootprintOf(player, b, phase) == null) { SendReply(player, "Phase " + phase + " von '" + b.Name + "' hat keine Foundation."); return; }
             var item = ItemManager.CreateByName(ToolItem, 1);
             if (item == null) { SendReply(player, "Werkzeug-Item '" + ToolItem + "' fehlt im Spiel."); return; }
@@ -1756,6 +1793,21 @@ namespace Oxide.Plugins
             ShowBuildUi(player, job);
         }
 
+        // the loaded phase again from its start: earlier phases appear at once, this one is built part by part
+        private void RedoPhase(BasePlayer player)
+        {
+            var job = JobOf(player);
+            if (job == null) { SendReply(player, "Erst eine Base laden und bauen (/base load Name)."); return; }
+            job.Closed = false;
+            KillAll(job);
+            job.Target = PhaseStart(job.Base, job.PhaseIndex);
+            while (job.Cursor < job.Target) Step(job, true);
+            job.Target = job.Base.Phases[job.PhaseIndex].End;
+            job.Paused = false;
+            if (job.Fake) RepaintAll(job);
+            ShowBuildUi(player, job);
+        }
+
         private void KillAll(Job job)
         {
             _quiet = true;
@@ -1821,20 +1873,23 @@ namespace Oxide.Plugins
             int start = PhaseStart(b, job.PhaseIndex), end = b.Phases[job.PhaseIndex].End;
             int done = Mathf.Clamp(job.Cursor - start, 0, end - start);
             var ui = new CuiElementContainer();
-            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.92" }, RectTransform = { AnchorMin = "0.8 0.25", AnchorMax = "0.99 0.7" } }, "Overlay", BuildUi);   // no cursor: Tab for the buttons
-            UiText(ui, BuildUi, "<b>" + b.Name + "</b>  <size=10><color=#ffd966>Tab = Maus für die Knöpfe</color></size>", 15, 0.05f, 0.9f, 0.95f, 0.98f);
+            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.92" }, RectTransform = { AnchorMin = "0.8 0.18", AnchorMax = "0.99 0.75" } }, "Overlay", BuildUi);   // no cursor: Tab for the buttons
+            UiText(ui, BuildUi, "<b>" + b.Name + "</b>  <size=10><color=#ffd966>Tab = Maus für die Knöpfe</color></size>", 15, 0.05f, 0.92f, 0.95f, 0.98f);
             UiText(ui, BuildUi, "Phase " + (job.PhaseIndex + 1) + "/" + b.Phases.Count + ": " + b.Phases[job.PhaseIndex].Name +
-                "\n" + done + " / " + (end - start) + " Schritte" + (job.Cursor >= job.Target ? "  <color=#40ff40>fertig</color>" : job.Paused ? "  <color=#ffee20>Pause</color>" : ""), 11, 0.05f, 0.78f, 0.95f, 0.9f);
-            UiText(ui, BuildUi, "Tempo " + F(job.Speed) + "/s", 11, 0.05f, 0.69f, 0.42f, 0.77f);
-            UiButton(ui, BuildUi, "-", "base.ui build slower", Grey, 0.44f, 0.69f, 0.68f, 0.77f);
-            UiButton(ui, BuildUi, "+", "base.ui build faster", Grey, 0.71f, 0.69f, 0.95f, 0.77f);
-            UiButton(ui, BuildUi, "Echt", "base.ui build real", job.Fake ? Grey : "0.25 0.55 0.2 1", 0.05f, 0.59f, 0.49f, 0.67f);
-            UiButton(ui, BuildUi, "Farben", "base.ui build fake", job.Fake ? "0.25 0.55 0.2 1" : Grey, 0.51f, 0.59f, 0.95f, 0.67f);
-            if (job.Fake) UiText(ui, BuildUi, "<color=#73B659>grün</color> neu  <color=#D6A938>gelb</color> diese Phase  <color=#608EBD>blau</color> davor", 10, 0.05f, 0.52f, 0.95f, 0.58f);
-            UiButton(ui, BuildUi, "Nächste Phase", "base.ui build next", "0.2 0.45 0.6 1", 0.05f, 0.41f, 0.95f, 0.5f);
-            UiButton(ui, BuildUi, "Vorherige Phase", "base.ui build prev", Grey, 0.05f, 0.31f, 0.95f, 0.4f);
-            UiButton(ui, BuildUi, "Alles fertig bauen", "base.ui build all", "0.25 0.55 0.2 1", 0.05f, 0.21f, 0.95f, 0.3f);
-            UiButton(ui, BuildUi, job.Paused ? "Weiter" : "Pause", "base.ui build pause", Grey, 0.05f, 0.11f, 0.95f, 0.2f);
+                "\n" + done + " / " + (end - start) + " Schritte" + (job.Cursor >= job.Target ? "  <color=#40ff40>fertig</color>" : job.Paused ? "  <color=#ffee20>Pause</color>" : ""), 11, 0.05f, 0.83f, 0.95f, 0.91f);
+            UiText(ui, BuildUi, "Tempo " + F(job.Speed) + "/s", 11, 0.05f, 0.76f, 0.42f, 0.82f);
+            UiButton(ui, BuildUi, "-", "base.ui build slower", Grey, 0.44f, 0.76f, 0.68f, 0.82f);
+            UiButton(ui, BuildUi, "+", "base.ui build faster", Grey, 0.71f, 0.76f, 0.95f, 0.82f);
+            UiButton(ui, BuildUi, "Echt", "base.ui build real", job.Fake ? Grey : "0.25 0.55 0.2 1", 0.05f, 0.69f, 0.49f, 0.75f);
+            UiButton(ui, BuildUi, "Farben", "base.ui build fake", job.Fake ? "0.25 0.55 0.2 1" : Grey, 0.51f, 0.69f, 0.95f, 0.75f);
+            if (job.Fake) UiText(ui, BuildUi, "<color=#73B659>grün</color> neu  <color=#D6A938>gelb</color> diese Phase  <color=#608EBD>blau</color> davor", 10, 0.05f, 0.64f, 0.95f, 0.69f);
+            UiButton(ui, BuildUi, "Nächste Phase", "base.ui build next", "0.2 0.45 0.6 1", 0.05f, 0.57f, 0.95f, 0.63f);
+            UiButton(ui, BuildUi, "Vorherige Phase", "base.ui build prev", Grey, 0.05f, 0.5f, 0.95f, 0.56f);
+            UiButton(ui, BuildUi, "Phase " + (job.PhaseIndex + 1) + " neu laden", "base.ui build redo", Grey, 0.05f, 0.43f, 0.95f, 0.49f);
+            UiButton(ui, BuildUi, "Alles fertig bauen", "base.ui build all", "0.25 0.55 0.2 1", 0.05f, 0.36f, 0.95f, 0.42f);
+            UiButton(ui, BuildUi, job.Paused ? "Weiter" : "Pause", "base.ui build pause", Grey, 0.05f, 0.29f, 0.95f, 0.35f);
+            UiButton(ui, BuildUi, "Strom an: " + (b.PowerOn ? "AN" : "aus"), "base.ui build power", b.PowerOn ? "0.25 0.55 0.2 1" : Grey, 0.05f, 0.2f, 0.49f, 0.27f, 10);
+            UiButton(ui, BuildUi, "Pflanzen reif: " + (b.CropsGrown ? "AN" : "aus"), "base.ui build crops", b.CropsGrown ? "0.25 0.55 0.2 1" : Grey, 0.51f, 0.2f, 0.95f, 0.27f, 10);
             if (job.Restore) UiButton(ui, BuildUi, "Zurück: Base wie vorher", "base.ui build restore", "0.5 0.2 0.2 1", 0.05f, 0.02f, 0.95f, 0.1f);
             else UiButton(ui, BuildUi, "So lassen (schließen)", "base.ui build close", "0.5 0.2 0.2 1", 0.05f, 0.02f, 0.95f, 0.1f);
             CuiHelper.AddUi(player, ui);
@@ -1852,6 +1907,9 @@ namespace Oxide.Plugins
                 case "fake": SetFake(player, true); return;
                 case "next": StepPhase(player, 1); return;
                 case "prev": StepPhase(player, -1); return;
+                case "redo": RedoPhase(player); return;
+                case "power": job.Base.PowerOn = !job.Base.PowerOn; SaveData(); break;
+                case "crops": job.Base.CropsGrown = !job.Base.CropsGrown; SaveData(); break;
                 case "all": CompleteBuild(player); return;
                 case "pause": job.Paused = !job.Paused; break;
                 case "restore": if (job.Restore) RestoreBase(player, job); return;
@@ -1910,11 +1968,9 @@ namespace Oxide.Plugins
             public BaseRaid.Result Raid;
             public string RaidPhases;                 // sulfur of every phase with the same tool
             public bool ConfirmDelete;
-            public int PlanPage = -1;                 // plan floors page; -1 = the page where the raid starts
         }
 
         private readonly Dictionary<string, uint> _images = new Dictionary<string, uint>();   // image key -> FileStorage crc
-        private readonly Dictionary<string, int[]> _planPages = new Dictionary<string, int[]>(); // plan key -> { pages, page of the raid start }
         private readonly Dictionary<ulong, string> _photoFor = new Dictionary<ulong, string>(); // player -> photo key waiting for a picture
 
         private UiState UiOf(BasePlayer player)
@@ -1935,7 +1991,6 @@ namespace Oxide.Plugins
             string part = "|" + b.Name + "|";
             foreach (var key in _footCache.Keys.Where(k => k.Contains(part)).ToList()) _footCache.Remove(key);
             foreach (var key in _images.Keys.Where(k => k.Contains(part)).ToList()) _images.Remove(key);
-            foreach (var key in _planPages.Keys.Where(k => k.Contains(part)).ToList()) _planPages.Remove(key);
             foreach (var ui in _ui.Values)
                 if (ui.Base == b.Name) { ui.Raid = null; ui.RaidPhases = null; }
         }
@@ -1969,15 +2024,15 @@ namespace Oxide.Plugins
             UiText(c, MainUi, "<b>Base Manager</b>  " + list.Count + "/" + MaxBases + " Basen", 16, 0.015f, 0.94f, 0.5f, 0.99f);
             UiButton(c, MainUi, "Schließen", "base.ui main close", "0.5 0.2 0.2 1", 0.88f, 0.945f, 0.99f, 0.99f);
 
-            // left: the bases
+            // left: the bases (still being built ones say so)
             for (int i = 0; i < list.Count; i++)
             {
                 float y1 = 0.92f - i * 0.075f;
                 var b = list[i];
-                UiButton(c, MainUi, b.Name + "\n<size=10>" + b.Phases.Count + " Phasen" + (b.Finished ? ", fertig" : "") + "</size>", "base.ui main select " + b.Name,
+                UiButton(c, MainUi, b.Name + (b.Finished ? "" : "\n<size=10>wird noch gebaut</size>"), "base.ui main select " + b.Name,
                     b.Name == ui.Base ? "0.2 0.45 0.6 1" : Grey, 0.015f, y1 - 0.068f, 0.2f, y1, 12);
             }
-            UiText(c, MainUi, "Neu: /base start Name\noder /base area Name", 10, 0.015f, 0.01f, 0.2f, 0.08f);
+            UiText(c, MainUi, "Neue Base: /base start Name\nund dann bauen", 10, 0.015f, 0.01f, 0.2f, 0.08f);
 
             var sel = FindBase(player, ui.Base);
             if (sel == null)
@@ -1986,10 +2041,10 @@ namespace Oxide.Plugins
                 CuiHelper.AddUi(player, c);
                 return;
             }
-            int k = PhaseIndexOf(ui, sel);
+            int k = sel.Phases.Count - 1;             // the base as it is now: its last saved phase
 
-            // middle: details
-            UiText(c, MainUi, "<b>" + sel.Name + "</b>" + (sel.Timeline ? "" : "  <size=11>(ohne Bau-Reihenfolge)</size>"), 18, 0.23f, 0.87f, 0.6f, 0.93f);
+            // middle: name, description, photo, cost
+            UiText(c, MainUi, "<b>" + sel.Name + "</b>" + (sel.Finished ? "" : "  <size=11><color=#ffd966>wird noch gebaut</color></size>"), 18, 0.23f, 0.87f, 0.6f, 0.93f);
             c.Add(new CuiPanel { Image = { Color = "0.14 0.15 0.18 1" }, RectTransform = { AnchorMin = "0.23 0.81", AnchorMax = "0.6 0.86" } }, MainUi);
             c.Add(new CuiElement
             {
@@ -2002,39 +2057,37 @@ namespace Oxide.Plugins
             });
             UiText(c, MainUi, "<size=9>Beschreibung (Enter speichert)</size>", 9, 0.23f, 0.86f, 0.6f, 0.875f);
 
+            // the newest photo of any phase
+            string photo = null, photoKey = null;
+            for (int i = k; i >= 0 && photo == null; i--)
+            {
+                photoKey = player.userID + "|" + sel.Name + "|" + i;
+                if (!_photos.TryGetValue(photoKey, out photo)) photo = null;
+            }
+            uint photoCrc = photo != null ? ImageCrc("photo" + photoKey, () => Convert.FromBase64String(photo)) : 0;
+            if (photoCrc != 0) c.Add(new CuiElement { Parent = MainUi, Components = { new CuiRawImageComponent { Png = photoCrc.ToString() }, new CuiRectTransformComponent { AnchorMin = "0.23 0.49", AnchorMax = "0.6 0.795" } } });
+            else UiText(c, MainUi, "Kein Foto." + (sel.Finished ? "" : "\n\"Foto machen\" unten gibt dir eine Kamera."), 11, 0.23f, 0.49f, 0.6f, 0.795f, TextAnchor.MiddleCenter);
+
             if (k >= 0)
             {
-                // phase picker
-                int n = sel.Phases.Count;
-                float w = Mathf.Min(0.06f, 0.37f / n);
-                for (int i = 0; i < n; i++)
-                    UiButton(c, MainUi, (i + 1).ToString(), "base.ui main phase " + i, i == k ? "0.25 0.55 0.2 1" : Grey, 0.23f + i * w, 0.745f, 0.23f + (i + 1) * w - 0.004f, 0.795f, 12);
                 var p = sel.Phases[k];
                 var sb = new StringBuilder();
-                sb.Append("<b>Phase " + (k + 1) + ": " + p.Name + "</b>  <size=10>" + p.Saved + "</size>\n");
-                sb.Append(p.Blocks + " Bauteile, " + p.Deployables + " Deployables, " + p.Tcs + " TCs\n");
-                sb.Append("<color=#ffd966>Kosten:</color> " + Amounts(p.Cost, 8) + "\n");
-                sb.Append("<color=#ffd966>Upkeep/Tag:</color> " + (p.Upkeep.Count > 0 ? Amounts(p.Upkeep, 6) : "–"));
-                UiText(c, MainUi, sb.ToString(), 11, 0.23f, 0.54f, 0.6f, 0.74f, TextAnchor.UpperLeft);
-
-                UiButton(c, MainUi, "Phase " + (k + 1) + " laden", "base.ui main load", "0.25 0.55 0.2 1", 0.23f, 0.46f, 0.41f, 0.52f);
-                UiButton(c, MainUi, "Bereich = Phase " + (n + 1), "base.ui main area", "0.2 0.45 0.6 1", 0.42f, 0.46f, 0.6f, 0.52f);
-                UiButton(c, MainUi, "Foto (Kamera)", "base.ui main photo", Grey, 0.23f, 0.39f, 0.41f, 0.45f);
-                UiButton(c, MainUi, sel.Finished ? "Fertig ✓" : "Weiter mitschreiben", "base.ui main track", Grey, 0.42f, 0.39f, 0.6f, 0.45f);
-                UiButton(c, MainUi, "Strom immer an: " + (sel.PowerOn ? "AN" : "aus"), "base.ui main power", sel.PowerOn ? "0.25 0.55 0.2 1" : Grey, 0.23f, 0.32f, 0.41f, 0.38f);
-                UiButton(c, MainUi, "Pflanzen reif: " + (sel.CropsGrown ? "AN" : "aus"), "base.ui main crops", sel.CropsGrown ? "0.25 0.55 0.2 1" : Grey, 0.42f, 0.32f, 0.6f, 0.38f);
-
-                // photo of this phase
-                string photo;
-                string photoKey = player.userID + "|" + sel.Name + "|" + k;
-                if (_photos.TryGetValue(photoKey, out photo))
-                {
-                    uint crc = ImageCrc("photo" + photoKey, () => Convert.FromBase64String(photo));
-                    if (crc != 0) c.Add(new CuiElement { Parent = MainUi, Components = { new CuiRawImageComponent { Png = crc.ToString() }, new CuiRectTransformComponent { AnchorMin = "0.23 0.07", AnchorMax = "0.6 0.31" } } });
-                }
-                else UiText(c, MainUi, "Kein Foto für diese Phase.\n\"Foto (Kamera)\" gibt dir eine Kamera, das nächste Bild gehört zu Phase " + (k + 1) + ".", 10, 0.23f, 0.07f, 0.6f, 0.31f, TextAnchor.MiddleCenter);
+                sb.Append("<color=#ffd966>Baukosten:</color> " + Amounts(p.Cost, 8) + "\n");
+                sb.Append("<color=#ffd966>Upkeep pro Tag:</color> " + (p.Upkeep.Count > 0 ? Amounts(p.Upkeep, 6) : "–") + "\n");
+                sb.Append("<size=10>" + p.Blocks + " Bauteile, " + p.Deployables + " Sachen drin, " + p.Tcs + " TC" + "</size>");
+                UiText(c, MainUi, sb.ToString(), 11, 0.23f, 0.3f, 0.6f, 0.475f, TextAnchor.UpperLeft);
             }
-            else UiText(c, MainUi, "Noch keine Phase gespeichert. Phase 1 läuft.\n" + PhaseHelp, 12, 0.23f, 0.55f, 0.6f, 0.75f);
+
+            // still being built: the build-time controls, in plain words
+            if (!sel.Finished)
+            {
+                c.Add(new CuiPanel { Image = { Color = "0.14 0.15 0.18 1" }, RectTransform = { AnchorMin = "0.23 0.08", AnchorMax = "0.6 0.29" } }, MainUi);
+                UiText(c, MainUi, "<b>Base im Bau</b>  " + (sel.Phases.Count == 0 ? "noch nichts gespeichert" : sel.Phases.Count + (sel.Phases.Count == 1 ? " Bauabschnitt" : " Bauabschnitte") + " gespeichert") +
+                    "\n<size=10>Bauen, dann /base save = Bauabschnitt speichern. /base save finish = Base fertig.</size>", 11, 0.24f, 0.19f, 0.59f, 0.285f, TextAnchor.UpperLeft);
+                UiButton(c, MainUi, "Weiter mitschreiben", "base.ui main track", "0.25 0.55 0.2 1", 0.24f, 0.095f, 0.355f, 0.17f, 11);
+                UiButton(c, MainUi, "Foto machen", "base.ui main photo", Grey, 0.36f, 0.095f, 0.475f, 0.17f, 11);
+                UiButton(c, MainUi, "Bereich wählen", "base.ui main area", Grey, 0.48f, 0.095f, 0.59f, 0.17f, 11);
+            }
 
             if (ui.ConfirmDelete)
             {
@@ -2043,41 +2096,26 @@ namespace Oxide.Plugins
             }
             else UiButton(c, MainUi, "Base löschen", "base.ui main delete", "0.45 0.18 0.15 1", 0.23f, 0.01f, 0.41f, 0.06f);
 
+            // bottom right: load (phases are picked afterwards in the build menu)
+            if (k >= 0) UiButton(c, MainUi, "Base laden", "base.ui main load", "0.25 0.55 0.2 1", 0.8f, 0.01f, 0.99f, 0.07f, 14);
+
             // right: floor plan and raid
             if (k >= 0)
             {
                 var tool = ToolFor(ui, k);
                 var highlight = ui.Raid != null && ui.Raid.Ok ? ui.Raid.Steps.Select(s => s.Part).ToList() : new List<int>();
                 string planKey = player.userID + "|" + sel.Name + "|" + k + "|" + (ui.Raid != null ? (int)tool : -1);
-                List<BaseRaid.Part> parts = null;
-                int[] pageInfo;
-                if (!_planPages.TryGetValue(planKey, out pageInfo))
-                {
-                    parts = RaidParts(sel, k);
-                    int floors, pathPage;
-                    BaseRaid.PlanPages(parts, highlight, out floors, out pathPage);
-                    _planPages[planKey] = pageInfo = new[] { (floors + BaseRaid.PlanPerPage - 1) / BaseRaid.PlanPerPage, pathPage, floors };
-                }
-                int page = Mathf.Clamp(ui.PlanPage < 0 ? pageInfo[1] : ui.PlanPage, 0, pageInfo[0] - 1);
-                uint plan = ImageCrc(planKey + "|" + page, () => BaseRaid.PlanPng(parts ?? RaidParts(sel, k), highlight, page));
-                // floor pages: each picture shows BaseRaid.PlanPerPage floors, the red dot marks where the raid starts
-                float pw = Mathf.Min(0.085f, 0.25f / pageInfo[0]);
-                for (int pg = 0; pg < pageInfo[0]; pg++)
-                {
-                    int lo = pg * BaseRaid.PlanPerPage + 1, top = Math.Min(lo + BaseRaid.PlanPerPage - 1, pageInfo[2]);
-                    string label = "Etage " + (lo == top ? lo.ToString() : lo + "+" + top) + (highlight.Count > 0 && pg == pageInfo[1] ? " <color=#ff4040>●</color>" : "");
-                    UiButton(c, MainUi, label, "base.ui main plan " + pg, pg == page ? "0.2 0.45 0.6 1" : Grey, 0.62f + pg * pw, 0.935f, 0.62f + (pg + 1) * pw - 0.004f, 0.97f, 10);
-                }
+                uint plan = ImageCrc(planKey, () => BaseRaid.PlanPng(RaidParts(sel, k), highlight));
                 c.Add(new CuiPanel { Image = { Color = "0.12 0.13 0.15 1" }, RectTransform = { AnchorMin = "0.62 0.45", AnchorMax = "0.99 0.93" } }, MainUi);
                 if (plan != 0) c.Add(new CuiElement { Parent = MainUi, Components = { new CuiRawImageComponent { Png = plan.ToString() }, new CuiRectTransformComponent { AnchorMin = "0.625 0.485", AnchorMax = "0.985 0.925" } } });
                 c.Add(new CuiPanel { Image = { Color = "1 1 1 1" }, RectTransform = { AnchorMin = "0.625 0.452", AnchorMax = "0.985 0.482" } }, MainUi);
                 UiText(c, MainUi, PlanLegend, 10, 0.63f, 0.452f, 0.985f, 0.482f);
 
-                UiText(c, MainUi, "<b>Raid bis zum TC</b>", 13, 0.62f, 0.39f, 0.8f, 0.44f);
+                UiText(c, MainUi, "<b>Raid bis zum TC</b>  <size=10>Grundriss, Weg über alle Etagen (E2 = Etage 2)</size>", 13, 0.62f, 0.39f, 0.99f, 0.44f);
                 for (int t = 0; t < ToolNames.Length; t++)
                     UiButton(c, MainUi, ToolNames[t], "base.ui main tool " + t, (int)tool == t ? "0.6 0.35 0.1 1" : Grey, 0.62f + t * 0.074f, 0.335f, 0.69f + t * 0.074f, 0.385f, 11);
                 UiButton(c, MainUi, "Raid berechnen", "base.ui main raid", "0.6 0.25 0.1 1", 0.62f, 0.275f, 0.99f, 0.325f);
-                UiText(c, MainUi, RaidText(ui), 11, 0.62f, 0.01f, 0.99f, 0.27f, TextAnchor.UpperLeft);
+                UiText(c, MainUi, RaidText(ui), 11, 0.62f, 0.08f, 0.99f, 0.27f, TextAnchor.UpperLeft);
             }
             CuiHelper.AddUi(player, c);
         }
@@ -2198,8 +2236,6 @@ namespace Oxide.Plugins
             }
             ui.RaidPhases = "Pro Phase (Schwefel): " + string.Join("  ", line.ToArray());
             foreach (var key in _images.Keys.Where(key => key.StartsWith(player.userID + "|" + b.Name + "|" + k + "|")).ToList()) _images.Remove(key);
-            foreach (var key in _planPages.Keys.Where(key => key.StartsWith(player.userID + "|" + b.Name + "|" + k + "|")).ToList()) _planPages.Remove(key);
-            ui.PlanPage = -1;
         }
 
         [ConsoleCommand("base.ui")]
@@ -2237,15 +2273,12 @@ namespace Oxide.Plugins
                     ui.RaidPhases = null;
                     ui.ToolChosen = false;
                     ui.ConfirmDelete = false;
-                    ui.PlanPage = -1;
                     break;
                 case "phase":
                     ui.Phase = arg.GetInt(2, -1);
                     ui.Raid = null;
                     ui.RaidPhases = null;
-                    ui.PlanPage = -1;
                     break;
-                case "plan": ui.PlanPage = Math.Max(0, arg.GetInt(2, 0)); break;
                 case "tool":
                     ui.Tool = (BaseRaid.Tool)Mathf.Clamp(arg.GetInt(2, 0), 0, ToolNames.Length - 1);
                     ui.ToolChosen = true;
@@ -2254,7 +2287,7 @@ namespace Oxide.Plugins
                 case "raid": CalculateRaid(player); break;
                 case "load":
                     if (b == null || b.Phases.Count == 0) break;
-                    Load(player, b.Name, (PhaseIndexOf(ui, b) + 1).ToString(), null);
+                    Load(player, b.Name, "1", null);   // phase 1; the build menu steps through the rest
                     return;
                 case "area":
                     if (b == null) break;
@@ -2274,8 +2307,6 @@ namespace Oxide.Plugins
                     CuiHelper.DestroyUi(player, MainUi);
                     SendReply(player, "Kamera im Inventar: das nächste Foto wird das Bild von '" + b.Name + "' Phase " + (PhaseIndexOf(ui, b) + 1) + ".");
                     return;
-                case "power": if (b != null) { b.PowerOn = !b.PowerOn; SaveData(); } break;
-                case "crops": if (b != null) { b.CropsGrown = !b.CropsGrown; SaveData(); } break;
                 case "deleteyes":
                     if (b != null) Delete(player, b.Name);
                     ui.Base = null;
@@ -3395,6 +3426,31 @@ namespace Oxide.Plugins
             return -1;
         }
 
+        // which side of the edge line a point is on (sign only)
+        static double Side(Edge e, double[] p) { return Math.Sign((e.Bx - e.Ax) * (p[1] - e.Az) - (e.Bz - e.Az) * (p[0] - e.Ax)); }
+
+        // all edges on the line a-b with a height in ylo..yhi, closest to ylo first
+        static List<int> FindEdges(Model m, double ylo, double yhi, double ax, double az, double bx, double bz)
+        {
+            var found = new List<int>();
+            long gx = (long)Math.Round((ax + bx) / 2), gz = (long)Math.Round((az + bz) / 2);
+            for (long gy = (long)Math.Floor(ylo / Level) - 1; gy <= (long)Math.Ceiling(yhi / Level) + 1; gy++)
+                for (long dx = -1; dx <= 1; dx++)
+                    for (long dz = -1; dz <= 1; dz++)
+                    {
+                        List<int> list;
+                        if (!m.Grid.TryGetValue(Key(gx + dx, gy, gz + dz), out list)) continue;
+                        foreach (int i in list)
+                        {
+                            Edge e = m.Edges[i];
+                            if (e.Y < ylo || e.Y > yhi || found.Contains(i)) continue;
+                            if ((Near(e.Ax, e.Az, ax, az) && Near(e.Bx, e.Bz, bx, bz)) || (Near(e.Ax, e.Az, bx, bz) && Near(e.Bx, e.Bz, ax, az))) found.Add(i);
+                        }
+                    }
+            found.Sort((x, y) => m.Edges[x].Y.CompareTo(m.Edges[y].Y));
+            return found;
+        }
+
         static Model Build(IList<Part> parts)
         {
             var m = new Model();
@@ -3428,14 +3484,31 @@ namespace Oxide.Plugins
                 }
                 m.CellEdges.Add(mine);
             }
+            // a wall blocks every floor edge on its line from its bottom up to 2 m higher (half-height floors too)
             for (int i = 0; i < parts.Count; i++)
             {
                 Part p = parts[i];
                 if (p.Short == null || !WallKinds.Contains(p.Short)) continue;
-                int e = FindEdge(m, p.Y, p.Ax, p.Az, p.Bx, p.Bz);
-                if (e < 0) continue; // wall with no floor next to it: not part of any cell
-                m.Edges[e].Walls.Add(i);
-                m.WallEdge[i] = e;
+                var found = FindEdges(m, p.Y - 0.3, p.Y + 2.0, p.Ax, p.Az, p.Bx, p.Bz);
+                if (found.Count == 0) continue; // wall with no floor next to it: not part of any cell
+                foreach (int e in found) m.Edges[e].Walls.Add(i);
+                m.WallEdge[i] = found[0];
+            }
+            // open edges of floors at different heights on the same line (a half step) lead into each other, not outside
+            for (int a = 0; a < m.Edges.Count; a++)
+            {
+                Edge ea = m.Edges[a];
+                if (ea.R >= 0) continue;
+                foreach (int b in FindEdges(m, ea.Y - 1.6, ea.Y + 1.6, ea.Ax, ea.Az, ea.Bx, ea.Bz))
+                {
+                    Edge eb = m.Edges[b];
+                    if (b == a || eb.R >= 0 || eb.L == ea.L) continue;
+                    if (Side(ea, m.Center[ea.L]) * Side(ea, m.Center[eb.L]) >= 0) continue; // stacked, not side by side
+                    ea.R = eb.L; eb.R = ea.L;
+                    foreach (int w in eb.Walls) if (!ea.Walls.Contains(w)) ea.Walls.Add(w);
+                    eb.Walls = new List<int>(ea.Walls);
+                    break;
+                }
             }
             // inserts snap to the nearest matching host on the same level (< 1.6 m)
             for (int i = 0; i < parts.Count; i++)
@@ -3533,14 +3606,16 @@ namespace Oxide.Plugins
                     if (other < 0) // attacker stands outside: mirror the cell centre across the edge
                         adj[0].Add(new Link { To = c + 1, Edge = ei, Px = e.Ax + e.Bx - cx, Pz = e.Az + e.Bz - cz });
                 }
-                // the cell straight above (same shape, one wall height up)
+                // the ceiling: lowest floor-like piece over this cell, 0.5 to 4.6 m up (a half wall stack is 4.5 m), any shape
                 // ponytail: O(cells^2) scan, fine for a few thousand cells; use the edge grid if bases get bigger
                 Part f = parts[m.Cells[c]];
                 int above = -1;
                 for (int u = 0; u < n; u++)
                 {
                     Part g = parts[m.Cells[u]];
-                    if (Math.Abs(g.Y - f.Y - Level) < 0.3 && g.Poly.Length == f.Poly.Length && Dist(m.Center[u][0], m.Center[u][1], cx, cz) < 0.3) { above = u; break; }
+                    double dy = g.Y - f.Y;
+                    if (dy < 0.5 || dy > 4.6 || (above >= 0 && g.Y >= parts[m.Cells[above]].Y)) continue;
+                    if (Inside(g.Poly, cx, cz) || Inside(f.Poly, m.Center[u][0], m.Center[u][1])) above = u;
                 }
                 if (above < 0) { adj[c + 1].Add(new Link { To = 0 }); adj[0].Add(new Link { To = c + 1 }); } // open roof
                 else if (!parts[m.Cells[above]].Short.StartsWith("foundation"))
@@ -3594,6 +3669,9 @@ namespace Oxide.Plugins
                         res.Total[kv.Key] = have + kv.Value;
                     }
                 }
+            // floor of every step for the step list (inserts count on their wall or floor frame)
+            var levels = Levels(parts, m);
+            foreach (Step s in res.Steps) s.Label = "E" + (LevelOf(levels, parts[HostOf(m, s.Part)].Y) + 1) + " " + s.Label;
             res.Ok = true;
             return res;
         }
@@ -3642,9 +3720,9 @@ namespace Oxide.Plugins
         static readonly byte[] InsertCol = C(255, 140, 0), Hi = C(225, 0, 0), HiFill = C(255, 175, 175), FloorBox = C(90, 90, 95), Tc = C(0, 160, 80), Ink = C(255, 255, 255), Border = C(200, 200, 200), Bg = C(255, 255, 255), CellLine = C(160, 160, 160);
         static byte[] C(int r, int g, int b) { return new[] { (byte)r, (byte)g, (byte)b }; }
 
-        // Canvas of the plan picture. The UI box has about this aspect on a 16:9 screen, so floors keep
-        // their true proportions instead of being stretched. At most PlanPerPage floors per picture.
-        public const int PlanW = 960, PlanH = 660, PlanPerPage = 2;
+        // Canvas of the plan picture. The UI box has about this aspect on a 16:9 screen, so the base keeps
+        // its true proportions instead of being stretched.
+        public const int PlanW = 960, PlanH = 660;
 
         // floor heights, lowest first: heights less than 2 m apart count as one floor (half-height steps join the floor below)
         static List<double> Levels(IList<Part> parts, Model m)
@@ -3665,170 +3743,147 @@ namespace Oxide.Plugins
             return best;
         }
 
-        // floor of any part: inserts count on their host's floor
-        static int PartLevel(IList<Part> parts, Model m, List<double> levels, int part)
+        // the part an insert (door, window, hatch) sits in; the part itself otherwise
+        static int HostOf(Model m, int part)
         {
-            foreach (var kv in m.Ins) if (kv.Value.Contains(part)) return LevelOf(levels, parts[kv.Key].Y);
-            return LevelOf(levels, parts[part].Y);
+            foreach (var kv in m.Ins) if (kv.Value.Contains(part)) return kv.Key;
+            return part;
         }
 
-        // floors of the plan and the page (PlanPerPage floors each) with the first raid step, 0 without a path
-        public static void PlanPages(IList<Part> parts, IList<int> highlight, out int floors, out int pathPage)
+        // The foundation footprint (ground floor with its walls, doors and windows), seen from above, with the
+        // whole raid path on top: steps on upper floors are drawn where they are in x/z; the step list names their floor.
+        public static byte[] PlanPng(IList<Part> parts, IList<int> highlight)
         {
             Model m = Build(parts);
+            var steps = highlight ?? new int[0];
             var levels = Levels(parts, m);
-            floors = levels.Count;
-            pathPage = 0;
-            if (highlight != null && highlight.Count > 0) pathPage = PartLevel(parts, m, levels, highlight[0]) / PlanPerPage;
-        }
 
-        // one page of the plan: up to PlanPerPage floors side by side or stacked, all at the same true scale
-        public static byte[] PlanPng(IList<Part> parts, IList<int> highlight, int page)
-        {
-            Model m = Build(parts);
-            var hi = new HashSet<int>(highlight ?? new int[0]);
-            var spot = new Dictionary<int, double[]>();   // part -> pixel spot for its step number
-            var spotLevel = new Dictionary<int, int>();   // part -> floor of that spot
-
-            var levels = Levels(parts, m);
+            // frame: the footprint plus every raid step (upper floors may stick out)
             double minX = double.MaxValue, maxX = double.MinValue, minZ = double.MaxValue, maxZ = double.MinValue;
+            Action<double, double> grow = (x, z) => { minX = Math.Min(minX, x); maxX = Math.Max(maxX, x); minZ = Math.Min(minZ, z); maxZ = Math.Max(maxZ, z); };
             foreach (int c in m.Cells)
-                for (int j = 0; j < parts[c].Poly.Length; j += 2)
-                {
-                    minX = Math.Min(minX, parts[c].Poly[j]); maxX = Math.Max(maxX, parts[c].Poly[j]);
-                    minZ = Math.Min(minZ, parts[c].Poly[j + 1]); maxZ = Math.Max(maxZ, parts[c].Poly[j + 1]);
-                }
-            if (m.Cells.Count == 0) { minX = minZ = -1; maxX = maxZ = 1; }
-
-            int pages = (levels.Count + PlanPerPage - 1) / PlanPerPage;
-            page = Math.Max(0, Math.Min(pages - 1, page));
-            int first = page * PlanPerPage, shown = Math.Min(PlanPerPage, levels.Count - first);
-
-            // grid with the biggest equal scale; laid out for a full page so every page has the same scale
-            const double margin = 1.0;
-            const int gap = 10, labelH = 48;
-            int slots = Math.Min(PlanPerPage, levels.Count);
-            double spanX = maxX - minX + 2 * margin, spanZ = maxZ - minZ + 2 * margin;
-            int cols = 1;
-            double s = 0;
-            for (int cc = 1; cc <= slots; cc++)
+                if (LevelOf(levels, parts[c].Y) == 0)
+                    for (int j = 0; j < parts[c].Poly.Length; j += 2) grow(parts[c].Poly[j], parts[c].Poly[j + 1]);
+            foreach (int part in steps)
             {
-                int rr = (slots + cc - 1) / cc;
-                double cw = (PlanW - (cc - 1) * gap) / (double)cc, ch = (PlanH - (rr - 1) * gap) / (double)rr - labelH;
-                double sc = Math.Min(cw / spanX, ch / spanZ);
-                if (sc > s) { s = sc; cols = cc; }
+                Part host = parts[HostOf(m, part)];
+                if (host.Poly != null) for (int j = 0; j < host.Poly.Length; j += 2) grow(host.Poly[j], host.Poly[j + 1]);
+                else { grow(host.Ax, host.Az); grow(host.Bx, host.Bz); }
             }
-            int rows = (slots + cols - 1) / cols;
-            double cellW = (PlanW - (cols - 1) * gap) / (double)cols, cellH = (PlanH - (rows - 1) * gap) / (double)rows;
+            if (minX > maxX) { minX = minZ = -1; maxX = maxZ = 1; }
+
+            const double margin = 1.5;
+            double spanX = maxX - minX + 2 * margin, spanZ = maxZ - minZ + 2 * margin;
+            double s = Math.Min(PlanW / spanX, PlanH / spanZ);
+            double ox = (PlanW - spanX * s) / 2, oy = (PlanH - spanZ * s) / 2;
+            Func<double, double> px = x => ox + (x - minX + margin) * s;
+            Func<double, double> py = z => oy + (maxZ + margin - z) * s;
             int w = PlanW, h = PlanH;
             var img = new byte[w * h * 3];
             for (int i = 0; i < img.Length; i += 3) { img[i] = Bg[0]; img[i + 1] = Bg[1]; img[i + 2] = Bg[2]; }
-
-            Func<int, bool> visible = lv => lv >= first && lv < first + shown;
-            Func<int, double> ox = lv => ((lv - first) % cols) * (cellW + gap) + (cellW - spanX * s) / 2;
-            Func<int, double> oy = lv => ((lv - first) / cols) * (cellH + gap) + labelH + (cellH - labelH - spanZ * s) / 2;
-            Func<int, double, double> px = (lv, x) => ox(lv) + (x - minX + margin) * s;
-            Func<int, double, double> py = (lv, z) => oy(lv) + (maxZ + margin - z) * s;
             double wallTh = Math.Max(3, 0.35 * s);
-
-            // panel frames, floor number top left in a grey box
-            for (int lv = first; lv < first + shown; lv++)
+            Func<Part, double[]> poly = f =>
             {
-                double x0 = ((lv - first) % cols) * (cellW + gap), y0 = ((lv - first) / cols) * (cellH + gap);
-                Box(img, w, h, x0, y0, x0 + cellW - 1, y0 + cellH - 1, Border);
-                Number(img, w, h, lv + 1, (int)x0 + 26, (int)y0 + 24, 6, FloorBox);
-            }
+                var pts = new double[f.Poly.Length];
+                for (int j = 0; j < pts.Length; j += 2) { pts[j] = px(f.Poly[j]); pts[j + 1] = py(f.Poly[j + 1]); }
+                return pts;
+            };
+            Action<Part, double, byte[]> mark = (host, th, col) =>
+            {
+                foreach (double[] g in InsertMark(host)) Seg(img, w, h, px(g[0]), py(g[1]), px(g[2]), py(g[3]), th, col);
+            };
 
+            // ground floor: cells, walls, doors and windows
             foreach (int c in m.Cells)
             {
                 Part f = parts[c];
-                int lv = LevelOf(levels, f.Y);
-                if (!visible(lv)) continue;
-                var pts = new double[f.Poly.Length];
-                for (int j = 0; j < pts.Length; j += 2) { pts[j] = px(lv, f.Poly[j]); pts[j + 1] = py(lv, f.Poly[j + 1]); }
-                FillPoly(img, w, h, pts, hi.Contains(c) ? HiFill : IsFrame(f.Short) ? Bg : Fill[G(f)]);
-                spot[c] = new[] { px(lv, Centroid(f, 0)), py(lv, Centroid(f, 1)) };
-                spotLevel[c] = lv;
+                if (LevelOf(levels, f.Y) != 0) continue;
+                var pts = poly(f);
+                FillPoly(img, w, h, pts, IsFrame(f.Short) ? Bg : Fill[G(f)]);
                 for (int j = 0; j < pts.Length; j += 2)
                     Seg(img, w, h, pts[j], pts[j + 1], pts[(j + 2) % pts.Length], pts[(j + 3) % pts.Length], 1, CellLine);
             }
             foreach (int wi in m.WallEdge.Keys)
             {
                 Part p = parts[wi];
-                int lv = LevelOf(levels, p.Y);
-                if (!visible(lv)) continue;
+                if (LevelOf(levels, p.Y) != 0) continue;
                 double th = p.Short == "wall.half" || p.Short == "wall.low" ? wallTh * 0.5 : wallTh;
-                Seg(img, w, h, px(lv, p.Ax), py(lv, p.Az), px(lv, p.Bx), py(lv, p.Bz), hi.Contains(wi) ? th * 1.6 : th, hi.Contains(wi) ? Hi : Line[G(p)]);
-                spot[wi] = new[] { (px(lv, p.Ax) + px(lv, p.Bx)) / 2, (py(lv, p.Az) + py(lv, p.Bz)) / 2 };
-                spotLevel[wi] = lv;
+                Seg(img, w, h, px(p.Ax), py(p.Az), px(p.Bx), py(p.Bz), th, Line[G(p)]);
             }
-            foreach (var kv in m.Ins)
-                foreach (int i in kv.Value)
+            foreach (int hostIdx in m.Ins.Keys)
+                if (LevelOf(levels, parts[hostIdx].Y) == 0) mark(parts[hostIdx], wallTh * 1.5, InsertCol);
+
+            // raid path on any floor: the hit pieces in red, a thick red line from step to step and on to the TC
+            var path = new List<double[]>();
+            foreach (int part in steps)
+            {
+                int hostIdx = HostOf(m, part);
+                Part host = parts[hostIdx];
+                bool insert = hostIdx != part;
+                if (host.Poly != null && host.Poly.Length >= 6)
                 {
-                    Part host = parts[kv.Key];
-                    int lv = LevelOf(levels, host.Y);
-                    if (!visible(lv)) continue;
-                    byte[] col = hi.Contains(i) ? Hi : InsertCol;
-                    if (FloorKinds.Contains(host.Short))
-                    {
-                        double cx = px(lv, Centroid(host, 0)), cz = py(lv, Centroid(host, 1)), r = 0.6 * s;
-                        FillPoly(img, w, h, new[] { cx - r, cz - r, cx + r, cz - r, cx + r, cz + r, cx - r, cz + r }, col);
-                        spot[i] = new[] { cx, cz };
-                    }
+                    if (insert) mark(host, wallTh * 1.6, Hi);
                     else
                     {
-                        // middle half of the wall line, thicker than the wall so it shows
-                        double ax = host.Ax + (host.Bx - host.Ax) * 0.25, az = host.Az + (host.Bz - host.Az) * 0.25;
-                        double bx = host.Ax + (host.Bx - host.Ax) * 0.75, bz = host.Az + (host.Bz - host.Az) * 0.75;
-                        Seg(img, w, h, px(lv, ax), py(lv, az), px(lv, bx), py(lv, bz), wallTh * 1.5, col);
-                        spot[i] = new[] { (px(lv, ax) + px(lv, bx)) / 2, (py(lv, az) + py(lv, bz)) / 2 };
+                        var pts = poly(host);
+                        for (int j = 0; j < pts.Length; j += 2)
+                            Seg(img, w, h, pts[j], pts[j + 1], pts[(j + 2) % pts.Length], pts[(j + 3) % pts.Length], wallTh, Hi);
                     }
-                    spotLevel[i] = lv;
+                    path.Add(new[] { px(Centroid(host, 0)), py(Centroid(host, 1)) });
                 }
-
-            // raid path: thick red line between steps on the same floor, last step on to the TC
-            var path = new List<double[]>();
-            var pathLevel = new List<int>();
-            foreach (int part in highlight ?? new int[0])
-                if (spot.ContainsKey(part)) { path.Add(spot[part]); pathLevel.Add(spotLevel[part]); }
-            foreach (int t in m.Tcs)
-            {
-                int lv = LevelOf(levels, parts[t].Y);
-                if (path.Count > 0 && visible(lv) && hi.Count > 0) { path.Add(new[] { px(lv, parts[t].X), py(lv, parts[t].Z) }); pathLevel.Add(lv); }
-                break;
+                else
+                {
+                    if (insert) mark(host, wallTh * 1.6, Hi);
+                    else Seg(img, w, h, px(host.Ax), py(host.Az), px(host.Bx), py(host.Bz), wallTh * 1.6, Hi);
+                    path.Add(new[] { px((host.Ax + host.Bx) / 2), py((host.Az + host.Bz) / 2) });
+                }
             }
+            int numbered = path.Count;
+            if (path.Count > 0 && m.Tcs.Count > 0) path.Add(new[] { px(parts[m.Tcs[0]].X), py(parts[m.Tcs[0]].Z) });
             double pathTh = Math.Max(6, 0.3 * s);
-            for (int i = 1; i < path.Count; i++)
-                if (pathLevel[i - 1] == pathLevel[i]) Seg(img, w, h, path[i - 1][0], path[i - 1][1], path[i][0], path[i][1], pathTh, Hi);
+            for (int i = 1; i < path.Count; i++) Seg(img, w, h, path[i - 1][0], path[i - 1][1], path[i][0], path[i][1], pathTh, Hi);
 
             // TC: big green dot with a white ring
             foreach (int t in m.Tcs)
             {
-                Part p = parts[t];
-                int lv = LevelOf(levels, p.Y);
-                if (!visible(lv)) continue;
-                double r = Math.Max(12, 0.5 * s), x = px(lv, p.X), y = py(lv, p.Z);
+                double r = Math.Max(12, 0.5 * s), x = px(parts[t].X), y = py(parts[t].Z);
                 Seg(img, w, h, x, y, x, y, 2 * r + 8, Ink);
                 Seg(img, w, h, x, y, x, y, 2 * r, Tc);
             }
 
-            // step numbers in raid order: white on red with a white ring
-            int k = Math.Max(5, Math.Min(7, (int)Math.Round(s / 8))), n = 0;
-            var numbered = new HashSet<int>();
-            foreach (int part in highlight ?? new int[0])
+            // step numbers in raid order: white on red with a white ring. Steps stacked on one spot
+            // (a roof over several floors) are moved apart so every number stays readable.
+            int k = Math.Max(5, Math.Min(7, (int)Math.Round(s / 8)));
+            var used = new List<double[]>();
+            for (int i = 0; i < numbered; i++)
             {
-                n++;
-                double[] at;
-                if (!numbered.Add(part) || !spot.TryGetValue(part, out at)) continue;
-                Number(img, w, h, n, (int)at[0], (int)at[1], k, Hi);
+                double x = path[i][0], y = path[i][1];
+                for (int tries = 0; tries < 20; tries++)
+                {
+                    bool clash = false;
+                    foreach (double[] u in used) if (Math.Abs(u[0] - x) < 6 * k && Math.Abs(u[1] - y) < 8 * k) clash = true;
+                    if (!clash) break;
+                    y += 8 * k;
+                }
+                used.Add(new[] { x, y });
+                Number(img, w, h, i + 1, (int)x, (int)y, k, Hi);
             }
             return Png(img, w, h);
         }
 
-        static void Box(byte[] img, int w, int h, double x0, double y0, double x1, double y1, byte[] col)
+        // where a door/window/hatch is drawn (x,z segments): middle half of its wall, or a cross on its floor frame
+        static List<double[]> InsertMark(Part host)
         {
-            Seg(img, w, h, x0, y0, x1, y0, 2, col); Seg(img, w, h, x1, y0, x1, y1, 2, col);
-            Seg(img, w, h, x1, y1, x0, y1, 2, col); Seg(img, w, h, x0, y1, x0, y0, 2, col);
+            var list = new List<double[]>();
+            if (host.Poly != null && host.Poly.Length >= 6)
+            {
+                double cx = Centroid(host, 0), cz = Centroid(host, 1), r = 0.6;
+                list.Add(new[] { cx - r, cz, cx + r, cz });
+                list.Add(new[] { cx, cz - r, cx, cz + r });
+            }
+            else
+                list.Add(new[] { host.Ax + (host.Bx - host.Ax) * 0.25, host.Az + (host.Bz - host.Az) * 0.25, host.Ax + (host.Bx - host.Ax) * 0.75, host.Az + (host.Bz - host.Az) * 0.75 });
+            return list;
         }
 
         // 3x5 bitmap digits, one row per string, '#' = ink

@@ -52,6 +52,23 @@ public static class BaseRaidTest
         return b;
     }
 
+    // 1x1 tower: armored walls, wood floors and a wood roof, TC on the ground. The first ceiling is at `first`
+    // (3 m, or 4.5 m with half walls on top of the ground walls), then one floor every 3 m, 5 ceilings in all
+    static List<R.Part> Tower(double first)
+    {
+        var b = new List<R.Part> { Sq("foundation", 4, 0, 0, 0) };
+        Walls(b, 0, 0, 0, 4, Plain);
+        if (first > 3.0) Walls(b, 0, 0, 3.0, 4, new[] { "wall.half", "wall.half", "wall.half", "wall.half" });
+        for (int f = 0; f < 5; f++)
+        {
+            double y = first + f * 3;
+            b.Add(Sq(f == 4 ? "roof" : "floor", 1, 0, 0, y));
+            if (f < 4) Walls(b, 0, 0, y, 4, Plain);
+        }
+        b.Add(Thing("cupboard.tool.deployed", 0, 0, 0));
+        return b;
+    }
+
     public static int Main(string[] args)
     {
         // 1) one room: rockets go through the door
@@ -166,37 +183,20 @@ public static class BaseRaidTest
         honey.Add(Thing("door.hinged.toptier", 4.5, 3, 0));
         honey.Add(Wall("wall.window", 2, -4.5, -1.5, -4.5, 1.5, 3));
         honey.Add(Thing("wall.window.bars.metal", -4.5, 4, 0));
-        byte[] png = R.PlanPng(honey, honeyPath, 0);
+        byte[] png = R.PlanPng(honey, honeyPath);
         Check(png.Length > 100 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G', "PNG signature (" + png.Length + " bytes)");
         Check(png[18] * 256 + png[19] == R.PlanW && png[22] * 256 + png[23] == R.PlanH, "PNG has the fixed canvas size");
         if (args.Length > 0) System.IO.File.WriteAllBytes(args[0], png);
-        Check(R.PlanPng(OneByOne(), plan, 9).Length > 100, "PNG with a page past the end stays sane");
 
-        // tall tower: 3x3 stone, 5 floors + roof, a half-step floor, triangles on the north side, TC on floor 2
-        var tower = new List<R.Part>();
-        for (int f = 0; f < 6; f++)
-            for (int x = -1; x <= 1; x++)
-                for (int z = -1; z <= 1; z++)
-                {
-                    double y = f * 3;
-                    tower.Add(Sq(f == 0 ? "foundation" : f == 5 ? "roof" : "floor", 2, x * 3, z * 3, y));
-                    if (f < 5 && (x != 0 || z != 0)) Walls(tower, x * 3, z * 3, y, 2, Plain);
-                }
-        for (int x = -1; x <= 1; x++)
-            tower.Add(new R.Part { Short = "foundation.triangle", Grade = 2, X = x * 3, Y = 0, Z = 4.5, Poly = new[] { x * 3 - 1.5, 4.5, x * 3 + 1.5, 4.5, x * 3.0, 4.5 + 2.598 } });
-        tower.Add(Sq("floor", 1, 6, 0, 1.5));
-        Walls(tower, 0, 0, 3, 3, DoorSouth);
-        tower.Add(Thing("door.hinged.metal", 0, 3, -1.5));
-        tower.Add(Thing("cupboard.tool.deployed", 0, 3, 0));
-        r = R.Solve(tower, R.Tool.Rocket);
-        var towerPath = r.Ok ? r.Steps.ConvertAll(s => s.Part) : new List<int>();
-        int floors, pathPage;
-        R.PlanPages(tower, towerPath, out floors, out pathPage);
-        int pages = (floors + R.PlanPerPage - 1) / R.PlanPerPage;
-        Check(floors == 6, "tower: 6 floors, the half-step floor joins the ground floor (" + floors + ")");
-        Check(r.Ok && pathPage == 0, "tower: raid path starts on page 1 (" + r.Ok + ", " + pathPage + ")");
-        for (int pg = 0; pg < pages && args.Length > 0; pg++)
-            System.IO.File.WriteAllBytes(args[0].Replace(".png", "_tower" + pg + ".png"), R.PlanPng(tower, towerPath, pg));
+        // 9) TC under 5 wood ceilings, armored walls on every floor: in through the roof and down (5 x 2 rockets beats 15)
+        r = R.Solve(Tower(3.0), R.Tool.Rocket);
+        Check(r.Ok && Use(r, "rocket") == 10 && r.Steps.Count == 5, "tower: down through roof and 4 floors, 10 rockets (" + r.Sulfur + ", " + r.Steps.Count + " steps)");
+        Check(r.Ok && r.Steps[0].Label.StartsWith("E6"), "tower: first step on the top (E6): " + (r.Ok ? r.Steps[0].Label : r.Error));
+        // 10) same with a 4.5 m ceiling over the ground floor (half wall stack): still closed, not open to the sky
+        var half = Tower(4.5);
+        r = R.Solve(half, R.Tool.Rocket);
+        Check(r.Ok && Use(r, "rocket") == 10, "tower with 4.5 m ceiling: still 10 rockets, no free way in (" + r.Sulfur + ")");
+        if (args.Length > 0) System.IO.File.WriteAllBytes(args[0].Replace(".png", "_tower.png"), R.PlanPng(half, r.Steps.ConvertAll(s => s.Part)));
 
         Console.WriteLine(failures == 0 ? "ALL PASS" : failures + " FAILED");
         return failures == 0 ? 0 : 1;
