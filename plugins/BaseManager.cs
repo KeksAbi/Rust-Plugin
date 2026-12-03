@@ -2532,6 +2532,7 @@ namespace Oxide.Plugins
             public Footprint LockedFp;
             public string HudText;                    // text in the on-screen box, redrawn only when it changes
             public bool Clear = true;                 // remove trees, nodes, piles and loot in the way when building
+            public bool Snapping;                     // a snap search is running
         }
 
         private PreviewState PreviewOf(BasePlayer player)
@@ -2642,6 +2643,7 @@ namespace Oxide.Plugins
             public int[] Supports;                     // per foundation: stacked foundations underneath (low ground)
             public bool[] Sunk;                        // per foundation: deeper in the ground than the tolerance, allowed
             public int Near;                           // foundations within NoBuildWarn of a no-build zone or road
+            public float BuriedShare;                  // average share of the foundation tops under the ground
         }
 
         private bool AimPoint(BasePlayer player, out Vector3 point)
@@ -2715,7 +2717,8 @@ namespace Oxide.Plugins
         {
             Vector3 aim;
             Quaternion rotation;
-            if (!BaseAim(player, state, out aim, out rotation)) return null;
+            if (!BaseAim(player, state, out aim, out rotation) && snap == null) return null;
+            if (snap != null) rotation = snap.Rotation;
             float raise = state.Raise;
             int count = fp.Foundations.Count;
             var levels = new int[count];
@@ -2758,6 +2761,7 @@ namespace Oxide.Plugins
                 // too high: stacked foundations underneath; too low: fine for one that carries nothing
                 plan.Supports[i] = FootLevels.Supports(grounds[i], top);
                 plan.Sunk[i] = buried > tolerance + 0.0001f && p.Sink;
+                plan.BuriedShare += buried / count;
                 string why = buried > tolerance + 0.0001f && !p.Sink ? "zu tief " + Mathf.RoundToInt(buried * 100f) + "%" : null;
                 string blocker = NoBuild(player, pivot, q, p, 0f);
                 if (blocker == null && mode != 1 && snap == null && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) blocker = "schon bebaut";
@@ -2890,6 +2894,7 @@ namespace Oxide.Plugins
         {
             public Vector3 Point;
             public float Height;
+            public Quaternion Rotation;               // the view when the search started (the player may turn meanwhile)
         }
 
         // Ranking: fewest foundations that do not fit on one common height (floating counts most), then the
@@ -2900,7 +2905,7 @@ namespace Oxide.Plugins
         // limit: no foundation may have more than this share of its top under the ground (the height is lifted
         // until that holds); spots with foundations in water are skipped. The grid search uses one raycast per
         // foundation (rocks) plus the heightmap; the best SnapVerify spots are scored again with full raycasts.
-        private Snap FindSnap(Footprint fp, Vector3 aim, Quaternion rotation, int radiusFoundations, float tolerance, float limit)
+        private System.Collections.IEnumerator FindSnap(BasePlayer player, Footprint fp, Vector3 aim, Quaternion rotation, int radiusFoundations, float tolerance, float limit, Snap[] result)
         {
             float radius = radiusFoundations * 3f;
             float step = Mathf.Max(FootLevels.Step, radius / SnapGrid);
@@ -2912,6 +2917,10 @@ namespace Oxide.Plugins
             var found = new List<KeyValuePair<float, Vector3>>();
 
             // coarse grid over the whole circle, then two finer passes around the best spot
+            int total = 0, done = 0, told = 0;
+            for (float dx = -searchRadius; dx <= searchRadius + 0.01f; dx += step)
+                for (float dz = -searchRadius; dz <= searchRadius + 0.01f; dz += step)
+                    if (dx * dx + dz * dz <= radius * radius) total++;
             for (int pass = 0; pass < 3; pass++)
             {
                 float bestScore = float.MaxValue;
@@ -2922,13 +2931,17 @@ namespace Oxide.Plugins
                     var point = new Vector3(centre.x + dx, 0f, centre.z + dz);
                     float fromAim = Dist2D(point, aim);
                     if (fromAim > radius) continue;
+                    if (pass == 0)
+                    {
+                        done++;
+                        if (done % SnapBatch == 0) yield return null;
+                        if (done * 4 >= total * (told + 1) && told < 3 && player != null) { told++; player.ChatMessage("Snap: " + done + "/" + total + " Plätze geprüft ..."); }
+                    }
                     point.y = TerrainMeta.HeightMap.GetHeight(point);
                     if (Physics.CheckSphere(point + Vector3.up, 1.5f, _noBuildMask, QueryTriggerInteraction.Collide)) continue;
                     if (SampleGround(fp, point, rotation, 0f, true, grounds, tops) > 0) continue; // foundations in water
-                    int bad;
-                    float cost;
-                    FootLevels.SnapHeight(grounds, tops, tolerance, limit, out bad, out cost);
-                    float score = bad * 1000000f + cost * 1000f + fromAim;
+                    float height;
+                    float score = SnapScore(grounds, tops, tolerance, limit, fromAim, out height);
                     found.Add(new KeyValuePair<float, Vector3>(score, point));
                     if (score < bestScore) { bestScore = score; bestPoint = point; }
                 }
@@ -2945,13 +2958,30 @@ namespace Oxide.Plugins
             {
                 var point = found[k].Value;
                 SampleGround(fp, point, rotation, 0f, false, grounds, tops);
-                int bad;
-                float cost;
-                float height = FootLevels.SnapHeight(grounds, tops, tolerance, limit, out bad, out cost);
-                float score = bad * 1000000f + cost * 1000f + Dist2D(point, aim);
-                if (score < bestReal) { bestReal = score; best = new Snap { Point = point, Height = height }; }
+                float height;
+                float score = SnapScore(grounds, tops, tolerance, limit, Dist2D(point, aim), out height);
+                if (score < bestReal) { bestReal = score; best = new Snap { Point = point, Height = height, Rotation = rotation }; }
+                if (k % 5 == 4) yield return null;
             }
-            return best;
+            result[0] = best;
+        }
+
+        // lower is better: misfits first, then more underground in total than the tolerance, raised foundations
+        // (stacks), the underground share, wall showing above the ground, distance from the aim
+        private static float SnapScore(float[][] grounds, float[] tops, float tolerance, float limit, float fromAim, out float height)
+        {
+            int bad;
+            float cost;
+            height = FootLevels.SnapHeight(grounds, tops, tolerance, limit, out bad, out cost);
+            float buried = 0f;
+            int raised = 0;
+            for (int i = 0; i < tops.Length; i++)
+            {
+                float top = tops[i] + height;
+                buried += FootLevels.Buried(grounds[i], top) / tops.Length;
+                if (FootLevels.Supports(grounds[i], top) > 0) raised++;
+            }
+            return bad * 1000000f + (buried > tolerance + 0.0001f ? 500000f : 0f) + raised * 20000f + buried * 10000f + cost * 1000f + fromAim;
         }
 
         // /base snap [radius]: needs the tool in hand, searches around the aim and builds right away
@@ -2971,16 +3001,44 @@ namespace Oxide.Plugins
             Vector3 aim;
             Quaternion rotation;
             if (!BaseAim(player, state, out aim, out rotation)) { SendReply(player, "Schau auf den Boden (max. " + AimRange + " m)."); return; }
-            var snap = FindSnap(fp, aim, rotation, radius, state.Tolerance, state.SnapLimit);
-            if (snap == null) { SendReply(player, "Im Umkreis von " + radius + " Foundations gibt es keinen Platz an Land (ohne Wasser und No-Build-Zonen)."); return; }
+            if (state.Snapping) { SendReply(player, "Snap sucht noch ..."); return; }
+            state.Snapping = true;
+            SendReply(player, "Snap sucht im Umkreis von " + radius + " Foundations ...");
+            ServerMgr.Instance.StartCoroutine(SnapRun(player, fp, mode, state, aim, rotation, radius));
+        }
+
+        private const int SnapBatch = 40;             // spots checked per frame
+
+        private System.Collections.IEnumerator SnapRun(BasePlayer player, Footprint fp, int mode, PreviewState state, Vector3 aim, Quaternion rotation, int radius)
+        {
+            var result = new Snap[1];
+            var search = FindSnap(player, fp, aim, rotation, radius, state.Tolerance, state.SnapLimit, result);
+            while (true)
+            {
+                bool more;
+                try { more = search.MoveNext(); }
+                catch (Exception e) { PrintWarning("Snap failed: " + e.Message); more = false; }
+                if (!more) break;
+                yield return search.Current;
+            }
+            state.Snapping = false;
+            if (player == null || player.IsDestroyed) yield break;
+            var snap = result[0];
+            if (snap == null) { SendReply(player, "Im Umkreis von " + radius + " Foundations gibt es keinen Platz an Land (ohne Wasser und No-Build-Zonen)."); yield break; }
             var plan = MakePlan(player, fp, mode, state, snap);
-            if (plan == null) return;
+            if (plan == null) yield break;
             Line(player, 6f, Cyan, aim + Vector3.up * 0.3f, snap.Point + Vector3.up * 0.3f);
             Sphere(player, 6f, Cyan, snap.Point + Vector3.up * 0.3f, 0.6f);
             Lock(state, fp, plan);
-            SendReply(player, "Gesnappt und gesperrt, " + Dist2D(aim, snap.Point).ToString("0") + " m vom Zielpunkt" +
-                (plan.BadCount > 0 ? ". Rot: " + ReasonSummary(plan) : ", alles passt") +
-                ". Linksklick mit Werkzeug oder Menü \"Bauen\" baut, Menü \"Lock\" oder /base lock löst.");
+            int raised = plan.Supports.Count(k => k > 0), sunk = plan.Sunk.Count(x => x);
+            bool under = plan.BuriedShare > state.Tolerance + 0.0001f;
+            // stable: nothing red, every foundation that carries something stands on the ground or on its stack,
+            // only foundations that carry nothing are sunk (MakePlan's rules)
+            bool stable = plan.BadCount == 0;
+            SendReply(player, "Snap: " + Dist2D(aim, snap.Point).ToString("0") + " m vom Zielpunkt, im Boden Ø " + Mathf.RoundToInt(plan.BuriedShare * 100f) + "% (Grenze " +
+                Mathf.RoundToInt(state.Tolerance * 100f) + "%), " + raised + " hochgebaut, " + sunk + " versenkt, Stabilität " + (stable ? "OK" : "NICHT OK: " + ReasonSummary(plan)) +
+                (stable && !under ? ". Passt." : under ? ". Zu viel im Boden, lieber anderen Platz suchen." : ".") +
+                " Gesperrt: Linksklick mit Werkzeug oder Menü \"Bauen\" baut, /base lock löst.");
         }
 
 
