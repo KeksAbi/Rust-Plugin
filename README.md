@@ -7,7 +7,7 @@ Carbon plugin and helper scripts for a private Rust **staging** build server (cr
 | File | Purpose |
 |------|---------|
 | `plugins/AdminChatCommands.cs` | Main admin plugin (Oxide-compatible, runs on Carbon) |
-| `plugins/FootprintTester.cs` | Save and test-place base footprints |
+| `plugins/BaseManager.cs` | Save whole bases in phases, rebuild them animated, cost and raid calculator |
 | `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
 | `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks |
 | `tools/` | Compile check and level-logic test, no server needed |
@@ -31,7 +31,7 @@ No map file is included. Server data, configs, logs and passwords stay out of th
 
 ## Features (admins)
 
-Type `/help` in game for the full list. Highlights:
+Type `/help` in game for the full list, or `/help <topic>` (spieler, bauen, base, natur, server) for one part. Highlights:
 
 - `/creative` toggles all admin buffs (legit mode vs. creative)
 - `/noclip`, `/god`, `/heal`, `/unlockall`, `/time hh:mm`, `/save`
@@ -48,7 +48,8 @@ Type `/help` in game for the full list. Highlights:
 - Map marker teleports you onto the highest point at that spot
 - `/merge` reconnects your own pieces to one building, `/farbe` unifies container skin colours
 - `/clear [radius]` removes every building (blocks plus attached doors, TCs, boxes) within the radius in foundations
-  (default 80 = 240 m)
+  (default 80 = 240 m). `/clear <kind> [radius]` removes only one kind: `walls` (with doorways, windows, half and
+  low walls), `floors`, `foundations`, `doors` or `deployables` (everything that is neither a building block nor a door)
 - `/clear except`: hit foundations with the hammer to keep them (green box and "BLEIBT", hit again to unselect),
   then `/clear confirm [radius]` clears everything else in the radius. Kept are the chosen foundations and
   everything standing over them (walls on their edges, floors, doors, TCs, boxes). `/clear cancel` drops the choice
@@ -63,46 +64,35 @@ copy (`<mapname>_<hash>.map`).
 
 Menu choices are stored in `carbon/data/AdminChatCommands_Build.json` and survive reloads and restarts.
 
-## Footprint Tester (`plugins/FootprintTester.cs`, admins)
+## Base Manager (`plugins/BaseManager.cs`, admins)
 
-Separate plugin: copy it to `carbon/plugins/` too. Saves the foundation layout (plus TCs) of a base and test-places it elsewhere.
+Separate plugin: copy it to `carbon/plugins/` too. Records how you build a base, phase by phase, and rebuilds it
+anywhere, animated in the original order. Replaces the old Footprint Tester; its saves are taken over once as
+bases with one phase.
 
-1. `/foot save <name>`, then hit two corner foundations with the hammer (hit again to unselect), or look at one and
-   use `/foot setpos1` / `/foot setpos2`. Every foundation in the rectangle between them gets an outline.
-2. `/foot confirm` saves it.
-3. `/footload` lists your saves (max 5). `/footload <name> [1|2|3]` gives you a named rock as the tool, with the
-   placement mode chosen here (default 2). Modes 2 and 3 first look for one common height for everything, as low
-   as it goes: the lowest height where the fewest foundations misfit (floating, or more of the top surface under
-   the ground than the tolerance), 1 cm above the tolerated ground. The menu height moves it from there.
-   - **1**: ignores the terrain, places exactly where you aim (misfits still show red).
-   - **2**: one common height; only foundations that do not fit there step up or down to their nearest fitting level.
-   - **3**: one common height for everything; misfits stay on it, show red and are still built.
-   Hold the tool: each foundation is drawn as an outline with fill lines. Colours: green = main level, yellow = one
-   step off it (small glow), blue = two or more, red = does not fit the ground or is in a no-build zone (big glow).
-   Every foundation also gets a coloured text marker (`OK`, `+1`, `-1` ...), since the client draws distant lines
-   black; red ones show their reason (`schwebt`, `zu tief 60%`, `No-Build-Zone`, `schon bebaut`). A box at the top
-   of the screen shows name, mode, tolerance and a count of the reasons. No-build volumes within 60 m are drawn as red boxes.
-   Terrain never stops a build; modes 2 and 3 only refuse no-build zones and spots that are already built on, and
-   name how many foundations are affected. Left click builds. The preview is only recalculated when you move or
-   turn (at most every 0.5 s); standing still it is redrawn every 2 s.
-4. Middle mouse with the tool opens a menu: mode 1/2/3, turn (±5°, ±45°), move (0.5 m forward/back/left/right),
-   height (±0.25 m), tolerance (±10%), snap, build here, lock, reset, close.
-   Lock (or `/foot lock`) keeps the hologram where it is, also when you put the tool away, until you build it
-   (left click with the tool or the menu) or unlock it.
-   `/foot tol 0-100` sets the tolerance directly: how much of a foundation's top surface may be under the ground
-   (default 20%). The surface is sampled at the centre plus halfway and near every corner.
-5. `/footdelete <name>` removes a save.
-6. `/foot snap [1-100]` (or the menu button), with the tool in hand: searches the circle around your aim (radius in
-   foundations, default 20, remembered) once and locks the hologram at the best spot; build it with left click or
-   the menu. Best = fewest foundations that do not fit on one common height (floating counts most), then the
-   flattest (least wall above the ground), then the nearest. Spots with a foundation in water and no-build zones
-   are skipped. The snap limit (menu, ±10%, default 50%) is a hard cap: no foundation may have more of its top
-   under the ground, the height is lifted until that holds. The search uses one raycast per foundation, so it
-   sees rocks (a rock under a foundation's centre counts as under all of it); the best 20 spots are then scored
-   again with full raycasts.
+Saving:
+1. `/base start <name>` starts recording: every part you build, upgrade or remove, in order.
+2. `/base save [phase name]` stores what happened since the last save as the next phase. `/base save finish` stores
+   the last phase. If parts from earlier phases were removed, a prompt asks whether to overwrite the earlier phases
+   (`/base yes` / `/base no`, default no after 30 s: the removal then belongs to the new phase).
+3. `/base area` saves an existing base that was not recorded: hit two corners with the hammer, set the height in the
+   menu, save. On a saved base it adds only the parts that are new, as the next phase.
+4. Up to 10 bases per admin; `/base list`, `/base delete <name>`.
 
-Saves are in `carbon/data/FootprintTester.json`. The terrain thresholds are constants at the top of the plugin
-and in `FootLevels`; `powershell -File tools/test-footlevels.ps1` checks the level logic without a server.
+Loading: `/base load <name> [phase|final] [1|2|3]` gives you the placement tool with the foundation preview (modes,
+snap, lock, middle-mouse menu as before). Left click builds the chosen phase animated, `/base speed` sets parts per
+second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, build everything, and
+real or fake materials. Fake materials paint every part in container colours: green = just built, yellow = this
+phase, blue = earlier phases. Loaded parts never collapse.
+
+The menu (`/base`) lists your bases with description, floor plan, a photo per phase (the Foto button gives you an instant
+camera; your next photo becomes the picture), build cost, upkeep and TC count per phase, and a raid calculator (rockets, C4,
+satchels, explosive ammo or the cheapest mix; default satchels for phase 1, rockets later). Options per base: power
+always on, crops grown when loaded.
+
+Saves are in `carbon/data/BaseManager.json` (photos in `BaseManager_photos.json`).
+`powershell -File tools/test-footlevels.ps1` checks the terrain level logic and `tools/test-baseraid.ps1` the raid
+calculator, both without a server.
 
 ## Lorax (`plugins/Lorax.cs`, admins)
 

@@ -1,6 +1,6 @@
-# Compiles the pure FootLevels block from plugins/FootprintTester.cs with the .NET Framework compiler and runs the checks.
+# Compiles the pure FootLevels block from plugins/BaseManager.cs with the .NET Framework compiler and runs the checks.
 $root = Split-Path $PSScriptRoot -Parent
-$source = Get-Content "$root/plugins/FootprintTester.cs" -Raw
+$source = Get-Content "$root/plugins/BaseManager.cs" -Raw
 $match = [regex]::Match($source, '(?s)// <levels>[^\n]*\n(.*?)// </levels>')
 if (-not $match.Success) { Write-Error "levels block not found"; exit 1 }
 $out = Join-Path ([IO.Path]::GetTempPath()) "footlevels-test"

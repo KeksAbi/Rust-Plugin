@@ -157,51 +157,80 @@ namespace Oxide.Plugins
         private void CmdHelp(BasePlayer player, string command, string[] args)
         {
             if (!IsAllowed(player)) return;
-            string mode = HasBuffs(player) ? "<color=#7ed957>Creative AN</color>" : "<color=#ff6b6b>Legit</color>";
-            SendReply(player,
-                "<size=16><color=#ffb400>Admin-Befehle</color></size>   Modus: " + mode + "\n" +
-                Section("Spieler") +
-                HelpLine("/creative", "Admin-Buffs an/aus (legit spielen)") +
-                HelpLine("/noclip", "Fliegen an/aus") +
-                HelpLine("/god", "God Mode an/aus") +
-                HelpLine("/heal", "Leben, Essen, Wasser auffüllen") +
-                HelpLine("/speed 0.1-10", "Fahrzeug-Tempo (Auto, Heli, Boot, Pferd), /speed 1 = normal") +
-                HelpLine("/rambo [real|hv|pyro|off]", "jeder Schuss wird eine Rakete, C4 und Granaten ohne Ende und Cooldown") +
-                HelpLine("/unlockall", "alle Blueprints freischalten") +
-                Section("Bauen") +
-                HelpLine("/menu", "Bau-Menü (auch mittlere Maustaste mit Hammer/Bauplan)") +
-                HelpLine("Hammer + R", "Bauteil vor dir entfernen (10 m)") +
-                HelpLine("/farbe", "Container-Teile auf eine Farbe bringen") +
-                HelpLine("/merge", "eigene Bauteile (40 m) zu einem Gebäude verbinden") +
-                HelpLine("/clear [Radius]", "alle Gebäude im Umkreis löschen (Standard 80 Foundations)") +
-                HelpLine("/clear except", "Foundations mit dem Hammer wählen, die bleiben; dann /clear confirm [Radius]") +
-                HelpLine("Map-Marker", "Teleport dorthin"));
-            // second message: one long chat message gets cut off by the client
-            SendReply(player,
-                Section("Footprint (Plugin FootprintTester)").TrimStart('\n') +
-                HelpLine("/foot save Name", "Auswahl starten, 2 Ecken-Foundations mit Hammer schlagen") +
-                HelpLine("/foot setpos1|2", "Ecke auf Foundation setzen, auf die du schaust") +
-                HelpLine("/foot confirm", "Auswahl speichern") +
-                HelpLine("/footload [Name] [1|2|3]", "Werkzeug: 1 ignoriert Terrain, 2 passt Höhe an, 3 nur eben") +
-                HelpLine("/footdelete Name", "Footprint löschen (max. 5)") +
-                HelpLine("/foot snap [1-100]", "mit Werkzeug: besten Platz suchen und dort sperren (Standard 20)") +
-                HelpLine("/foot lock", "Vorschau festhalten, auch ohne Werkzeug; nochmal = lösen") +
-                HelpLine("/foot tol 0-100", "wie viel % der Oberfläche einer Foundation im Boden sein darf (Standard 20)") +
-                HelpLine("Mausrad-Klick", "mit Footprint-Werkzeug: Menü (Modus, drehen, schieben, Höhe, Snap)") +
-                Section("Natur (Plugin Lorax)") +
-                HelpLine("/lorax Was [1-500]", "nodes, trees, farm, animals oder all schneller (Standard 50x)") +
-                HelpLine("/lorax off | status | list", "alles normal, Werte anzeigen, Spawn-Gruppen anzeigen") +
-                Section("Server") +
-                HelpLine("/time hh:mm", "Uhrzeit setzen, z. B. /time 10:00") +
-                HelpLine("/save", "sofort speichern") +
-                HelpLine("/giveadmin Name", "Admin vergeben (Steam-Name, Link oder ID)") +
-                HelpLine("/adminlist", "alle Admins anzeigen") +
-                "\n<size=11><color=#9a9a9a>Im Creative automatisch: Insta-Craft, gratis Craften und Bauen, keine Workbench, unendlich Munition</color></size>");
+            string topic = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            var names = new List<string>();
+            var pick = new List<string[]>();
+            foreach (var t in HelpTopics)
+            {
+                names.Add(t[0]);
+                if (t[0].StartsWith(topic)) pick.Add(t);
+            }
+            if (pick.Count == 0)
+            {
+                SendReply(player, "Kein Thema '" + topic + "'. Themen: " + string.Join(", ", names.ToArray()));
+                return;
+            }
+            if (topic == "")
+            {
+                string mode = HasBuffs(player) ? "<color=#7ed957>Creative AN</color>" : "<color=#ff6b6b>Legit</color>";
+                SendReply(player, "<size=16><color=#ffb400>Admin-Befehle</color></size>   Modus: " + mode + "\n" +
+                    "<color=#9a9a9a>Nur ein Thema: /help " + string.Join(" | ", names.ToArray()) + "</color>");
+            }
+            // one message per topic: one long chat message gets cut off by the client
+            foreach (var t in pick) SendReply(player, HelpText(t));
+            if (topic == "") SendReply(player, "<size=11><color=#9a9a9a>Im Creative automatisch: Insta-Craft, gratis Craften und Bauen, keine Workbench, unendlich Munition</color></size>");
         }
 
-        private static string Section(string title) => "\n<color=#4fa3ff>" + title + "</color>\n";
+        // topic name, title, then command/text pairs
+        private static readonly string[][] HelpTopics =
+        {
+            new[] { "spieler", "Spieler",
+                "/creative", "Admin-Buffs an/aus (legit spielen)",
+                "/noclip", "fliegen an/aus",
+                "/god", "God Mode an/aus",
+                "/heal", "Leben, Essen, Wasser voll",
+                "/speed 0.1-10", "Fahrzeug-Tempo, 1 = normal",
+                "/rambo [real|hv|pyro|off]", "jeder Schuss eine Rakete, Sprengstoff ohne Ende",
+                "/unlockall", "alle Blueprints freischalten",
+                "Map-Marker", "Teleport dorthin" },
+            new[] { "bauen", "Bauen",
+                "/menu", "Bau-Menü (oder Mausrad-Klick mit Hammer/Bauplan)",
+                "Hammer + R", "Bauteil vor dir entfernen",
+                "/farbe", "Container-Teile in einer Farbe",
+                "/merge", "eigene Bauteile (40 m) zu einem Gebäude verbinden",
+                "/clear [Radius]", "alles im Umkreis löschen (Standard 80 Foundations)",
+                "/clear Art [Radius]", "nur walls, floors, foundations, doors oder deployables",
+                "/clear except", "Foundations wählen, die bleiben, dann /clear confirm" },
+            new[] { "base", "Basen speichern und laden (Base Manager)",
+                "/base", "Menü: Basen, Phasen, Kosten, Raid-Rechner",
+                "/base start Name", "mitschreiben: bauen, upgraden, abreißen",
+                "/base save [Phase]", "Stand als nächste Phase speichern",
+                "/base save finish", "letzte Phase, Base fertig",
+                "/base area", "Bereich mit dem Hammer wählen, als Phase speichern",
+                "/base load Name [Phase]", "Werkzeug mit Vorschau, Linksklick baut",
+                "/base next | prev | complete", "beim Bauen: Phase vor, zurück, alles",
+                "/base speed | fake | real", "Teile pro Sekunde, Farb-Modus, echte Materialien",
+                "/base delete Name | list", "löschen, alle zeigen (max. 10)",
+                "/base snap | lock | tol", "mit Werkzeug: besten Platz, Vorschau festhalten, Toleranz",
+                "/base stop | desc Text", "nicht mehr mitschreiben, Beschreibung setzen",
+                "Mausrad-Klick", "mit Werkzeug: Modus, drehen, schieben, Snap" },
+            new[] { "natur", "Natur (Lorax)",
+                "/lorax Was [1-500]", "nodes, trees, farm, animals oder all schneller",
+                "/lorax off | status | list", "normal, Werte, Spawn-Gruppen" },
+            new[] { "server", "Server",
+                "/time hh:mm", "Uhrzeit setzen",
+                "/save", "sofort speichern",
+                "/giveadmin Name", "Admin vergeben (Name, Link oder ID)",
+                "/adminlist", "alle Admins" },
+        };
 
-        private static string HelpLine(string command, string text) => "  <color=#ffd966>" + command + "</color>  <color=#cfcfcf>" + text + "</color>\n";
+        private static string HelpText(string[] topic)
+        {
+            var sb = new StringBuilder("<color=#4fa3ff><b>" + topic[1] + "</b></color>");
+            for (int i = 2; i + 1 < topic.Length; i += 2)
+                sb.Append("\n<color=#ffd966>" + topic[i] + "</color>  <color=#cfcfcf>" + topic[i + 1] + "</color>");
+            return sb.ToString();
+        }
 
         [ChatCommand("creative")]
         private void CmdCreative(BasePlayer player, string command, string[] args)
@@ -319,10 +348,14 @@ namespace Oxide.Plugins
                 if (keep.Count == 0) { SendReply(player, "Keine Foundation gewählt. Schlag mit dem Hammer drauf oder /clear cancel."); return; }
                 args = args.Length > 1 ? new[] { args[1] } : new string[0];
             }
+            // optional kind first: only walls, floors, foundations, doors or deployables
+            string kind = keep == null && args.Length > 0 ? ClearKind(args[0]) : null;
+            if (kind != null) args = args.Length > 1 ? new[] { args[1] } : new string[0];
             int radius = DefaultClearRadius;
             if (args.Length > 1 || (args.Length == 1 && (!int.TryParse(args[0], out radius) || radius < 1 || radius > MaxClearRadius)))
             {
-                SendReply(player, "Benutzung: /clear [Radius in Foundations, 1-" + MaxClearRadius + ", Standard " + DefaultClearRadius + "]\n" +
+                SendReply(player, "Benutzung: /clear [Art] [Radius in Foundations, 1-" + MaxClearRadius + ", Standard " + DefaultClearRadius + "]\n" +
+                    "Art: walls, floors, foundations, doors, deployables (ohne Art = alles)\n" +
                     "/clear except = Foundations wählen, die bleiben; /clear confirm [Radius] = alles andere löschen");
                 return;
             }
@@ -336,6 +369,7 @@ namespace Oxide.Plugins
                 if (entity == null || entity.IsDestroyed || (!(entity is BuildingBlock) && entity.buildingID == 0)) continue;
                 if ((entity.transform.position - centre).sqrMagnitude > range * range) continue;
                 if (keep != null && OnKeptFoundation(entity, keep)) continue;
+                if (kind != null && !IsClearKind(entity, kind)) continue;
                 doomed.Add(entity);
             }
             if (keep != null) _keep.Remove(player.userID);
@@ -348,6 +382,29 @@ namespace Oxide.Plugins
             }
             SendReply(player, string.Format("{0} Bauteile und Gebäude-Objekte im Umkreis von {1} Foundations ({2:0} m) entfernt.", removed, radius, radius * FoundationSize));
             Puts(string.Format("{0} cleared {1} entities in {2} m", player.displayName, removed, radius * FoundationSize));
+        }
+
+        // chat word (singular, plural or German) to a /clear kind, null when it is no kind
+        private static string ClearKind(string word)
+        {
+            switch (word.ToLowerInvariant())
+            {
+                case "wall": case "walls": case "wand": case "wände": return "wall";
+                case "floor": case "floors": case "boden": case "böden": return "floor";
+                case "foundation": case "foundations": case "fundament": case "fundamente": return "foundation";
+                case "door": case "doors": case "tür": case "türen": return "door";
+                case "deployable": case "deployables": return "deployable";
+                default: return null;
+            }
+        }
+
+        // walls include doorways, windows, half and low walls; deployables are everything that is no building block and no door
+        private static bool IsClearKind(BaseEntity entity, string kind)
+        {
+            if (kind == "door") return entity is Door;
+            if (kind == "deployable") return !(entity is BuildingBlock) && !(entity is Door);
+            var block = entity as BuildingBlock;
+            return block != null && block.ShortPrefabName.StartsWith(kind);
         }
 
         // the kept foundation itself, or anything standing over its footprint (walls on its edges, floors, doors, TCs ...)
@@ -1604,20 +1661,6 @@ namespace Oxide.Plugins
                 if (best > 0) return best;
             }
             return state.ContainerColour;
-        }
-
-        // For other plugins (FootprintTester): the player's container colour. 0 = none decided yet; then a
-        // non-zero fallback (the colour the game just rolled) becomes the locked colour.
-        private uint ContainerColourFor(BasePlayer player, uint fallback)
-        {
-            var state = StateOf(player);
-            if (state.ContainerColour > 0) return state.ContainerColour;
-            uint colour = BuildingBlock.GetShippingContainerBlockColourForPlayer(player);
-            if (colour == 0) colour = fallback;
-            if (colour == 0) return 0;
-            state.ContainerColour = colour;
-            SaveBuildStates();
-            return colour;
         }
 
         [ChatCommand("farbe")]

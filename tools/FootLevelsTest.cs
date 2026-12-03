@@ -1,4 +1,4 @@
-// Checks the footprint level logic (FootprintTester.FootLevels) without a game server.
+// Checks the footprint level logic (BaseManager.FootLevels) without a game server.
 // Run: powershell -File tools/test-footlevels.ps1
 using System;
 
@@ -15,7 +15,7 @@ public static class FootLevelsTest
     // four corners and the centre at one height
     static float[] Flat(float h) { return new[] { h, h, h, h, h }; }
 
-    const float Top = 0.75f; // matches FootprintTester.StandOut on flat ground
+    const float Top = 0.75f; // matches BaseManager.StandOut on flat ground
 
     static bool Near(float a, float b) { return Math.Abs(a - b) < 0.001f; }
 

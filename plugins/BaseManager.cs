@@ -1,0 +1,3590 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using Oxide.Core;
+using Oxide.Game.Rust.Cui;
+using UnityEngine;
+
+namespace Oxide.Plugins
+{
+    [Info("Base Manager", "Alex", "2.0.0")]
+    [Description("Save whole bases in phases (tracked build order), load them anywhere with a preview and an animated build, raid cost calculator")]
+    public class BaseManager : RustPlugin
+    {
+        // ---------- tuning knobs ----------
+
+        private const int MaxBases = 10;
+        private const float AimRange = 80f;
+        private const float StandOut = 0.75f;         // lowest foundation top above the aimed point
+        private const float RaiseStep = 0.25f;
+        private const float RaiseMax = 6f;
+        private const float NudgeMove = 0.5f;
+        private const float NudgeMax = 30f;
+        private const int DefaultMode = 2;
+        private const float PreviewInterval = 0.5f;
+        private const float StillRedraw = 2f;
+        private const int MaxReasonLabels = 12;
+        private const float SelectionInterval = 1f;
+        private const string ToolItem = "rock";       // the held item; not hammer/planner, those have their own binds
+        private const string ToolPrefix = "Base: ";
+        private const string PhaseTag = " | Phase ";
+        private const string ModeTag = " | Modus ";
+        private const int SnapDefault = 20;
+        private const int SnapMax = 100;
+        private const int FillLines = 3;
+        private const float NoBuildRange = 60f;
+        private const float SnapGrid = 12f;
+        private const float JobTick = 0.1f;           // the animated build runs in steps of this many seconds
+        private const float DefaultSpeed = 8f;        // building parts per second
+        private const float MaxSpeed = 200f;
+        private const float FreshTime = 1.5f;         // fake materials: a new part stays green this long
+        private const float AskTimeout = 30f;         // "overwrite earlier phases?" counts as no after this
+        private const ulong ContainerSkin = 10221;    // shipping container metal skin, it takes colours
+        private const uint ColourNew = 2, ColourPhase = 13, ColourOld = 1, ColourWarn = 11; // palette: green, yellow, blue, red
+        private const float MatchDistance = 0.2f;     // a world entity is the saved one when it stands this close
+
+        private int _groundMask;
+        private int _constructionMask;
+        private int _noBuildMask;
+        private readonly Collider[] _noBuildBuffer = new Collider[8]; // ponytail: only the first 8 zones near the aim are drawn
+
+        private Dictionary<ulong, List<BaseSave>> _bases = new Dictionary<ulong, List<BaseSave>>();
+        private Dictionary<string, string> _photos = new Dictionary<string, string>(); // "owner|base|phase" -> jpg as base64
+        private readonly Dictionary<ulong, Session> _sessions = new Dictionary<ulong, Session>();
+        private readonly Dictionary<ulong, PreviewState> _previews = new Dictionary<ulong, PreviewState>();
+        private readonly Dictionary<ulong, Job> _jobs = new Dictionary<ulong, Job>();
+        private readonly Dictionary<ulong, UiState> _ui = new Dictionary<ulong, UiState>();
+        private readonly Dictionary<string, Footprint> _footCache = new Dictionary<string, Footprint>();
+        private readonly Dictionary<uint, ItemDefinition> _deployItem = new Dictionary<uint, ItemDefinition>(); // prefab id -> item that places it
+        private bool _quiet;                          // our own spawns and kills are not tracked
+
+        // ---------- saved data ----------
+
+        // one saved entity; position and rotation are in the base frame (anchor at the base, yaw of the anchor)
+        private class Ent
+        {
+            public int Id;
+            public string Prefab;
+            public float X, Y, Z, RX, RY, RZ;
+            public ulong Skin;
+            public int Group;                         // parts of one original building share a group
+            public int Parent = -1;                   // ent id of the parent (lock on a door, ...)
+            public string Bone;
+            public float Top;                         // foundations: top above the pivot
+            public List<float> Corners;               // foundations: x,z corner pairs in piece space
+            public float SoftX, SoftZ;                // walls: soft side direction in the base frame
+        }
+
+        // timeline: T 0 = built (G = grade), 1 = grade changed to G, 2 = removed
+        private class Ev
+        {
+            public int E, T, G;
+            public ulong S;                           // grade skin
+            public uint C;                            // container colour
+        }
+
+        private class Wire
+        {
+            public int From, Out, To, In, Colour;
+            public List<float> Points = new List<float>();
+        }
+
+        private class Phase
+        {
+            public string Name;
+            public int End;                           // this phase is the events up to End
+            public string Saved;
+            public List<Wire> Wires = new List<Wire>();
+            public Dictionary<string, int> Cost = new Dictionary<string, int>();
+            public Dictionary<string, int> Upkeep = new Dictionary<string, int>();
+            public int Tcs, Blocks, Deployables;
+        }
+
+        private class BaseSave
+        {
+            public string Name;
+            public string Desc = "";
+            public bool Finished, PowerOn, CropsGrown;
+            public bool Timeline = true;              // false: no tracked order (old footprints), built bottom to top
+            public int NextId;
+            public bool HasAnchor;                    // where the base stands in this world (for later phases)
+            public float AX, AY, AZ, AYaw;
+            public List<Ent> Ents = new List<Ent>();
+            public List<Ev> Events = new List<Ev>();
+            public List<Phase> Phases = new List<Phase>();
+        }
+
+        // ---------- runtime ----------
+
+        // a player's live base: tracking what he builds, the selected area, a pending yes/no question
+        private class Session
+        {
+            public BaseSave Base;
+            public bool Tracking;
+            public bool HasAnchor;
+            public Vector3 O;
+            public float Yaw;
+            public Dictionary<ulong, int> Map = new Dictionary<ulong, int>();   // net id -> ent id
+            public List<Ev> Pending = new List<Ev>();                           // tracked since the last saved phase
+            public Dictionary<ulong, int> Groups = new Dictionary<ulong, int>(); // building id -> group
+            public bool Selecting;
+            public Vector3? P1, P2;
+            public float AreaUp = 4f, AreaDown = 2f;
+            public Ask Ask;
+        }
+
+        private class Ask
+        {
+            public List<Ev> Events;
+            public string Label;
+            public bool Finish;
+            public HashSet<int> Earlier;
+            public List<BaseEntity> World;
+            public Timer Timeout;
+        }
+
+        // ---------- setup ----------
+
+        private void Init()
+        {
+            _groundMask = LayerMask.GetMask("Terrain", "World");
+            _constructionMask = LayerMask.GetMask("Construction");
+            _noBuildMask = Rust.Layers.Mask.Prevent_Building;
+            try { _bases = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<BaseSave>>>(Name); }
+            catch (Exception e) { PrintWarning("Could not read bases, starting empty: " + e.Message); }
+            if (_bases == null) _bases = new Dictionary<ulong, List<BaseSave>>();
+            try { _photos = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, string>>(Name + "_photos"); }
+            catch (Exception e) { PrintWarning("Could not read photos: " + e.Message); }
+            if (_photos == null) _photos = new Dictionary<string, string>();
+            if (_bases.Count == 0) MigrateFootprints();
+        }
+
+        private void OnServerInitialized()
+        {
+            foreach (var def in ItemManager.itemList)
+            {
+                var mod = def.GetComponent<ItemModDeployable>();
+                if (mod != null && mod.entityPrefab != null && mod.entityPrefab.isValid) _deployItem[mod.entityPrefab.resourceID] = def;
+            }
+            timer.Every(PreviewInterval, PreviewTick);
+            timer.Every(SelectionInterval, SelectionTick);
+            timer.Every(JobTick, JobTickAll);
+            timer.Every(5f, KeepAlive);
+        }
+
+        private void Unload()
+        {
+            SaveData();
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                CuiHelper.DestroyUi(player, HudUi);
+                CuiHelper.DestroyUi(player, MenuUi);
+                CuiHelper.DestroyUi(player, BuildUi);
+                CuiHelper.DestroyUi(player, AreaUi);
+                CuiHelper.DestroyUi(player, AskUi);
+                CuiHelper.DestroyUi(player, MainUi);
+            }
+        }
+
+        private void SaveData()
+        {
+            Interface.Oxide.DataFileSystem.WriteObject(Name, _bases);
+        }
+
+        private void SavePhotos() => Interface.Oxide.DataFileSystem.WriteObject(Name + "_photos", _photos);
+
+        private void OnPlayerDisconnected(BasePlayer player, string reason)
+        {
+            _previews.Remove(player.userID);
+            _ui.Remove(player.userID);
+        }
+
+        // old FootprintTester saves become bases with one phase (foundations and TCs, no tracked order)
+        private void MigrateFootprints()
+        {
+            Dictionary<ulong, List<Footprint>> old = null;
+            try
+            {
+                if (!Interface.Oxide.DataFileSystem.ExistsDatafile("FootprintTester")) return;
+                old = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<Footprint>>>("FootprintTester");
+            }
+            catch (Exception e) { PrintWarning("Could not read old footprints: " + e.Message); }
+            if (old == null) return;
+            int count = 0;
+            foreach (var pair in old)
+            {
+                var list = new List<BaseSave>();
+                foreach (var fp in pair.Value)
+                {
+                    if (list.Count >= MaxBases) break;
+                    var b = new BaseSave { Name = fp.Name, Timeline = false, Desc = "aus Footprint Tester übernommen" };
+                    foreach (var p in fp.Foundations)
+                    {
+                        var e = new Ent { Id = b.NextId++, Prefab = p.Prefab, X = p.X, Y = p.Y, Z = p.Z, RY = p.Yaw, Skin = p.Skin, Group = p.Group, Top = p.Top, Corners = new List<float>(p.Corners) };
+                        b.Ents.Add(e);
+                        b.Events.Add(new Ev { E = e.Id, T = 0, G = p.Grade });
+                    }
+                    foreach (var tc in fp.Cupboards)
+                    {
+                        if (tc.Support < 0 || tc.Support >= fp.Foundations.Count) continue;
+                        var s = fp.Foundations[tc.Support];
+                        var e = new Ent { Id = b.NextId++, Prefab = tc.Prefab, X = s.X + tc.X, Y = s.Y + tc.Y, Z = s.Z + tc.Z, RY = tc.Yaw, Skin = tc.Skin, Group = tc.Group };
+                        b.Ents.Add(e);
+                        b.Events.Add(new Ev { E = e.Id, T = 0, G = -1 });
+                    }
+                    b.Phases.Add(new Phase { Name = "Footprint", End = b.Events.Count, Saved = DateTime.Now.ToString("yyyy-MM-dd HH:mm"), Blocks = fp.Foundations.Count, Tcs = fp.Cupboards.Count });
+                    list.Add(b);
+                    count++;
+                }
+                _bases[pair.Key] = list;
+            }
+            SaveData();
+            Puts("Migrated " + count + " footprints from FootprintTester.");
+        }
+
+        private List<BaseSave> BasesOf(BasePlayer player)
+        {
+            List<BaseSave> list;
+            if (!_bases.TryGetValue(player.userID, out list)) _bases[player.userID] = list = new List<BaseSave>();
+            return list;
+        }
+
+        private BaseSave FindBase(BasePlayer player, string name)
+        {
+            if (name == null) return null;
+            foreach (var b in BasesOf(player))
+                if (string.Equals(b.Name, name, StringComparison.OrdinalIgnoreCase)) return b;
+            return null;
+        }
+
+        private static bool ValidName(string name)
+        {
+            return name != null && System.Text.RegularExpressions.Regex.IsMatch(name, @"^[A-Za-z0-9_-]{1,24}$");
+        }
+
+        private Session SessionOf(BasePlayer player)
+        {
+            Session s;
+            return _sessions.TryGetValue(player.userID, out s) ? s : null;
+        }
+
+        // a session for this base: the running one, or a new one at the base's last known place
+        private Session OpenSession(BasePlayer player, BaseSave b)
+        {
+            var s = SessionOf(player);
+            if (s != null && s.Base == b) return s;
+            s = new Session { Base = b };
+            if (b.HasAnchor) { s.HasAnchor = true; s.O = new Vector3(b.AX, b.AY, b.AZ); s.Yaw = b.AYaw; }
+            _sessions[player.userID] = s;
+            return s;
+        }
+
+        // ---------- commands ----------
+
+        [ChatCommand("base")]
+        private void CmdBase(BasePlayer player, string command, string[] args)
+        {
+            if (player == null) return;
+            if (!player.IsAdmin) { SendReply(player, "Nur für Admins."); return; }
+            string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            string a1 = args.Length > 1 ? args[1] : null;
+            string rest = args.Length > 1 ? string.Join(" ", args, 1, args.Length - 1) : null;
+            switch (sub)
+            {
+                case "": case "menu": OpenMain(player, null); break;
+                case "start": StartTracking(player, a1); break;
+                case "stop": StopTracking(player); break;
+                case "save": SaveCommand(player, args); break;
+                case "finish": SaveCommand(player, new[] { "save", "finish" }); break;
+                case "area": StartArea(player, a1); break;
+                case "pos1": SetAreaPos(player, 1); break;
+                case "pos2": SetAreaPos(player, 2); break;
+                case "yes": case "ja": Answer(player, true); break;
+                case "no": case "nein": Answer(player, false); break;
+                case "load": Load(player, a1, args.Length > 2 ? args[2] : null, args.Length > 3 ? args[3] : null); break;
+                case "nextphase": case "next": StepPhase(player, 1); break;
+                case "previousphase": case "prev": StepPhase(player, -1); break;
+                case "complete": CompleteBuild(player); break;
+                case "speed": SetSpeed(player, a1); break;
+                case "fake": SetFake(player, true); break;
+                case "real": SetFake(player, false); break;
+                case "delete": Delete(player, a1); break;
+                case "list": ListBases(player); break;
+                case "snap": SnapBuild(player, a1); break;
+                case "tol": SetTolerance(player, a1); break;
+                case "lock": ToggleLock(player); break;
+                case "desc": SetDesc(player, rest); break;
+                default: Usage(player); break;
+            }
+        }
+
+        private void Usage(BasePlayer player)
+        {
+            SendReply(player,
+                "<color=#ffb400>Base Manager</color>  (/base = Menü)\n" +
+                "<color=#ffd966>/base start Name</color>  ab jetzt mitschreiben, was du baust, upgradest und abreißt\n" +
+                "<color=#ffd966>/base save [Name] [Phase]</color>  aktuellen Stand als nächste Phase speichern\n" +
+                "<color=#ffd966>/base save finish</color>  letzte Phase, Base fertig  ·  <color=#ffd966>/base stop</color>  nicht mehr mitschreiben\n" +
+                "<color=#ffd966>/base area</color>  Bereich mit dem Hammer wählen (2 Ecken), Menü speichert ihn als Phase\n" +
+                "<color=#ffd966>/base load Name [Phase] [1|2|3]</color>  Werkzeug: Vorschau, Linksklick = bauen\n" +
+                "<color=#ffd966>/base nextphase | previousphase | complete</color>  beim Bauen: Phase vor/zurück, alles fertig\n" +
+                "<color=#ffd966>/base speed 1-" + MaxSpeed + "</color>  Teile pro Sekunde  ·  <color=#ffd966>/base fake | real</color>  Farb-Modus oder echte Materialien\n" +
+                "<color=#ffd966>/base delete Name</color>  ·  <color=#ffd966>/base list</color>  ·  max. " + MaxBases + " Basen\n" +
+                "<color=#ffd966>/base snap [1-" + SnapMax + "] | lock | tol 0-100</color>  Vorschau: Platz suchen, festhalten, im Boden erlaubt");
+        }
+
+        private void ListBases(BasePlayer player)
+        {
+            var list = BasesOf(player);
+            if (list.Count == 0) { SendReply(player, "Noch keine Basen. /base start Name"); return; }
+            var sb = new StringBuilder("<color=#ffb400>Deine Basen</color> (" + list.Count + "/" + MaxBases + ")");
+            foreach (var b in list)
+                sb.Append("\n<color=#ffd966>" + b.Name + "</color>  " + b.Phases.Count + " Phasen" + (b.Finished ? ", fertig" : "") +
+                    (b.Phases.Count > 0 ? ", " + b.Phases[b.Phases.Count - 1].Blocks + " Bauteile" : ""));
+            SendReply(player, sb.ToString());
+        }
+
+        private void Delete(BasePlayer player, string name)
+        {
+            var b = FindBase(player, name);
+            if (b == null) { SendReply(player, "Keine Base '" + name + "'. /base list"); return; }
+            BasesOf(player).Remove(b);
+            var s = SessionOf(player);
+            if (s != null && s.Base == b) _sessions.Remove(player.userID);
+            foreach (var key in _photos.Keys.Where(k => k.StartsWith(player.userID + "|" + b.Name + "|")).ToList()) _photos.Remove(key);
+            InvalidateCaches(b);
+            SaveData();
+            SavePhotos();
+            SendReply(player, "Base '" + b.Name + "' gelöscht.");
+        }
+
+        private void SetDesc(BasePlayer player, string text)
+        {
+            var b = SelectedBase(player);
+            if (b == null) { SendReply(player, "Erst im Menü (/base) eine Base wählen."); return; }
+            b.Desc = (text ?? "").Trim();
+            if (b.Desc.Length > 200) b.Desc = b.Desc.Substring(0, 200);
+            SaveData();
+            SendReply(player, "Beschreibung gespeichert.");
+        }
+
+        // ---------- base frame and timeline ----------
+
+        private static Quaternion YawQ(float yaw) => Quaternion.Euler(0f, yaw, 0f);
+        private static Vector3 LocalOf(Session s, Vector3 world) => YawQ(-s.Yaw) * (world - s.O);
+
+        private static void SetPose(Ent ent, Vector3 pos, Quaternion rot)
+        {
+            ent.X = pos.x; ent.Y = pos.y; ent.Z = pos.z;
+            var r = rot.eulerAngles;
+            ent.RX = r.x; ent.RY = r.y; ent.RZ = r.z;
+        }
+
+        // world pose of a saved entity in a base standing at o with yaw; children follow their parent
+        private static Vector3 EntWorld(Vector3 o, float yaw, Ent ent, Dictionary<int, Ent> byEnt, out Quaternion rot)
+        {
+            var pos = new Vector3(ent.X, ent.Y, ent.Z);
+            var local = Quaternion.Euler(ent.RX, ent.RY, ent.RZ);
+            Ent parent;
+            if (ent.Parent >= 0 && byEnt.TryGetValue(ent.Parent, out parent))
+            {
+                Quaternion pr;
+                var pp = EntWorld(o, yaw, parent, byEnt, out pr);
+                rot = pr * local;
+                return pp + pr * pos;
+            }
+            rot = YawQ(yaw) * local;
+            return o + YawQ(yaw) * pos;
+        }
+
+        private class State
+        {
+            public int Grade = -1;
+            public ulong Skin;
+            public uint Colour;
+            public bool Built;
+        }
+
+        private static Dictionary<int, State> Replay(BaseSave b, int end)
+        {
+            var st = new Dictionary<int, State>();
+            for (int i = 0; i < end && i < b.Events.Count; i++) Apply(st, b.Events[i]);
+            return st;
+        }
+
+        private static void Apply(Dictionary<int, State> st, Ev ev)
+        {
+            State s;
+            if (!st.TryGetValue(ev.E, out s)) st[ev.E] = s = new State();
+            if (ev.T == 2) { s.Built = false; return; }
+            if (ev.T == 0) s.Built = true;
+            s.Grade = ev.G;
+            s.Skin = ev.S;
+            s.Colour = ev.C;
+        }
+
+        private static int PhaseStart(BaseSave b, int k) => k <= 0 ? 0 : b.Phases[Mathf.Min(k, b.Phases.Count) - 1].End;
+
+        private static Ev EventFor(int id, BaseEntity e, int type)
+        {
+            var block = e as BuildingBlock;
+            return block != null
+                ? new Ev { E = id, T = type, G = (int)block.grade, S = block.skinID, C = block.customColour }
+                : new Ev { E = id, T = type, G = -1 };
+        }
+
+        // what a base is made of: building parts, crops, locks and everything a player can place with an item
+        private bool Savable(BaseEntity e)
+        {
+            if (e == null || e.IsDestroyed || e.net == null) return false;
+            if (e is BasePlayer || e is BaseCorpse || e is DroppedItem || e is DroppedItemContainer || e is LootContainer || e is BaseVehicle || e is BaseNpc) return false;
+            if (e is BuildingBlock || e is GrowableEntity || e is BaseLock) return true;
+            return _deployItem.ContainsKey(e.prefabID);
+        }
+
+        private static void SetAnchor(Session s, BaseEntity e)
+        {
+            s.O = e.transform.position;
+            s.Yaw = e.transform.eulerAngles.y;
+            s.HasAnchor = true;
+        }
+
+        private static void StoreAnchor(Session s)
+        {
+            if (!s.HasAnchor) return;
+            var b = s.Base;
+            b.HasAnchor = true;
+            b.AX = s.O.x; b.AY = s.O.y; b.AZ = s.O.z; b.AYaw = s.Yaw;
+        }
+
+        // parts of one building share a group so a load attaches them to one building again
+        private static int GroupOf(Session s, BaseEntity e)
+        {
+            var d = e as DecayEntity;
+            if (d == null || d.buildingID == 0) return -1;
+            ulong key = (ulong)d.buildingID;
+            int g;
+            if (s.Groups.TryGetValue(key, out g)) return g;
+            g = 0;
+            foreach (var ent in s.Base.Ents) g = Mathf.Max(g, ent.Group + 1);
+            foreach (var known in s.Groups.Values) g = Mathf.Max(g, known + 1);
+            s.Groups[key] = g;
+            return g;
+        }
+
+        private Ent MakeEnt(Session s, BaseEntity e)
+        {
+            var ent = new Ent { Id = s.Base.NextId++, Prefab = e.PrefabName, Skin = e.skinID, Group = GroupOf(s, e) };
+            var parent = e.GetParentEntity();
+            int pid;
+            if (parent != null && parent.net != null && s.Map.TryGetValue(parent.net.ID.Value, out pid))
+            {
+                ent.Parent = pid;
+                ent.Bone = e.parentBone != 0 ? StringPool.Get(e.parentBone) : null;
+                SetPose(ent, e.transform.localPosition, e.transform.localRotation);
+            }
+            else SetPose(ent, LocalOf(s, e.transform.position), YawQ(-s.Yaw) * e.transform.rotation);
+            var block = e as BuildingBlock;
+            if (block != null && IsFoundation(block))
+            {
+                ent.Top = block.bounds.max.y;
+                ent.Corners = new List<float>();
+                foreach (var c in FoundationCorners(block))
+                {
+                    Vector3 l = block.transform.InverseTransformPoint(c);
+                    ent.Corners.Add(l.x);
+                    ent.Corners.Add(l.z);
+                }
+            }
+            if (block != null && block.ShortPrefabName.StartsWith("wall"))
+            {
+                // the soft side of a wall faces its local -x
+                Vector3 soft = YawQ(-s.Yaw) * (block.transform.rotation * Vector3.left);
+                ent.SoftX = soft.x;
+                ent.SoftZ = soft.z;
+            }
+            s.Base.Ents.Add(ent);
+            s.Map[e.net.ID.Value] = ent.Id;
+            return ent;
+        }
+
+        // ---------- tracking: /base start ----------
+
+        private void StartTracking(BasePlayer player, string name)
+        {
+            var b = name != null ? FindBase(player, name) : SessionOf(player)?.Base;
+            if (b == null)
+            {
+                if (name == null) { SendReply(player, "Benutzung: /base start Name"); return; }
+                b = NewBase(player, name);
+                if (b == null) return;
+            }
+            var s = OpenSession(player, b);
+            s.Tracking = true;
+            SendReply(player, "Schreibe mit für '" + b.Name + "' (Phase " + (b.Phases.Count + 1) + "): bauen, upgraden, abreißen. Speichern: /base save [Phase] oder /base save finish.");
+        }
+
+        private BaseSave NewBase(BasePlayer player, string name)
+        {
+            if (!ValidName(name)) { SendReply(player, "Name: 1-24 Zeichen, nur Buchstaben, Zahlen, _ und -."); return null; }
+            var list = BasesOf(player);
+            if (list.Count >= MaxBases) { SendReply(player, "Schon " + MaxBases + " Basen gespeichert. Erst eine löschen (/base delete Name)."); return null; }
+            var b = new BaseSave { Name = name };
+            list.Add(b);
+            return b;
+        }
+
+        private void StopTracking(BasePlayer player)
+        {
+            var s = SessionOf(player);
+            if (s == null || !s.Tracking) { SendReply(player, "Es wird gerade nichts mitgeschrieben."); return; }
+            s.Tracking = false;
+            SendReply(player, "Mitschreiben gestoppt" + (s.Pending.Count > 0 ? ", " + s.Pending.Count + " Änderungen warten noch auf /base save." : "."));
+        }
+
+        private void OnEntityBuilt(Planner planner, GameObject go)
+        {
+            if (_quiet || planner == null || go == null) return;
+            var player = planner.GetOwnerPlayer();
+            var e = go.ToBaseEntity();
+            if (player == null || e == null || !IsTracking(player)) return;
+            NextTick(() => TrackBuilt(player, e));
+        }
+
+        private void OnItemDeployed(Deployer deployer, BaseEntity entity, BaseEntity slotEntity)
+        {
+            if (_quiet || deployer == null) return;
+            var player = deployer.GetOwnerPlayer();
+            if (player == null || !IsTracking(player)) return;
+            NextTick(() => { TrackBuilt(player, entity); TrackBuilt(player, slotEntity); });
+        }
+
+        private bool IsTracking(BasePlayer player)
+        {
+            var s = SessionOf(player);
+            return s != null && s.Tracking;
+        }
+
+        private void TrackBuilt(BasePlayer player, BaseEntity e)
+        {
+            var s = player != null ? SessionOf(player) : null;
+            if (s == null || !s.Tracking || !Savable(e) || s.Map.ContainsKey(e.net.ID.Value)) return;
+            if (!s.HasAnchor) SetAnchor(s, e);
+            var ent = MakeEnt(s, e);
+            s.Pending.Add(EventFor(ent.Id, e, 0));
+        }
+
+        private void OnStructureUpgrade(BuildingBlock block, BasePlayer player, BuildingGrade.Enum grade)
+        {
+            if (_quiet || block == null || block.net == null || player == null) return;
+            var s = SessionOf(player);
+            if (s == null || !s.Tracking) return;
+            ulong nid = block.net.ID.Value;
+            NextTick(() =>
+            {
+                int id;
+                if (block == null || block.IsDestroyed || !s.Map.TryGetValue(nid, out id)) return;
+                s.Pending.Add(EventFor(id, block, 1));
+            });
+        }
+
+        private void OnEntityKill(BaseNetworkable entity)
+        {
+            if (_quiet || entity == null || entity.net == null || _sessions.Count == 0) return;
+            ulong nid = entity.net.ID.Value;
+            foreach (var s in _sessions.Values)
+            {
+                int id;
+                if (!s.Map.TryGetValue(nid, out id)) continue;
+                s.Map.Remove(nid);
+                if (s.Tracking) s.Pending.Add(new Ev { E = id, T = 2, G = -1 });
+            }
+        }
+
+        // ---------- area: two corners with the hammer ----------
+
+        private const string AreaUi = "base.area";
+        private const string AskUi = "base.ask";
+
+        private void StartArea(BasePlayer player, string name)
+        {
+            var b = name != null ? FindBase(player, name) : SessionOf(player)?.Base ?? SelectedBase(player);
+            if (b == null)
+            {
+                if (name == null) { SendReply(player, "Benutzung: /base area Name (neue oder gespeicherte Base)"); return; }
+                b = NewBase(player, name);
+                if (b == null) return;
+            }
+            var s = OpenSession(player, b);
+            s.Selecting = true;
+            s.P1 = s.P2 = null;
+            ShowAreaMenu(player, s);
+            SendReply(player, "Bereich für '" + b.Name + "': mit dem Hammer auf Ecke 1 und Ecke 2 schlagen (oder /base pos1, /base pos2 = Blickpunkt). Dann im Menü speichern.");
+        }
+
+        private void SetAreaPos(BasePlayer player, int which)
+        {
+            var s = SessionOf(player);
+            if (s == null || !s.Selecting) { SendReply(player, "Erst /base area Name."); return; }
+            RaycastHit hit;
+            if (!Physics.Raycast(player.eyes.HeadRay(), out hit, 40f, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore))
+            {
+                SendReply(player, "Schau auf einen Punkt (max. 40 m).");
+                return;
+            }
+            if (which == 1) s.P1 = hit.point; else s.P2 = hit.point;
+            ShowAreaMenu(player, s);
+        }
+
+        private object OnHammerHit(BasePlayer player, HitInfo info)
+        {
+            var s = player != null ? SessionOf(player) : null;
+            if (s == null || !s.Selecting || info == null) return null;
+            Vector3 point = info.HitPositionWorld;
+            if (s.P1 == null || s.P2 != null) { s.P1 = point; s.P2 = null; }
+            else s.P2 = point;
+            ShowAreaMenu(player, s);
+            return null;
+        }
+
+        private static Bounds AreaBox(Session s)
+        {
+            Vector3 a = s.P1.Value, c = s.P2 ?? s.P1.Value;
+            var box = new Bounds();
+            box.SetMinMax(Vector3.Min(a, c) - new Vector3(1.6f, s.AreaDown, 1.6f), Vector3.Max(a, c) + new Vector3(1.6f, s.AreaUp, 1.6f));
+            return box;
+        }
+
+        private void SelectionTick()
+        {
+            foreach (var pair in _sessions)
+            {
+                var s = pair.Value;
+                if (!s.Selecting || s.P1 == null) continue;
+                var player = BasePlayer.FindByID(pair.Key);
+                if (player == null || !player.IsConnected) continue;
+                float d = SelectionInterval + 0.1f;
+                var box = AreaBox(s);
+                Vector3 min = box.min, max = box.max;
+                var c = new Vector3[8];
+                for (int k = 0; k < 8; k++) c[k] = new Vector3((k & 1) == 0 ? min.x : max.x, (k & 2) == 0 ? min.y : max.y, (k & 4) == 0 ? min.z : max.z);
+                for (int k = 0; k < 8; k++)
+                    for (int bit = 1; bit < 8; bit <<= 1)
+                        if ((k & bit) == 0)
+                        {
+                            Line(player, d, Cyan, c[k], c[k | bit]);
+                            Line(player, d, Cyan, c[k] + Vector3.up * 0.04f, c[k | bit] + Vector3.up * 0.04f);
+                        }
+                player.SendConsoleCommand("ddraw.sphere", d, Green, s.P1.Value, 0.4f);
+                if (s.P2 != null) player.SendConsoleCommand("ddraw.sphere", d, Yellow, s.P2.Value, 0.4f);
+                player.SendConsoleCommand("ddraw.text", d, Cyan, box.center + Vector3.up * (box.extents.y + 0.5f), "<size=16>" + s.Base.Name + " · Phase " + (s.Base.Phases.Count + 1) + "</size>");
+            }
+        }
+
+        private void ShowAreaMenu(BasePlayer player, Session s)
+        {
+            CuiHelper.DestroyUi(player, AreaUi);
+            if (!s.Selecting) return;
+            var ui = new CuiElementContainer();
+            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.94" }, RectTransform = { AnchorMin = "0.78 0.3", AnchorMax = "0.98 0.66" }, CursorEnabled = true }, "Overlay", AreaUi);
+            UiText(ui, AreaUi, "<b>Bereich: " + s.Base.Name + "</b>  (Phase " + (s.Base.Phases.Count + 1) + ")", 14, 0.04f, 0.88f, 0.96f, 0.98f);
+            UiText(ui, AreaUi, "Ecke 1 " + (s.P1 != null ? "<color=#40ff40>gesetzt</color>" : "fehlt") + "   Ecke 2 " + (s.P2 != null ? "<color=#ffee20>gesetzt</color>" : "fehlt") +
+                "\nHammer-Schlag setzt die Ecken", 11, 0.04f, 0.74f, 0.96f, 0.88f);
+            UiButton(ui, AreaUi, "Ecke 1 = Blick", "base.ui area pos1", Grey, 0.04f, 0.63f, 0.49f, 0.72f);
+            UiButton(ui, AreaUi, "Ecke 2 = Blick", "base.ui area pos2", Grey, 0.51f, 0.63f, 0.96f, 0.72f);
+            UiText(ui, AreaUi, "oben +" + s.AreaUp.ToString("0.0") + " m", 11, 0.04f, 0.52f, 0.4f, 0.61f);
+            UiButton(ui, AreaUi, "+", "base.ui area up 1.5", Grey, 0.42f, 0.52f, 0.68f, 0.61f);
+            UiButton(ui, AreaUi, "-", "base.ui area up -1.5", Grey, 0.7f, 0.52f, 0.96f, 0.61f);
+            UiText(ui, AreaUi, "unten -" + s.AreaDown.ToString("0.0") + " m", 11, 0.04f, 0.41f, 0.4f, 0.5f);
+            UiButton(ui, AreaUi, "+", "base.ui area down 1.5", Grey, 0.42f, 0.41f, 0.68f, 0.5f);
+            UiButton(ui, AreaUi, "-", "base.ui area down -1.5", Grey, 0.7f, 0.41f, 0.96f, 0.5f);
+            UiButton(ui, AreaUi, "Als Phase " + (s.Base.Phases.Count + 1) + " speichern", "base.ui area save", "0.25 0.55 0.2 1", 0.04f, 0.27f, 0.96f, 0.37f);
+            UiButton(ui, AreaUi, "Als Finish speichern", "base.ui area finish", "0.2 0.45 0.6 1", 0.04f, 0.15f, 0.96f, 0.25f);
+            UiButton(ui, AreaUi, "Abbrechen", "base.ui area cancel", "0.5 0.2 0.2 1", 0.04f, 0.03f, 0.96f, 0.13f);
+            CuiHelper.AddUi(player, ui);
+        }
+
+        private void AreaAction(BasePlayer player, string action, float value)
+        {
+            var s = SessionOf(player);
+            if (s == null || !s.Selecting) { CuiHelper.DestroyUi(player, AreaUi); return; }
+            switch (action)
+            {
+                case "pos1": SetAreaPos(player, 1); return;
+                case "pos2": SetAreaPos(player, 2); return;
+                case "up": s.AreaUp = Mathf.Clamp(s.AreaUp + value, 0.5f, 60f); break;
+                case "down": s.AreaDown = Mathf.Clamp(s.AreaDown + value, 0f, 30f); break;
+                case "save":
+                case "finish":
+                    if (s.P1 == null) { SendReply(player, "Erst Ecke 1 setzen."); return; }
+                    SavePhase(player, s, null, action == "finish", true);
+                    return;
+                case "cancel":
+                    s.Selecting = false;
+                    break;
+            }
+            ShowAreaMenu(player, s);
+        }
+
+        // ---------- save a phase ----------
+
+        // /base save [Name] [Phase label...] [finish]
+        private void SaveCommand(BasePlayer player, string[] args)
+        {
+            var words = new List<string>(args.Skip(1));
+            bool finish = false;
+            if (words.Count > 0)
+            {
+                string last = words[words.Count - 1].ToLowerInvariant();
+                if (last == "finish" || last == "fertig" || last == "final") { finish = true; words.RemoveAt(words.Count - 1); }
+            }
+            var s = SessionOf(player);
+            BaseSave b = null;
+            if (words.Count > 0) b = FindBase(player, words[0]);
+            if (b != null) words.RemoveAt(0);
+            else if (s == null)
+            {
+                if (words.Count == 0) { SendReply(player, "Benutzung: /base save Name [Phase] [finish]  (oder erst /base start Name)"); return; }
+                b = NewBase(player, words[0]);
+                if (b == null) return;
+                words.RemoveAt(0);
+            }
+            else b = s.Base;
+            s = OpenSession(player, b);
+            string label = words.Count > 0 ? string.Join(" ", words.ToArray()) : null;
+            SavePhase(player, s, label, finish, s.Selecting && s.P1 != null);
+        }
+
+        private static int Depth(BaseEntity e)
+        {
+            int d = 0;
+            for (var p = e.GetParentEntity(); p != null && d < 8; p = p.GetParentEntity()) d++;
+            return d;
+        }
+
+        // the live entities that make up the session's base: tracked ones, everything in their buildings
+        // (or only what is inside the area box), and their children; parents first, then bottom to top
+        private List<BaseEntity> Snapshot(BasePlayer player, Session s, Bounds? area)
+        {
+            var set = new HashSet<BaseEntity>();
+            var buildings = new HashSet<ulong>();
+            foreach (var nid in s.Map.Keys.ToList())
+            {
+                var e = BaseNetworkable.serverEntities.Find(new NetworkableId(nid)) as BaseEntity;
+                if (!Savable(e)) continue;
+                if (area == null || area.Value.Contains(e.transform.position)) set.Add(e);
+                var d = e as DecayEntity;
+                if (d != null && d.buildingID != 0) buildings.Add((ulong)d.buildingID);
+            }
+            if (area != null)
+            {
+                var found = new List<BaseEntity>();
+                Vis.Entities(area.Value.center, area.Value.extents.magnitude, found);
+                foreach (var e in found) if (Savable(e) && area.Value.Contains(e.transform.position)) set.Add(e);
+            }
+            else
+            {
+                if (buildings.Count == 0)
+                {
+                    // nothing tracked yet: the building the player looks at
+                    RaycastHit hit;
+                    if (Physics.Raycast(player.eyes.HeadRay(), out hit, 40f, _constructionMask, QueryTriggerInteraction.Ignore))
+                    {
+                        var aimed = hit.GetEntity() as DecayEntity;
+                        if (aimed != null && aimed.buildingID != 0) buildings.Add((ulong)aimed.buildingID);
+                    }
+                }
+                foreach (ulong id in buildings)
+                {
+                    var building = BuildingManager.server.GetBuilding((uint)id);
+                    if (building == null) continue;
+                    foreach (var e in building.buildingBlocks) if (Savable(e)) set.Add(e);
+                    foreach (var e in building.decayEntities) if (Savable(e)) set.Add(e);
+                }
+            }
+            foreach (var e in set.ToList()) AddChildren(e, set);
+            return set.OrderBy(Depth).ThenBy(e => Mathf.Floor(e.transform.position.y / 1.5f))
+                .ThenBy(e => e is BuildingBlock && IsFoundation((BuildingBlock)e) ? 0 : 1).ThenBy(e => e.transform.position.y).ToList();
+        }
+
+        private void AddChildren(BaseEntity e, HashSet<BaseEntity> set)
+        {
+            foreach (var child in e.children)
+                if (Savable(child) && set.Add(child)) AddChildren(child, set);
+        }
+
+        private void SavePhase(BasePlayer player, Session s, string label, bool finish, bool useArea)
+        {
+            var b = s.Base;
+            if (s.Ask != null) { SendReply(player, "Erst die offene Frage beantworten: /base yes oder /base no."); return; }
+            if (finish && b.Finished) { SendReply(player, "'" + b.Name + "' ist schon fertig gespeichert."); return; }
+            Bounds? area = useArea ? AreaBox(s) : (Bounds?)null;
+            var world = Snapshot(player, s, area);
+            if (world.Count == 0 && s.Pending.Count == 0)
+            {
+                SendReply(player, "Nichts gefunden. Erst /base start Name und bauen, auf die Base schauen oder /base area Name.");
+                return;
+            }
+            if (!s.HasAnchor)
+            {
+                var first = world.FirstOrDefault(e => e is BuildingBlock && IsFoundation((BuildingBlock)e)) ?? world[0];
+                SetAnchor(s, first);
+            }
+            var byEnt = b.Ents.ToDictionary(x => x.Id);
+            int committed = b.Events.Count;
+            var startState = Replay(b, committed);
+            var st = Replay(b, committed);
+            var events = new List<Ev>();
+            foreach (var ev in s.Pending) { events.Add(ev); Apply(st, ev); }
+
+            var claimed = new HashSet<int>(s.Map.Values);
+            var seen = new HashSet<int>();
+            int matchedOld = 0;
+            var fresh = new List<BaseEntity>();
+            foreach (var e in world)
+            {
+                int id;
+                bool mapped = s.Map.TryGetValue(e.net.ID.Value, out id) && byEnt.ContainsKey(id);
+                if (!mapped) id = Match(s, e, st, claimed, byEnt);
+                if (id < 0) { fresh.Add(e); continue; }
+                if (byEnt[id].Prefab != e.PrefabName || !SamePlace(s, byEnt[id], e, byEnt, MatchDistance * 2f))
+                {
+                    // moved or swapped: the old part is gone, this is a new one
+                    s.Map.Remove(e.net.ID.Value);
+                    fresh.Add(e);
+                    continue;
+                }
+                s.Map[e.net.ID.Value] = id;
+                claimed.Add(id);
+                seen.Add(id);
+                State before;
+                if (startState.TryGetValue(id, out before) && before.Built) matchedOld++;
+                State x;
+                st.TryGetValue(id, out x);
+                if (x == null || !x.Built) { var ev = EventFor(id, e, 0); events.Add(ev); Apply(st, ev); continue; }
+                var block = e as BuildingBlock;
+                if (block != null && ((int)block.grade != x.Grade || block.skinID != x.Skin || block.customColour != x.Colour))
+                {
+                    var ev = EventFor(id, e, 1);
+                    events.Add(ev);
+                    Apply(st, ev);
+                }
+            }
+
+            if (startState.Any(p => p.Value.Built) && matchedOld == 0 && !useArea)
+            {
+                SendReply(player, "'" + b.Name + "' steht hier nicht. Lade die Base (/base load " + b.Name + ") und bau dort weiter, oder nimm /base area.");
+                return;
+            }
+
+            foreach (var e in fresh)
+            {
+                var ent = MakeEnt(s, e);
+                byEnt[ent.Id] = ent;
+                seen.Add(ent.Id);
+                var ev = EventFor(ent.Id, e, 0);
+                events.Add(ev);
+                Apply(st, ev);
+            }
+
+            // parts that are no longer there (only inside the box when an area is used)
+            foreach (var pair in st.ToList())
+            {
+                if (!pair.Value.Built || seen.Contains(pair.Key)) continue;
+                Ent ent;
+                if (!byEnt.TryGetValue(pair.Key, out ent)) continue;
+                Quaternion rot;
+                if (area != null && !area.Value.Contains(EntWorld(s.O, s.Yaw, ent, byEnt, out rot))) continue;
+                var ev = new Ev { E = pair.Key, T = 2, G = -1 };
+                events.Add(ev);
+                Apply(st, ev);
+            }
+
+            // built and removed again within this phase: never happened
+            events.RemoveAll(ev =>
+            {
+                State before, after;
+                bool wasBuilt = startState.TryGetValue(ev.E, out before) && before.Built;
+                bool isBuilt = st.TryGetValue(ev.E, out after) && after.Built;
+                return !wasBuilt && !isBuilt;
+            });
+
+            if (events.Count == 0 && !finish) { SendReply(player, "Keine Änderungen seit der letzten Phase."); return; }
+            if (string.IsNullOrEmpty(label)) label = finish ? "Final" : "Phase " + (b.Phases.Count + 1);
+
+            // removals of parts that earlier phases built: ask whether to rewrite those phases
+            var earlier = new HashSet<int>(events.Where(ev => ev.T == 2).Select(ev => ev.E)
+                .Where(id => { State x; return startState.TryGetValue(id, out x) && x.Built; }));
+            if (earlier.Count > 0)
+            {
+                var ask = new Ask { Events = events, Label = label, Finish = finish, Earlier = earlier, World = world };
+                s.Ask = ask;
+                ulong uid = player.userID;
+                ask.Timeout = timer.Once(AskTimeout, () =>
+                {
+                    if (s.Ask != ask) return;
+                    var p = BasePlayer.FindByID(uid);
+                    if (p != null) Answer(p, false);
+                    else s.Ask = null;
+                });
+                ShowAsk(player, earlier.Count);
+                SendReply(player, "<color=#ff4030>Warnung:</color> " + earlier.Count + " Teile aus früheren Phasen wurden abgerissen. Frühere Phasen jetzt überschreiben? /base yes oder /base no (Standard nein, nach " + AskTimeout + " s).");
+                return;
+            }
+            Commit(player, s, events, label, finish, null, world);
+        }
+
+        private int Match(Session s, BaseEntity e, Dictionary<int, State> st, HashSet<int> claimed, Dictionary<int, Ent> byEnt)
+        {
+            if (!s.HasAnchor) return -1;
+            foreach (var ent in s.Base.Ents)
+            {
+                if (claimed.Contains(ent.Id) || ent.Prefab != e.PrefabName) continue;
+                State x;
+                if (!st.TryGetValue(ent.Id, out x) || !x.Built) continue;
+                if (SamePlace(s, ent, e, byEnt, MatchDistance)) return ent.Id;
+            }
+            return -1;
+        }
+
+        // children (locks, ...) are compared to their parent: bone offsets make world positions unreliable
+        private static bool SamePlace(Session s, Ent ent, BaseEntity e, Dictionary<int, Ent> byEnt, float limit)
+        {
+            if (ent.Parent >= 0)
+            {
+                var parent = e.GetParentEntity();
+                int pid;
+                return parent != null && parent.net != null && s.Map.TryGetValue(parent.net.ID.Value, out pid) && pid == ent.Parent &&
+                    Vector3.Distance(e.transform.localPosition, new Vector3(ent.X, ent.Y, ent.Z)) < limit;
+            }
+            Quaternion rot;
+            return Vector3.Distance(EntWorld(s.O, s.Yaw, ent, byEnt, out rot), e.transform.position) < limit;
+        }
+
+        private void ShowAsk(BasePlayer player, int count)
+        {
+            CuiHelper.DestroyUi(player, AskUi);
+            var ui = new CuiElementContainer();
+            ui.Add(new CuiPanel { Image = { Color = "0.25 0.05 0.04 0.96" }, RectTransform = { AnchorMin = "0.35 0.42", AnchorMax = "0.65 0.6" }, CursorEnabled = true }, "Overlay", AskUi);
+            UiText(ui, AskUi, "<b>Warnung</b>\nÄnderungen an früheren Phasen erkannt (" + count + " Teile abgerissen).\nFrühere Phasen jetzt überschreiben?", 13, 0.04f, 0.38f, 0.96f, 0.96f, TextAnchor.MiddleCenter);
+            UiButton(ui, AskUi, "Ja, überschreiben", "base.ui ask yes", "0.55 0.2 0.15 1", 0.04f, 0.06f, 0.48f, 0.32f);
+            UiButton(ui, AskUi, "Nein (Standard)", "base.ui ask no", "0.25 0.55 0.2 1", 0.52f, 0.06f, 0.96f, 0.32f);
+            CuiHelper.AddUi(player, ui);
+        }
+
+        // yes: the removed parts vanish from the earlier phases too; no: they stay there and this phase removes them
+        private void Answer(BasePlayer player, bool yes)
+        {
+            CuiHelper.DestroyUi(player, AskUi);
+            var s = SessionOf(player);
+            if (s == null || s.Ask == null) { SendReply(player, "Keine offene Frage."); return; }
+            var ask = s.Ask;
+            s.Ask = null;
+            ask.Timeout?.Destroy();
+            Commit(player, s, ask.Events, ask.Label, ask.Finish, yes ? ask.Earlier : null, ask.World);
+        }
+
+        private void Commit(BasePlayer player, Session s, List<Ev> events, string label, bool finish, HashSet<int> purge, List<BaseEntity> world)
+        {
+            var b = s.Base;
+            if (purge != null && purge.Count > 0)
+            {
+                var prefix = new int[b.Events.Count + 1];
+                var keep = new List<Ev>();
+                for (int i = 0; i < b.Events.Count; i++)
+                {
+                    prefix[i] = keep.Count;
+                    if (!purge.Contains(b.Events[i].E)) keep.Add(b.Events[i]);
+                }
+                prefix[b.Events.Count] = keep.Count;
+                foreach (var p in b.Phases)
+                {
+                    p.End = prefix[Mathf.Clamp(p.End, 0, b.Events.Count)];
+                    p.Wires.RemoveAll(w => purge.Contains(w.From) || purge.Contains(w.To));
+                }
+                b.Events = keep;
+                events = events.Where(ev => !purge.Contains(ev.E)).ToList();
+                b.Ents.RemoveAll(e => purge.Contains(e.Id));
+                foreach (var key in s.Map.Where(pair => purge.Contains(pair.Value)).Select(pair => pair.Key).ToList()) s.Map.Remove(key);
+            }
+            int added = events.Count(ev => ev.T == 0), graded = events.Count(ev => ev.T == 1), removed = events.Count(ev => ev.T == 2);
+            b.Events.AddRange(events);
+            var used = new HashSet<int>(b.Events.Select(ev => ev.E));
+            b.Ents.RemoveAll(e => !used.Contains(e.Id));
+            var phase = new Phase { Name = label, End = b.Events.Count, Saved = DateTime.Now.ToString("yyyy-MM-dd HH:mm") };
+            b.Phases.Add(phase);
+            FillStats(b, phase, world);
+            CaptureWires(s, phase, world);
+            if (finish) b.Finished = true;
+            s.Pending.Clear();
+            s.Selecting = false;
+            CuiHelper.DestroyUi(player, AreaUi);
+            StoreAnchor(s);
+            InvalidateCaches(b);
+            SaveData();
+            SendReply(player, "<color=#40ff40>" + b.Name + ": '" + label + "' gespeichert</color> (Phase " + b.Phases.Count + (finish ? ", fertig" : "") + "): " +
+                added + " neu, " + graded + " Upgrades, " + removed + " abgerissen" + (purge != null ? ", frühere Phasen überschrieben" : "") +
+                ". Stand: " + phase.Blocks + " Bauteile, " + phase.Deployables + " Deployables, " + phase.Tcs + " TCs.");
+        }
+
+        private void FillStats(BaseSave b, Phase p, List<BaseEntity> world)
+        {
+            var st = Replay(b, p.End);
+            var byEnt = b.Ents.ToDictionary(x => x.Id);
+            foreach (var pair in st)
+            {
+                Ent ent;
+                if (!pair.Value.Built || !byEnt.TryGetValue(pair.Key, out ent)) continue;
+                uint pid = StringPool.Get(ent.Prefab);
+                // deployables have a Construction too; building parts live under "building core"
+                var con = ent.Prefab.Contains("/building core/") ? PrefabAttribute.server.Find<Construction>(pid) : null;
+                if (con != null)
+                {
+                    p.Blocks++;
+                    var twig = con.GetGrade(BuildingGrade.Enum.Twigs, 0);
+                    if (twig != null) AddCost(p.Cost, twig.CostToBuild());
+                    if (pair.Value.Grade > 0)
+                    {
+                        var grade = con.GetGrade((BuildingGrade.Enum)pair.Value.Grade, pair.Value.Skin);
+                        if (grade != null) AddCost(p.Cost, grade.CostToBuild());
+                    }
+                    continue;
+                }
+                if (ent.Prefab.Contains("cupboard.tool")) p.Tcs++;
+                ItemDefinition def;
+                if (!_deployItem.TryGetValue(pid, out def)) continue;
+                p.Deployables++;
+                var bp = ItemManager.FindBlueprint(def);
+                if (bp != null) AddCost(p.Cost, bp.ingredients);
+            }
+            if (world == null) return;
+            foreach (var e in world)
+            {
+                var tc = e as BuildingPrivlidge;
+                if (tc == null || tc.IsDestroyed) continue;
+                var list = new List<ItemAmount>();
+                tc.CalculateUpkeepCostAmounts(list);
+                var building = tc.GetBuilding();
+                if (list.Count == 0 && building != null)
+                {
+                    // the server's cached upkeep is still empty right after building: add it up per part
+                    float parts = tc.CalculateUpkeepCostFraction(false), doors = tc.CalculateUpkeepCostFraction(true);
+                    foreach (var d in building.decayEntities) d.CalculateUpkeepCostAmounts(list, tc.GetEntityUpkeepMultiplier(d, parts, doors));
+                }
+                AddCost(p.Upkeep, list);
+            }
+        }
+
+        private static void AddCost(Dictionary<string, int> into, IEnumerable<ItemAmount> list)
+        {
+            if (list == null) return;
+            foreach (var a in list)
+            {
+                if (a == null || a.itemDef == null) continue;
+                int had;
+                into.TryGetValue(a.itemDef.shortname, out had);
+                into[a.itemDef.shortname] = had + Mathf.RoundToInt(a.amount);
+            }
+        }
+
+        // the wires between saved parts as they are now; the build replays them at the end of the phase
+        private void CaptureWires(Session s, Phase p, List<BaseEntity> world)
+        {
+            if (world == null) return;
+            foreach (var e in world)
+            {
+                var io = e as IOEntity;
+                int from;
+                if (io == null || io.outputs == null || !s.Map.TryGetValue(io.net.ID.Value, out from)) continue;
+                for (int i = 0; i < io.outputs.Length; i++)
+                {
+                    var slot = io.outputs[i];
+                    var target = slot.connectedTo.Get(true);
+                    int to;
+                    if (target == null || target.net == null || !s.Map.TryGetValue(target.net.ID.Value, out to)) continue;
+                    var w = new Wire { From = from, Out = i, To = to, In = slot.connectedToSlot, Colour = (int)slot.wireColour };
+                    if (slot.linePoints != null)
+                        foreach (var pt in slot.linePoints) { w.Points.Add(pt.x); w.Points.Add(pt.y); w.Points.Add(pt.z); }
+                    p.Wires.Add(w);
+                }
+            }
+        }
+
+        // ---------- small UI helpers ----------
+
+        private static void UiText(CuiElementContainer ui, string parent, string text, int size, float x0, float y0, float x1, float y1, TextAnchor align = TextAnchor.MiddleLeft)
+        {
+            ui.Add(new CuiLabel
+            {
+                Text = { Text = text, FontSize = size, Align = align, Color = "0.92 0.92 0.92 1" },
+                RectTransform = { AnchorMin = F(x0) + " " + F(y0), AnchorMax = F(x1) + " " + F(y1) }
+            }, parent);
+        }
+
+        private static void UiButton(CuiElementContainer ui, string parent, string text, string command, string colour, float x0, float y0, float x1, float y1, int size = 12)
+        {
+            ui.Add(new CuiButton
+            {
+                Button = { Command = command, Color = colour },
+                Text = { Text = text, FontSize = size, Align = TextAnchor.MiddleCenter, Color = "0.95 0.95 0.95 1" },
+                RectTransform = { AnchorMin = F(x0) + " " + F(y0), AnchorMax = F(x1) + " " + F(y1) }
+            }, parent);
+        }
+
+        // ---------- load: the tool with preview ----------
+
+        private void Load(BasePlayer player, string name, string phaseText, string modeText)
+        {
+            if (string.IsNullOrEmpty(name)) { ListBases(player); return; }
+            var b = FindBase(player, name);
+            if (b == null) { SendReply(player, "Keine Base '" + name + "'. /base list"); return; }
+            if (b.Phases.Count == 0) { SendReply(player, "'" + b.Name + "' hat noch keine gespeicherte Phase."); return; }
+            int phase = 1;
+            if (phaseText != null)
+            {
+                string p = phaseText.ToLowerInvariant();
+                if (p == "final" || p == "finish" || p == "last" || p == "fertig") phase = b.Phases.Count;
+                else if (!int.TryParse(phaseText, out phase) || phase < 1 || phase > b.Phases.Count)
+                {
+                    SendReply(player, "Phase 1-" + b.Phases.Count + " oder final.");
+                    return;
+                }
+            }
+            int mode = DefaultMode;
+            if (modeText != null && (!int.TryParse(modeText, out mode) || mode < 1 || mode > 3))
+            {
+                SendReply(player, "Modus 1, 2 oder 3 (1 = ignoriert Terrain, 2 = passt Höhe an, 3 = nur eben).");
+                return;
+            }
+            if (FootprintOf(player, b, phase) == null) { SendReply(player, "Phase " + phase + " von '" + b.Name + "' hat keine Foundation."); return; }
+            var item = ItemManager.CreateByName(ToolItem, 1);
+            if (item == null) { SendReply(player, "Werkzeug-Item '" + ToolItem + "' fehlt im Spiel."); return; }
+            item.name = ToolPrefix + b.Name + PhaseTag + phase + ModeTag + mode;
+            item.MarkDirty();
+            player.GiveItem(item);
+            CuiHelper.DestroyUi(player, MainUi);
+            SendReply(player, "Werkzeug '" + b.Name + "' Phase " + phase + " in deinem Inventar. In der Hand: Vorschau, Linksklick = bauen, Mausrad-Klick = Menü.");
+        }
+
+        // the tool's name: "Base: Name | Phase 2 | Modus 3"
+        private Footprint HeldFootprint(BasePlayer player, out int mode)
+        {
+            mode = DefaultMode;
+            var item = player != null ? player.GetActiveItem() : null;
+            if (item == null || item.info.shortname != ToolItem || item.name == null || !item.name.StartsWith(ToolPrefix)) return null;
+            string rest = item.name.Substring(ToolPrefix.Length);
+            int tag = rest.LastIndexOf(ModeTag);
+            if (tag >= 0)
+            {
+                int.TryParse(rest.Substring(tag + ModeTag.Length), out mode);
+                rest = rest.Substring(0, tag);
+            }
+            if (mode < 1 || mode > 3) mode = DefaultMode;
+            int phase = 1;
+            tag = rest.LastIndexOf(PhaseTag);
+            if (tag >= 0)
+            {
+                int.TryParse(rest.Substring(tag + PhaseTag.Length), out phase);
+                rest = rest.Substring(0, tag);
+            }
+            var b = FindBase(player, rest);
+            if (b == null || b.Phases.Count == 0) return null;
+            var fp = FootprintOf(player, b, Mathf.Clamp(phase, 1, b.Phases.Count));
+            // a base with walls on its foundations has to stay rigid: mode 2 would move foundations apart
+            if (fp != null && fp.Rigid && mode == 2) mode = 3;
+            return fp;
+        }
+
+        // the foundations standing at the end of a phase, centred, as the preview's footprint
+        private Footprint FootprintOf(BasePlayer player, BaseSave b, int phase)
+        {
+            string key = player.userID + "|" + b.Name + "|" + phase;
+            Footprint fp;
+            if (_footCache.TryGetValue(key, out fp)) return fp;
+            var st = Replay(b, b.Phases[phase - 1].End);
+            var found = new List<Ent>();
+            bool other = false;
+            foreach (var e in b.Ents)
+            {
+                State x;
+                if (!st.TryGetValue(e.Id, out x) || !x.Built) continue;
+                if (e.Parent < 0 && e.Corners != null && e.Corners.Count >= 6) found.Add(e);
+                else if (!e.Prefab.Contains("cupboard.tool")) other = true;
+            }
+            if (found.Count == 0) return null;
+            float cx = found.Average(e => e.X), cz = found.Average(e => e.Z), minY = found.Min(e => e.Y);
+            fp = new Footprint { Name = b.Name + PhaseTag + phase, Base = b, Phase = phase, Rigid = other };
+            foreach (var e in found)
+                fp.Foundations.Add(new Piece
+                {
+                    Prefab = e.Prefab, X = e.X - cx, Y = e.Y - minY, Z = e.Z - cz, Yaw = e.RY, Grade = st[e.Id].Grade, Skin = st[e.Id].Skin,
+                    Top = e.Top, Corners = e.Corners, Group = e.Group, Ent = e.Id
+                });
+            _footCache[key] = fp;
+            return fp;
+        }
+
+        private void Place(BasePlayer player, Footprint fp, int mode, PreviewState state)
+        {
+            bool locked = state.Locked != null;
+            if (locked) fp = state.LockedFp;
+            var plan = locked ? state.Locked : MakePlan(player, fp, mode, state, null);
+            if (plan == null) { SendReply(player, "Schau auf den Boden (max. " + AimRange + " m)."); return; }
+            if (plan.Status == FootLevels.Status.Blocked)
+            {
+                DrawPlan(player, fp, plan, 6f);
+                SendReply(player, "Hier geht's nicht: " + plan.Reason + ". Die roten Foundations zeigen wo.");
+                return;
+            }
+            Unlock(state);
+            CuiHelper.DestroyUi(player, MenuUi);
+            StartJob(player, fp, plan);
+        }
+
+        // ---------- the animated build ----------
+
+        private const string BuildUi = "base.build";
+
+        private class Job
+        {
+            public BasePlayer Player;
+            public BaseSave Base;
+            public Session S;
+            public Vector3 O;
+            public float Yaw;
+            public Dictionary<int, Ent> ByEnt;
+            public List<KeyValuePair<Vector3, Vector3>> Feet = new List<KeyValuePair<Vector3, Vector3>>(); // foundation (base frame) -> shift from the plan
+            public Dictionary<int, Vector3> Shift = new Dictionary<int, Vector3>();
+            public int[] Order;                       // event indexes in build order
+            public int[] EventPhase;                  // phase of each event
+            public int Cursor, Target, PhaseIndex, Wired;
+            public float Speed = DefaultSpeed, Budget, NextUi;
+            public bool Fake, Paused, Closed;
+            public Dictionary<int, BaseEntity> Live = new Dictionary<int, BaseEntity>();
+            public Dictionary<int, DecayEntity> Roots = new Dictionary<int, DecayEntity>();
+            public Dictionary<int, float> Fresh = new Dictionary<int, float>();
+            public Dictionary<int, int> PhaseOf = new Dictionary<int, int>();
+            public Dictionary<int, State> St = new Dictionary<int, State>();
+        }
+
+        private void StartJob(BasePlayer player, Footprint fp, Plan plan)
+        {
+            var b = fp.Base;
+            var byEnt = b.Ents.ToDictionary(x => x.Id);
+            // base frame from the first foundation: its plan rotation is the view yaw plus its own yaw
+            var p0 = fp.Foundations[0];
+            Ent e0 = byEnt[p0.Ent];
+            float yaw = plan.Rotations[0].eulerAngles.y - p0.Yaw;
+            Vector3 o = plan.Positions[0] - YawQ(yaw) * new Vector3(e0.X, e0.Y, e0.Z);
+            var job = new Job { Player = player, Base = b, O = o, Yaw = yaw, ByEnt = byEnt, PhaseIndex = fp.Phase - 1 };
+            for (int i = 0; i < fp.Foundations.Count; i++)
+            {
+                Ent e = byEnt[fp.Foundations[i].Ent];
+                Quaternion r;
+                Vector3 shift = plan.Positions[i] - EntWorld(o, yaw, e, byEnt, out r);
+                job.Shift[e.Id] = shift;
+                job.Feet.Add(new KeyValuePair<Vector3, Vector3>(new Vector3(e.X, e.Y, e.Z), shift));
+            }
+            job.EventPhase = new int[b.Events.Count];
+            for (int i = 0, k = 0; i < b.Events.Count; i++)
+            {
+                while (k < b.Phases.Count - 1 && i >= b.Phases[k].End) k++;
+                job.EventPhase[i] = k;
+            }
+            job.Order = Enumerable.Range(0, b.Events.Count).ToArray();
+            if (!b.Timeline)
+            {
+                // no tracked order (old saves): bottom to top within each phase, parents last
+                for (int k = 0; k < b.Phases.Count; k++)
+                {
+                    int start = PhaseStart(b, k), end = b.Phases[k].End;
+                    var part = job.Order.Skip(start).Take(end - start).OrderBy(i => byEnt.ContainsKey(b.Events[i].E) && byEnt[b.Events[i].E].Parent >= 0 ? 1 : 0)
+                        .ThenBy(i => byEnt.ContainsKey(b.Events[i].E) ? byEnt[b.Events[i].E].Y : 0f).ToArray();
+                    Array.Copy(part, 0, job.Order, start, part.Length);
+                }
+            }
+            Job old;
+            if (_jobs.TryGetValue(player.userID, out old)) old.Closed = true;
+            _jobs[player.userID] = job;
+
+            var s = OpenSession(player, b);
+            s.O = o;
+            s.Yaw = yaw;
+            s.HasAnchor = true;
+            s.Map.Clear();
+            s.Groups.Clear();
+            s.Pending.Clear();
+            job.S = s;
+            StoreAnchor(s);
+            SaveData();
+
+            // earlier phases appear at once, the loaded one is built part by part
+            job.Target = PhaseStart(b, job.PhaseIndex);
+            while (job.Cursor < job.Target) Step(job, true);
+            job.Target = b.Phases[job.PhaseIndex].End;
+            ShowBuildUi(player, job);
+            SendReply(player, "Baue '" + b.Name + "' Phase " + (job.PhaseIndex + 1) + "/" + b.Phases.Count + " (" + b.Phases[job.PhaseIndex].Name + "), " + F(job.Speed) + " Teile/s.");
+        }
+
+        // shift of a part: foundations follow their plan spot, other parts the nearest foundation (same in rigid modes)
+        private static Vector3 ShiftOf(Job job, Ent ent)
+        {
+            Vector3 shift;
+            if (job.Shift.TryGetValue(ent.Id, out shift)) return shift;
+            float best = float.MaxValue;
+            shift = Vector3.zero;
+            foreach (var foot in job.Feet)
+            {
+                float dx = foot.Key.x - ent.X, dz = foot.Key.z - ent.Z;
+                float d = dx * dx + dz * dz;
+                if (d < best) { best = d; shift = foot.Value; }
+            }
+            job.Shift[ent.Id] = shift;
+            return shift;
+        }
+
+        private void Step(Job job, bool instant)
+        {
+            var b = job.Base;
+            int index = job.Order[job.Cursor++];
+            var ev = b.Events[index];
+            Ent ent;
+            if (job.ByEnt.TryGetValue(ev.E, out ent))
+            {
+                Apply(job.St, ev);
+                _quiet = true;
+                try
+                {
+                    BaseEntity live;
+                    job.Live.TryGetValue(ev.E, out live);
+                    if (live != null && live.IsDestroyed) { job.Live.Remove(ev.E); live = null; }
+                    if (ev.T == 2)
+                    {
+                        if (live != null)
+                        {
+                            if (live.net != null) job.S.Map.Remove(live.net.ID.Value);
+                            live.Kill();
+                        }
+                        job.Live.Remove(ev.E);
+                    }
+                    else
+                    {
+                        job.PhaseOf[ev.E] = job.EventPhase[index];
+                        if (!instant) job.Fresh[ev.E] = Time.realtimeSinceStartup;
+                        if (live == null && ev.T == 0) Spawn(job, ent, ev);
+                        else if (live is BuildingBlock) Paint(job, (BuildingBlock)live, ev.E);
+                    }
+                }
+                catch (Exception e) { PrintWarning("Build step failed for " + ent.Prefab + ": " + e.Message); }
+                finally { _quiet = false; }
+            }
+            while (job.Wired < b.Phases.Count && job.Cursor >= b.Phases[job.Wired].End)
+                ApplyWires(job, b.Phases[job.Wired++]);
+        }
+
+        private void Spawn(Job job, Ent ent, Ev ev)
+        {
+            BaseEntity parent = null;
+            if (ent.Parent >= 0 && (!job.Live.TryGetValue(ent.Parent, out parent) || parent == null || parent.IsDestroyed)) return;
+            Vector3 pos;
+            Quaternion rot;
+            if (parent != null) { pos = new Vector3(ent.X, ent.Y, ent.Z); rot = Quaternion.Euler(ent.RX, ent.RY, ent.RZ); }
+            else pos = EntWorld(job.O, job.Yaw, ent, job.ByEnt, out rot) + ShiftOf(job, ent);
+            var e = GameManager.server.CreateEntity(ent.Prefab, parent != null ? Vector3.zero : pos, parent != null ? Quaternion.identity : rot, true);
+            if (e == null) return;
+            e.OwnerID = job.Player.userID;
+            var block = e as BuildingBlock;
+            if (block == null && ent.Skin != 0) e.skinID = ent.Skin;
+            if (parent != null)
+            {
+                if (!string.IsNullOrEmpty(ent.Bone)) e.SetParent(parent, ent.Bone);
+                else e.SetParent(parent);
+                e.transform.localPosition = pos;
+                e.transform.localRotation = rot;
+            }
+            // loaded parts never collapse, doors included (a door off its socket by a hair would fall)
+            var stab = e as StabilityEntity;
+            if (stab != null) stab.grounded = true;
+            e.Spawn();
+            if (parent != null && e is BaseLock) parent.SetSlot(BaseEntity.Slot.Lock, e);
+            var decay = e as DecayEntity;
+            if (decay != null && ent.Group >= 0)
+            {
+                DecayEntity root;
+                if (!job.Roots.TryGetValue(ent.Group, out root) || root == null || root.IsDestroyed)
+                {
+                    // the root was removed (later phase, or stepped back): any live block of the group keeps the building
+                    root = null;
+                    foreach (var pair in job.Live)
+                    {
+                        var other = pair.Value as BuildingBlock;
+                        Ent oe;
+                        if (other != null && !other.IsDestroyed && other.buildingID != 0 && job.ByEnt.TryGetValue(pair.Key, out oe) && oe.Group == ent.Group) { root = other; break; }
+                    }
+                    if (root != null) job.Roots[ent.Group] = root;
+                }
+                if (root != null) decay.AttachToBuilding(root);
+                else if (block != null)
+                {
+                    // a spawned block has no building yet: give the group's first block a new one
+                    decay.AttachToBuilding(BuildingManager.server.NewBuildingID());
+                    job.Roots[ent.Group] = decay;
+                }
+            }
+            // doors and other deployables without a saved group join the nearest building
+            if (decay != null && decay.buildingID == 0) decay.AttachToBuilding(null);
+            if (decay != null && decay.buildingID != 0 && ent.Group >= 0) job.S.Groups[(ulong)decay.buildingID] = ent.Group;
+            if (block != null) Paint(job, block, ent.Id);
+            var crop = e as GrowableEntity;
+            if (crop != null && job.Base.CropsGrown) NextTick(() => Ripen(crop));
+            job.Live[ent.Id] = e;
+            job.S.Map[e.net.ID.Value] = ent.Id;
+        }
+
+        // grade and look of a part: its tracked grade, or the coloured container metal in fake mode
+        private void Paint(Job job, BuildingBlock block, int id)
+        {
+            State x;
+            if (!job.St.TryGetValue(id, out x)) return;
+            if (job.Fake)
+            {
+                uint colour = FakeColour(job, id, Time.realtimeSinceStartup);
+                if (block.grade == BuildingGrade.Enum.Metal && block.skinID == ContainerSkin) block.SetCustomColour(colour);
+                else block.ChangeGradeAndSkin(BuildingGrade.Enum.Metal, ContainerSkin, false, true, (uint?)colour);
+            }
+            else
+            {
+                var grade = x.Grade < 0 ? BuildingGrade.Enum.Twigs : (BuildingGrade.Enum)x.Grade;
+                block.ChangeGradeAndSkin(grade, x.Skin, false, true, x.Colour > 0 ? (uint?)x.Colour : null);
+            }
+            block.SetHealthToMax();
+            block.SendNetworkUpdate();
+        }
+
+        // green while just built, yellow for this phase, blue for earlier phases
+        private static uint FakeColour(Job job, int id, float now)
+        {
+            float t;
+            if (job.Fresh.TryGetValue(id, out t) && now - t < FreshTime) return ColourNew;
+            int phase;
+            return job.PhaseOf.TryGetValue(id, out phase) && phase == job.PhaseIndex ? ColourPhase : ColourOld;
+        }
+
+        private void RepaintAll(Job job)
+        {
+            foreach (var pair in job.Live.ToList())
+            {
+                var block = pair.Value as BuildingBlock;
+                if (block != null && !block.IsDestroyed) Paint(job, block, pair.Key);
+            }
+        }
+
+        private void ApplyWires(Job job, Phase p)
+        {
+            foreach (var w in p.Wires)
+            {
+                BaseEntity a, c;
+                if (!job.Live.TryGetValue(w.From, out a) || !job.Live.TryGetValue(w.To, out c)) continue;
+                var from = a as IOEntity;
+                var to = c as IOEntity;
+                if (from == null || to == null || from.IsDestroyed || to.IsDestroyed || w.Out >= from.outputs.Length || w.In >= to.inputs.Length) continue;
+                var output = from.outputs[w.Out];
+                var input = to.inputs[w.In];
+                var points = new Vector3[w.Points.Count / 3];
+                for (int i = 0; i < points.Length; i++) points[i] = new Vector3(w.Points[3 * i], w.Points[3 * i + 1], w.Points[3 * i + 2]);
+                output.connectedTo.Set(to);
+                output.connectedToSlot = w.In;
+                output.wireColour = (WireTool.WireColour)w.Colour;
+                output.linePoints = points;
+                output.slackLevels = new float[points.Length];
+                input.connectedTo.Set(from);
+                input.connectedToSlot = w.Out;
+                input.wireColour = (WireTool.WireColour)w.Colour;
+                from.MarkDirtyForceUpdateOutputs();
+                from.SendNetworkUpdate();
+                to.SendNetworkUpdate();
+            }
+        }
+
+        private void JobTickAll()
+        {
+            if (_jobs.Count == 0) return;
+            float now = Time.realtimeSinceStartup;
+            foreach (var job in _jobs.Values.ToList())
+            {
+                if (job.Closed || job.Player == null || !job.Player.IsConnected) continue;
+                if (job.Fake && job.Fresh.Count > 0)
+                {
+                    foreach (var pair in job.Fresh.ToList())
+                    {
+                        if (now - pair.Value < FreshTime) continue;
+                        job.Fresh.Remove(pair.Key);
+                        BaseEntity live;
+                        if (job.Live.TryGetValue(pair.Key, out live) && live is BuildingBlock && !live.IsDestroyed) Paint(job, (BuildingBlock)live, pair.Key);
+                    }
+                }
+                else if (!job.Fake) job.Fresh.Clear();
+                if (job.Paused || job.Cursor >= job.Target) continue;
+                job.Budget += job.Speed * JobTick;
+                while (job.Budget >= 1f && job.Cursor < job.Target)
+                {
+                    job.Budget -= 1f;
+                    Step(job, false);
+                }
+                if (job.Cursor >= job.Target)
+                {
+                    job.Budget = 0f;
+                    ShowBuildUi(job.Player, job);
+                    SendReply(job.Player, "Phase " + (job.PhaseIndex + 1) + " fertig gebaut." + (job.PhaseIndex + 1 < job.Base.Phases.Count ? " Menü: nächste Phase." : " Das war die letzte Phase."));
+                }
+                else if (now >= job.NextUi)
+                {
+                    job.NextUi = now + 0.5f;
+                    ShowBuildUi(job.Player, job);
+                }
+            }
+        }
+
+        private Job JobOf(BasePlayer player)
+        {
+            Job job;
+            return _jobs.TryGetValue(player.userID, out job) ? job : null;
+        }
+
+        // +1: finish this phase at once and build the next; -1: show the base as it was at the end of the previous phase
+        private void StepPhase(BasePlayer player, int dir)
+        {
+            var job = JobOf(player);
+            if (job == null) { SendReply(player, "Erst eine Base laden und bauen (/base load Name)."); return; }
+            var b = job.Base;
+            job.Closed = false;
+            if (dir > 0)
+            {
+                while (job.Cursor < job.Target) Step(job, true);
+                if (job.PhaseIndex + 1 >= b.Phases.Count) SendReply(player, "Das ist schon die letzte Phase.");
+                else
+                {
+                    job.PhaseIndex++;
+                    job.Target = b.Phases[job.PhaseIndex].End;
+                    job.Paused = false;
+                    if (job.Fake) RepaintAll(job);
+                }
+            }
+            else
+            {
+                if (job.PhaseIndex == 0) { SendReply(player, "Das ist schon Phase 1."); ShowBuildUi(player, job); return; }
+                KillAll(job);
+                job.PhaseIndex--;
+                job.Target = b.Phases[job.PhaseIndex].End;
+                while (job.Cursor < job.Target) Step(job, true);
+                if (job.Fake) RepaintAll(job);
+            }
+            ShowBuildUi(player, job);
+        }
+
+        private void KillAll(Job job)
+        {
+            _quiet = true;
+            try
+            {
+                foreach (var e in job.Live.Values)
+                    if (e != null && !e.IsDestroyed) e.Kill();
+            }
+            finally { _quiet = false; }
+            job.Live.Clear();
+            job.Roots.Clear();
+            job.Fresh.Clear();
+            job.PhaseOf.Clear();
+            job.St.Clear();
+            job.S.Map.Clear();
+            job.S.Groups.Clear();
+            job.Cursor = 0;
+            job.Wired = 0;
+            job.Budget = 0f;
+        }
+
+        private void CompleteBuild(BasePlayer player)
+        {
+            var job = JobOf(player);
+            if (job == null) { SendReply(player, "Erst eine Base laden und bauen (/base load Name)."); return; }
+            job.Closed = false;
+            job.PhaseIndex = job.Base.Phases.Count - 1;
+            job.Target = job.Base.Phases[job.PhaseIndex].End;
+            while (job.Cursor < job.Target) Step(job, true);
+            if (job.Fake) RepaintAll(job);
+            ShowBuildUi(player, job);
+            SendReply(player, "'" + job.Base.Name + "' ganz gebaut (" + job.Base.Phases.Count + " Phasen).");
+        }
+
+        private void SetSpeed(BasePlayer player, string text)
+        {
+            float speed;
+            if (text == null || !float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out speed) || speed < 1f || speed > MaxSpeed)
+            {
+                SendReply(player, "Benutzung: /base speed 1-" + MaxSpeed + " (Teile pro Sekunde)");
+                return;
+            }
+            var job = JobOf(player);
+            if (job == null) { SendReply(player, "Erst eine Base laden und bauen."); return; }
+            job.Speed = speed;
+            ShowBuildUi(player, job);
+        }
+
+        private void SetFake(BasePlayer player, bool fake)
+        {
+            var job = JobOf(player);
+            if (job == null) { SendReply(player, "Erst eine Base laden und bauen."); return; }
+            job.Fake = fake;
+            RepaintAll(job);
+            ShowBuildUi(player, job);
+        }
+
+        private void ShowBuildUi(BasePlayer player, Job job)
+        {
+            CuiHelper.DestroyUi(player, BuildUi);
+            if (job.Closed) return;
+            var b = job.Base;
+            int start = PhaseStart(b, job.PhaseIndex), end = b.Phases[job.PhaseIndex].End;
+            int done = Mathf.Clamp(job.Cursor - start, 0, end - start);
+            var ui = new CuiElementContainer();
+            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.92" }, RectTransform = { AnchorMin = "0.8 0.25", AnchorMax = "0.99 0.7" }, CursorEnabled = true }, "Overlay", BuildUi);
+            UiText(ui, BuildUi, "<b>" + b.Name + "</b>", 15, 0.05f, 0.9f, 0.95f, 0.98f);
+            UiText(ui, BuildUi, "Phase " + (job.PhaseIndex + 1) + "/" + b.Phases.Count + ": " + b.Phases[job.PhaseIndex].Name +
+                "\n" + done + " / " + (end - start) + " Schritte" + (job.Cursor >= job.Target ? "  <color=#40ff40>fertig</color>" : job.Paused ? "  <color=#ffee20>Pause</color>" : ""), 11, 0.05f, 0.78f, 0.95f, 0.9f);
+            UiText(ui, BuildUi, "Tempo " + F(job.Speed) + "/s", 11, 0.05f, 0.69f, 0.42f, 0.77f);
+            UiButton(ui, BuildUi, "-", "base.ui build slower", Grey, 0.44f, 0.69f, 0.68f, 0.77f);
+            UiButton(ui, BuildUi, "+", "base.ui build faster", Grey, 0.71f, 0.69f, 0.95f, 0.77f);
+            UiButton(ui, BuildUi, "Echt", "base.ui build real", job.Fake ? Grey : "0.25 0.55 0.2 1", 0.05f, 0.59f, 0.49f, 0.67f);
+            UiButton(ui, BuildUi, "Farben", "base.ui build fake", job.Fake ? "0.25 0.55 0.2 1" : Grey, 0.51f, 0.59f, 0.95f, 0.67f);
+            if (job.Fake) UiText(ui, BuildUi, "<color=#73B659>grün</color> neu  <color=#D6A938>gelb</color> diese Phase  <color=#608EBD>blau</color> davor", 10, 0.05f, 0.52f, 0.95f, 0.58f);
+            UiButton(ui, BuildUi, "Nächste Phase", "base.ui build next", "0.2 0.45 0.6 1", 0.05f, 0.41f, 0.95f, 0.5f);
+            UiButton(ui, BuildUi, "Vorherige Phase", "base.ui build prev", Grey, 0.05f, 0.31f, 0.95f, 0.4f);
+            UiButton(ui, BuildUi, "Alles fertig bauen", "base.ui build all", "0.25 0.55 0.2 1", 0.05f, 0.21f, 0.95f, 0.3f);
+            UiButton(ui, BuildUi, job.Paused ? "Weiter" : "Pause", "base.ui build pause", Grey, 0.05f, 0.11f, 0.95f, 0.2f);
+            UiButton(ui, BuildUi, "So lassen (schließen)", "base.ui build close", "0.5 0.2 0.2 1", 0.05f, 0.02f, 0.95f, 0.1f);
+            CuiHelper.AddUi(player, ui);
+        }
+
+        private void BuildAction(BasePlayer player, string action)
+        {
+            var job = JobOf(player);
+            if (job == null) { CuiHelper.DestroyUi(player, BuildUi); return; }
+            switch (action)
+            {
+                case "slower": job.Speed = Mathf.Max(1f, Mathf.Round(job.Speed / 2f)); break;
+                case "faster": job.Speed = Mathf.Min(MaxSpeed, job.Speed * 2f); break;
+                case "real": SetFake(player, false); return;
+                case "fake": SetFake(player, true); return;
+                case "next": StepPhase(player, 1); return;
+                case "prev": StepPhase(player, -1); return;
+                case "all": CompleteBuild(player); return;
+                case "pause": job.Paused = !job.Paused; break;
+                case "close":
+                    job.Closed = true;
+                    job.Paused = true;
+                    CuiHelper.DestroyUi(player, BuildUi);
+                    return;
+            }
+            ShowBuildUi(player, job);
+        }
+
+        // power on and ripe crops for the bases that want it
+        private void KeepAlive()
+        {
+            foreach (var job in _jobs.Values)
+            {
+                var b = job.Base;
+                if (!b.PowerOn && !b.CropsGrown) continue;
+                foreach (var e in job.Live.Values)
+                {
+                    if (e == null || e.IsDestroyed) continue;
+                    if (b.PowerOn) Power(e);
+                    if (b.CropsGrown && e is GrowableEntity) Ripen((GrowableEntity)e);
+                }
+            }
+        }
+
+        private static void Power(BaseEntity e)
+        {
+            var battery = e as ElectricBattery;
+            if (battery != null) { battery.rustWattSeconds = battery.maxCapactiySeconds; return; }
+            var io = e as IOEntity;
+            if (io == null || io.inputs == null || io.inputs.Length == 0 || io.ConsumptionAmount() <= 0) return;
+            foreach (var slot in io.inputs) if (slot.connectedTo.Get(true) != null) return;
+            if (!io.IsPowered()) io.UpdateHasPower(io.ConsumptionAmount() + 1, 0);
+        }
+
+        private static void Ripen(GrowableEntity crop)
+        {
+            if (crop == null || crop.IsDestroyed || crop.State == PlantProperties.State.Ripe) return;
+            crop.ChangeState(PlantProperties.State.Ripe, false);
+        }
+
+        // ---------- main menu: /base ----------
+
+        private const string MainUi = "base.main";
+        private const int PlanCell = 22;              // plan image: pixels per 3 m cell
+
+        private class UiState
+        {
+            public string Base;
+            public int Phase = -1;                    // index; -1 = last
+            public bool ToolChosen;
+            public BaseRaid.Tool Tool;
+            public BaseRaid.Result Raid;
+            public string RaidPhases;                 // sulfur of every phase with the same tool
+            public bool ConfirmDelete;
+        }
+
+        private readonly Dictionary<string, uint> _images = new Dictionary<string, uint>();   // image key -> FileStorage crc
+        private readonly Dictionary<ulong, string> _photoFor = new Dictionary<ulong, string>(); // player -> photo key waiting for a picture
+
+        private UiState UiOf(BasePlayer player)
+        {
+            UiState ui;
+            if (!_ui.TryGetValue(player.userID, out ui)) _ui[player.userID] = ui = new UiState();
+            return ui;
+        }
+
+        private BaseSave SelectedBase(BasePlayer player)
+        {
+            UiState ui;
+            return _ui.TryGetValue(player.userID, out ui) ? FindBase(player, ui.Base) : null;
+        }
+
+        private void InvalidateCaches(BaseSave b)
+        {
+            string part = "|" + b.Name + "|";
+            foreach (var key in _footCache.Keys.Where(k => k.Contains(part)).ToList()) _footCache.Remove(key);
+            foreach (var key in _images.Keys.Where(k => k.Contains(part)).ToList()) _images.Remove(key);
+            foreach (var ui in _ui.Values)
+                if (ui.Base == b.Name) { ui.Raid = null; ui.RaidPhases = null; }
+        }
+
+        private void OpenMain(BasePlayer player, string name)
+        {
+            var ui = UiOf(player);
+            if (name != null) ui.Base = name;
+            if (FindBase(player, ui.Base) == null) ui.Base = BasesOf(player).Select(b => b.Name).FirstOrDefault();
+            DrawMain(player);
+        }
+
+        private int PhaseIndexOf(UiState ui, BaseSave b) => b.Phases.Count == 0 ? -1 : ui.Phase < 0 || ui.Phase >= b.Phases.Count ? b.Phases.Count - 1 : ui.Phase;
+
+        // default raid tool: satchels for the first phase, rockets later
+        private static BaseRaid.Tool ToolFor(UiState ui, int phase) => ui.ToolChosen ? ui.Tool : phase == 0 ? BaseRaid.Tool.Satchel : BaseRaid.Tool.Rocket;
+
+        private static readonly string[] ToolNames = { "Raketen", "C4", "Satchel", "Explo-Muni", "Günstigste" };
+
+        private void DrawMain(BasePlayer player)
+        {
+            CuiHelper.DestroyUi(player, MainUi);
+            var ui = UiOf(player);
+            var list = BasesOf(player);
+            var c = new CuiElementContainer();
+            c.Add(new CuiPanel { Image = { Color = "0.06 0.07 0.09 0.97" }, RectTransform = { AnchorMin = "0.08 0.08", AnchorMax = "0.92 0.92" }, CursorEnabled = true }, "Overlay", MainUi);
+            UiText(c, MainUi, "<b>Base Manager</b>  " + list.Count + "/" + MaxBases + " Basen", 16, 0.015f, 0.94f, 0.5f, 0.99f);
+            UiButton(c, MainUi, "Schließen", "base.ui main close", "0.5 0.2 0.2 1", 0.88f, 0.945f, 0.99f, 0.99f);
+
+            // left: the bases
+            for (int i = 0; i < list.Count; i++)
+            {
+                float y1 = 0.92f - i * 0.075f;
+                var b = list[i];
+                UiButton(c, MainUi, b.Name + "\n<size=10>" + b.Phases.Count + " Phasen" + (b.Finished ? ", fertig" : "") + "</size>", "base.ui main select " + b.Name,
+                    b.Name == ui.Base ? "0.2 0.45 0.6 1" : Grey, 0.015f, y1 - 0.068f, 0.2f, y1, 12);
+            }
+            UiText(c, MainUi, "Neu: /base start Name\noder /base area Name", 10, 0.015f, 0.01f, 0.2f, 0.08f);
+
+            var sel = FindBase(player, ui.Base);
+            if (sel == null)
+            {
+                UiText(c, MainUi, "Noch keine Base gespeichert.\n\n/base start Name  dann bauen,  /base save  speichert eine Phase.", 14, 0.23f, 0.4f, 0.9f, 0.8f);
+                CuiHelper.AddUi(player, c);
+                return;
+            }
+            int k = PhaseIndexOf(ui, sel);
+
+            // middle: details
+            UiText(c, MainUi, "<b>" + sel.Name + "</b>" + (sel.Timeline ? "" : "  <size=11>(ohne Bau-Reihenfolge)</size>"), 18, 0.23f, 0.87f, 0.6f, 0.93f);
+            c.Add(new CuiPanel { Image = { Color = "0.14 0.15 0.18 1" }, RectTransform = { AnchorMin = "0.23 0.81", AnchorMax = "0.6 0.86" } }, MainUi);
+            c.Add(new CuiElement
+            {
+                Parent = MainUi,
+                Components =
+                {
+                    new CuiInputFieldComponent { Text = sel.Desc ?? "", FontSize = 12, Align = TextAnchor.MiddleLeft, Color = "0.95 0.95 0.95 1", CharsLimit = 200, Command = "base.ui desc" },
+                    new CuiRectTransformComponent { AnchorMin = "0.235 0.81", AnchorMax = "0.595 0.86" }
+                }
+            });
+            UiText(c, MainUi, "<size=9>Beschreibung (Enter speichert)</size>", 9, 0.23f, 0.86f, 0.6f, 0.875f);
+
+            if (k >= 0)
+            {
+                // phase picker
+                int n = sel.Phases.Count;
+                float w = Mathf.Min(0.06f, 0.37f / n);
+                for (int i = 0; i < n; i++)
+                    UiButton(c, MainUi, (i + 1).ToString(), "base.ui main phase " + i, i == k ? "0.25 0.55 0.2 1" : Grey, 0.23f + i * w, 0.745f, 0.23f + (i + 1) * w - 0.004f, 0.795f, 12);
+                var p = sel.Phases[k];
+                var sb = new StringBuilder();
+                sb.Append("<b>Phase " + (k + 1) + ": " + p.Name + "</b>  <size=10>" + p.Saved + "</size>\n");
+                sb.Append(p.Blocks + " Bauteile, " + p.Deployables + " Deployables, " + p.Tcs + " TCs\n");
+                sb.Append("<color=#ffd966>Kosten:</color> " + Amounts(p.Cost, 8) + "\n");
+                sb.Append("<color=#ffd966>Upkeep/Tag:</color> " + (p.Upkeep.Count > 0 ? Amounts(p.Upkeep, 6) : "–"));
+                UiText(c, MainUi, sb.ToString(), 11, 0.23f, 0.54f, 0.6f, 0.74f, TextAnchor.UpperLeft);
+
+                UiButton(c, MainUi, "Phase " + (k + 1) + " laden", "base.ui main load", "0.25 0.55 0.2 1", 0.23f, 0.46f, 0.41f, 0.52f);
+                UiButton(c, MainUi, "Bereich = Phase " + (n + 1), "base.ui main area", "0.2 0.45 0.6 1", 0.42f, 0.46f, 0.6f, 0.52f);
+                UiButton(c, MainUi, "Foto (Kamera)", "base.ui main photo", Grey, 0.23f, 0.39f, 0.41f, 0.45f);
+                UiButton(c, MainUi, sel.Finished ? "Fertig ✓" : "Weiter mitschreiben", "base.ui main track", Grey, 0.42f, 0.39f, 0.6f, 0.45f);
+                UiButton(c, MainUi, "Strom immer an: " + (sel.PowerOn ? "AN" : "aus"), "base.ui main power", sel.PowerOn ? "0.25 0.55 0.2 1" : Grey, 0.23f, 0.32f, 0.41f, 0.38f);
+                UiButton(c, MainUi, "Pflanzen reif: " + (sel.CropsGrown ? "AN" : "aus"), "base.ui main crops", sel.CropsGrown ? "0.25 0.55 0.2 1" : Grey, 0.42f, 0.32f, 0.6f, 0.38f);
+
+                // photo of this phase
+                string photo;
+                string photoKey = player.userID + "|" + sel.Name + "|" + k;
+                if (_photos.TryGetValue(photoKey, out photo))
+                {
+                    uint crc = ImageCrc("photo" + photoKey, () => Convert.FromBase64String(photo));
+                    if (crc != 0) c.Add(new CuiElement { Parent = MainUi, Components = { new CuiRawImageComponent { Png = crc.ToString() }, new CuiRectTransformComponent { AnchorMin = "0.23 0.07", AnchorMax = "0.6 0.31" } } });
+                }
+                else UiText(c, MainUi, "Kein Foto für diese Phase.\n\"Foto (Kamera)\" gibt dir eine Kamera, das nächste Bild gehört zu Phase " + (k + 1) + ".", 10, 0.23f, 0.07f, 0.6f, 0.31f, TextAnchor.MiddleCenter);
+            }
+            else UiText(c, MainUi, "Noch keine Phase gespeichert: /base save", 12, 0.23f, 0.6f, 0.6f, 0.75f);
+
+            if (ui.ConfirmDelete)
+            {
+                UiButton(c, MainUi, "Wirklich löschen?", "base.ui main deleteyes", "0.7 0.15 0.1 1", 0.23f, 0.01f, 0.41f, 0.06f);
+                UiButton(c, MainUi, "Nein", "base.ui main deleteno", Grey, 0.42f, 0.01f, 0.6f, 0.06f);
+            }
+            else UiButton(c, MainUi, "Base löschen", "base.ui main delete", "0.45 0.18 0.15 1", 0.23f, 0.01f, 0.41f, 0.06f);
+
+            // right: floor plan and raid
+            if (k >= 0)
+            {
+                var tool = ToolFor(ui, k);
+                var highlight = ui.Raid != null && ui.Raid.Ok ? ui.Raid.Steps.Select(s => s.Part).ToList() : new List<int>();
+                string planKey = player.userID + "|" + sel.Name + "|" + k + "|" + (ui.Raid != null ? (int)tool : -1);
+                uint plan = ImageCrc(planKey, () => BaseRaid.PlanPng(RaidParts(sel, k), highlight, PlanCell));
+                c.Add(new CuiPanel { Image = { Color = "0.12 0.13 0.15 1" }, RectTransform = { AnchorMin = "0.62 0.45", AnchorMax = "0.99 0.93" } }, MainUi);
+                if (plan != 0) c.Add(new CuiElement { Parent = MainUi, Components = { new CuiRawImageComponent { Png = plan.ToString() }, new CuiRectTransformComponent { AnchorMin = "0.625 0.455", AnchorMax = "0.985 0.925" } } });
+
+                UiText(c, MainUi, "<b>Raid bis zum TC</b>", 13, 0.62f, 0.39f, 0.8f, 0.44f);
+                for (int t = 0; t < ToolNames.Length; t++)
+                    UiButton(c, MainUi, ToolNames[t], "base.ui main tool " + t, (int)tool == t ? "0.6 0.35 0.1 1" : Grey, 0.62f + t * 0.074f, 0.335f, 0.69f + t * 0.074f, 0.385f, 11);
+                UiButton(c, MainUi, "Raid berechnen", "base.ui main raid", "0.6 0.25 0.1 1", 0.62f, 0.275f, 0.99f, 0.325f);
+                UiText(c, MainUi, RaidText(ui), 11, 0.62f, 0.01f, 0.99f, 0.27f, TextAnchor.UpperLeft);
+            }
+            CuiHelper.AddUi(player, c);
+        }
+
+        // a png/jpg in the server's file storage, sent to clients by crc; made once per key
+        private uint ImageCrc(string key, Func<byte[]> make)
+        {
+            uint crc;
+            if (_images.TryGetValue(key, out crc)) return crc;
+            byte[] bytes = null;
+            try { bytes = make(); }
+            catch (Exception e) { PrintWarning("Image " + key + " failed: " + e.Message); }
+            crc = bytes == null || bytes.Length == 0 ? 0 : FileStorage.server.StoreByCrc(CommunityEntity.ServerInstance.net.ID, FileStorage.Type.png, bytes);
+            _images[key] = crc;
+            return crc;
+        }
+
+        private static string Amounts(Dictionary<string, int> amounts, int max)
+        {
+            if (amounts == null || amounts.Count == 0) return "–";
+            var parts = amounts.OrderByDescending(a => a.Value).Take(max).Select(a =>
+            {
+                var def = ItemManager.FindItemDefinition(a.Key);
+                return a.Value.ToString("N0") + " " + (def != null ? def.displayName.english : a.Key);
+            });
+            return string.Join(", ", parts.ToArray()) + (amounts.Count > max ? ", …" : "");
+        }
+
+        private static readonly Dictionary<string, string> UseNames = new Dictionary<string, string>
+        {
+            { "rocket", "Raketen" }, { "c4", "C4" }, { "satchel", "Satchel" }, { "explo", "Explo-Muni" }, { "melee", "Nahkampf-Hits" }
+        };
+
+        private static string UseText(Dictionary<string, int> use)
+        {
+            return string.Join(" + ", use.Where(u => u.Value > 0).Select(u => u.Value + " " + (UseNames.ContainsKey(u.Key) ? UseNames[u.Key] : u.Key)).ToArray());
+        }
+
+        private static string RaidText(UiState ui)
+        {
+            var r = ui.Raid;
+            if (r == null) return "Werkzeug wählen und \"Raid berechnen\". Standard: Phase 1 Satchel, danach Raketen.";
+            if (!r.Ok) return "<color=#ff4030>" + r.Error + "</color>";
+            var sb = new StringBuilder("<color=#ffd966>Gesamt: " + UseText(r.Total) + " = " + r.Sulfur.ToString("N0") + " Schwefel</color>\n");
+            int shown = 0;
+            foreach (var s in r.Steps)
+            {
+                if (shown++ >= 9) { sb.Append("… " + (r.Steps.Count - 9) + " weitere\n"); break; }
+                sb.Append(shown + ". " + s.Label + "\n");
+            }
+            if (ui.RaidPhases != null) sb.Append("<size=10>" + ui.RaidPhases + "</size>");
+            return sb.ToString();
+        }
+
+        // the saved parts of a phase as raid parts, in the base frame (walls: bottom end points, floors: corners)
+        private List<BaseRaid.Part> RaidParts(BaseSave b, int phase)
+        {
+            var st = Replay(b, b.Phases[phase].End);
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            var parts = new List<BaseRaid.Part>();
+            foreach (var e in b.Ents)
+            {
+                State x;
+                if (!st.TryGetValue(e.Id, out x) || !x.Built) continue;
+                Quaternion rot;
+                Vector3 pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot);
+                string shortName = System.IO.Path.GetFileNameWithoutExtension(e.Prefab);
+                var p = new BaseRaid.Part { Short = shortName, Grade = x.Grade, X = pos.x, Y = pos.y, Z = pos.z };
+                var corners = FloorCorners(shortName);
+                if (corners != null)
+                {
+                    p.Poly = new double[corners.Length];
+                    for (int i = 0; i < corners.Length; i += 2)
+                    {
+                        Vector3 w = pos + rot * new Vector3(corners[i], 0f, corners[i + 1]);
+                        p.Poly[i] = w.x;
+                        p.Poly[i + 1] = w.z;
+                    }
+                }
+                else if (shortName.StartsWith("wall"))
+                {
+                    Vector3 a = pos + rot * new Vector3(0f, 0f, 1.5f), z = pos - rot * new Vector3(0f, 0f, 1.5f);
+                    p.Ax = a.x; p.Az = a.z; p.Bx = z.x; p.Bz = z.z;
+                    p.SoftX = e.SoftX; p.SoftZ = e.SoftZ;
+                }
+                parts.Add(p);
+            }
+            return parts;
+        }
+
+        // corner x,z pairs in piece space (probed on the server)
+        private static float[] FloorCorners(string shortName)
+        {
+            switch (shortName)
+            {
+                case "foundation": case "floor": case "floor.frame": case "roof":
+                    return new[] { -1.5f, -1.5f, 1.5f, -1.5f, 1.5f, 1.5f, -1.5f, 1.5f };
+                case "foundation.triangle": case "floor.triangle": case "floor.triangle.frame":
+                    return new[] { -1.5f, 0f, 1.5f, 0f, 0f, 2.598f };
+                case "roof.triangle":
+                    return new[] { -1.5f, -0.866f, 1.5f, -0.866f, 0f, 1.732f };
+            }
+            return null;
+        }
+
+        private void CalculateRaid(BasePlayer player)
+        {
+            var ui = UiOf(player);
+            var b = FindBase(player, ui.Base);
+            if (b == null || b.Phases.Count == 0) return;
+            int k = PhaseIndexOf(ui, b);
+            ui.Raid = BaseRaid.Solve(RaidParts(b, k), ToolFor(ui, k));
+            var line = new List<string>();
+            for (int i = 0; i < b.Phases.Count; i++)
+            {
+                var r = i == k ? ui.Raid : BaseRaid.Solve(RaidParts(b, i), ToolFor(ui, i));
+                line.Add("Ph" + (i + 1) + ": " + (r.Ok ? r.Sulfur.ToString("N0") + " S" : "–"));
+            }
+            ui.RaidPhases = "Pro Phase (Schwefel): " + string.Join("  ", line.ToArray());
+            foreach (var key in _images.Keys.Where(key => key.StartsWith(player.userID + "|" + b.Name + "|" + k + "|")).ToList()) _images.Remove(key);
+        }
+
+        [ConsoleCommand("base.ui")]
+        private void CcUi(ConsoleSystem.Arg arg)
+        {
+            var player = arg.Player();
+            if (player == null || !player.IsAdmin) return;
+            string group = arg.GetString(0, "").ToLowerInvariant();
+            string action = arg.GetString(1, "").ToLowerInvariant();
+            switch (group)
+            {
+                case "area": AreaAction(player, action, ArgFloat(arg, 2)); break;
+                case "ask": Answer(player, action == "yes"); break;
+                case "build": BuildAction(player, action); break;
+                case "desc":
+                    SetDesc(player, arg.Args != null && arg.Args.Length > 1 ? string.Join(" ", arg.Args, 1, arg.Args.Length - 1) : "");
+                    DrawMain(player);
+                    break;
+                case "main": MainAction(player, action, arg); break;
+            }
+        }
+
+        private void MainAction(BasePlayer player, string action, ConsoleSystem.Arg arg)
+        {
+            var ui = UiOf(player);
+            var b = FindBase(player, ui.Base);
+            if (action != "close" && action != "select") ui.ConfirmDelete = action == "delete";
+            switch (action)
+            {
+                case "close": CuiHelper.DestroyUi(player, MainUi); return;
+                case "select":
+                    ui.Base = arg.GetString(2, "");
+                    ui.Phase = -1;
+                    ui.Raid = null;
+                    ui.RaidPhases = null;
+                    ui.ToolChosen = false;
+                    ui.ConfirmDelete = false;
+                    break;
+                case "phase":
+                    ui.Phase = arg.GetInt(2, -1);
+                    ui.Raid = null;
+                    ui.RaidPhases = null;
+                    break;
+                case "tool":
+                    ui.Tool = (BaseRaid.Tool)Mathf.Clamp(arg.GetInt(2, 0), 0, ToolNames.Length - 1);
+                    ui.ToolChosen = true;
+                    if (ui.Raid != null) CalculateRaid(player);
+                    break;
+                case "raid": CalculateRaid(player); break;
+                case "load":
+                    if (b == null || b.Phases.Count == 0) break;
+                    Load(player, b.Name, (PhaseIndexOf(ui, b) + 1).ToString(), null);
+                    return;
+                case "area":
+                    if (b == null) break;
+                    CuiHelper.DestroyUi(player, MainUi);
+                    StartArea(player, b.Name);
+                    return;
+                case "track":
+                    if (b == null) break;
+                    CuiHelper.DestroyUi(player, MainUi);
+                    StartTracking(player, b.Name);
+                    return;
+                case "photo":
+                    if (b == null || b.Phases.Count == 0) break;
+                    _photoFor[player.userID] = player.userID + "|" + b.Name + "|" + PhaseIndexOf(ui, b);
+                    var camera = ItemManager.CreateByName("tool.instant_camera", 1);
+                    if (camera != null) player.GiveItem(camera);
+                    CuiHelper.DestroyUi(player, MainUi);
+                    SendReply(player, "Kamera im Inventar: das nächste Foto wird das Bild von '" + b.Name + "' Phase " + (PhaseIndexOf(ui, b) + 1) + ".");
+                    return;
+                case "power": if (b != null) { b.PowerOn = !b.PowerOn; SaveData(); } break;
+                case "crops": if (b != null) { b.CropsGrown = !b.CropsGrown; SaveData(); } break;
+                case "deleteyes":
+                    if (b != null) Delete(player, b.Name);
+                    ui.Base = null;
+                    OpenMain(player, null);
+                    return;
+            }
+            DrawMain(player);
+        }
+
+        private void OnPhotoCaptured(PhotoEntity photo, Item item, BasePlayer player, byte[] imageData)
+        {
+            string key;
+            if (player == null || imageData == null || !_photoFor.TryGetValue(player.userID, out key)) return;
+            _photoFor.Remove(player.userID);
+            _photos[key] = Convert.ToBase64String(imageData);
+            _images.Remove("photo" + key);
+            SavePhotos();
+            SendReply(player, "Foto gespeichert. /base zeigt es.");
+        }
+
+        // ---------- preview (from FootprintTester) ----------
+
+        private class Piece
+        {
+            public string Prefab;
+            public float X, Y, Z;                     // pivot in footprint space; Y is above the lowest pivot
+            public float Yaw;                         // relative to the footprint's forward
+            public int Grade;
+            public ulong Skin;
+            public float Top;                         // top of the piece above its pivot (local bounds)
+            public List<float> Corners = new List<float>(); // x,z pairs in piece-local space
+            public int Group;                         // pieces of one original building share a group
+            public int Support = -1;                  // cupboards: index of the foundation they stand on
+            public int Ent = -1;                      // BaseManager: the saved entity behind this foundation
+        }
+
+        private class Footprint
+        {
+            public string Name;
+            public List<Piece> Foundations = new List<Piece>();
+            public List<Piece> Cupboards = new List<Piece>();
+            [Newtonsoft.Json.JsonIgnore] public BaseSave Base;
+            [Newtonsoft.Json.JsonIgnore] public int Phase;
+            [Newtonsoft.Json.JsonIgnore] public bool Rigid;   // has parts on top: must not be split into levels
+        }
+
+        private class PreviewState
+        {
+            public float Raise, Turn, Right, Forward; // nudges from the menu
+            public int SnapRadius = SnapDefault;
+            public float SnapLimit = 0.5f;            // snap: no foundation more than this share of its top under ground
+            public float Tolerance = FootLevels.DefaultTolerance; // share of a foundation's top that may be under ground
+            public string LastKey;                    // aim, view and settings of the last calculated preview
+            public Plan LastPlan;
+            public float NextDraw;
+            public Plan Locked;                       // locked hologram: stays put, also without the tool, until built or unlocked
+            public Footprint LockedFp;
+            public string HudText;                    // text in the on-screen box, redrawn only when it changes
+        }
+
+        private PreviewState PreviewOf(BasePlayer player)
+        {
+            ulong id = player.userID;
+            PreviewState state;
+            if (!_previews.TryGetValue(id, out state)) _previews[id] = state = new PreviewState();
+            return state;
+        }
+
+        private void OnPlayerInput(BasePlayer player, InputState input)
+        {
+            if (input == null || !player.IsAdmin) return;
+            bool fire = input.WasJustPressed(BUTTON.FIRE_PRIMARY);
+            bool middle = input.WasJustPressed(BUTTON.FIRE_THIRD);
+            if (!fire && !middle) return;
+            int mode;
+            var fp = HeldFootprint(player, out mode);
+            if (fp == null) return;
+            if (middle) ShowMenu(player, fp, mode);
+            else Place(player, fp, mode, PreviewOf(player));
+        }
+
+        // The plan is only recalculated when aim, view or a setting changed (at most every PreviewInterval);
+        // a still preview is just redrawn every StillRedraw seconds. Keeps raycasts and draw commands low.
+        private void PreviewTick()
+        {
+            float now = Time.realtimeSinceStartup;
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                if (player == null || !player.IsAdmin) continue;
+                PreviewState known;
+                _previews.TryGetValue(player.userID, out known);
+                if (known != null && known.Locked != null)
+                {
+                    if (now < known.NextDraw) continue;
+                    known.NextDraw = now + StillRedraw;
+                    DrawLocked(player, known, StillRedraw + 0.1f);
+                    continue;
+                }
+                int mode;
+                var fp = HeldFootprint(player, out mode);
+                if (fp == null)
+                {
+                    if (known != null) ShowHud(player, known, null);
+                    continue;
+                }
+                var state = PreviewOf(player);
+                Vector3 aim;
+                Quaternion rotation;
+                if (!BaseAim(player, state, out aim, out rotation)) continue;
+                string key = string.Format("{0}|{1}|{2:0}|{3:0}|{4:0}|{5:0}|{6}|{7}|{8}|{9}|{10}", fp.Name, mode, aim.x * 2f, aim.y * 2f, aim.z * 2f,
+                    rotation.eulerAngles.y / 3f, state.Turn, state.Right, state.Forward, state.Raise, state.Tolerance);
+                bool moved = key != state.LastKey || state.LastPlan == null;
+                if (!moved && now < state.NextDraw) continue;
+                if (moved)
+                {
+                    state.LastPlan = MakePlan(player, fp, mode, state, null);
+                    state.LastKey = key;
+                }
+                var plan = state.LastPlan;
+                if (plan == null) continue;
+                // a moving preview gets short-lived lines, a still one lines that last until the next redraw
+                float duration = (moved ? PreviewInterval : StillRedraw) + 0.1f;
+                state.NextDraw = now + (moved ? PreviewInterval : StillRedraw);
+                DrawPlan(player, fp, plan, duration);
+                bool blocked = plan.Status == FootLevels.Status.Blocked;
+                ShowHud(player, state, "<b>" + fp.Name + "</b>  Modus " + mode + "  im Boden max. " + Mathf.RoundToInt(state.Tolerance * 100f) + "%  (Mausrad-Klick = Menü)\n" +
+                    (blocked ? "<color=#ff4030>geht nicht: " + plan.Reason + "</color>\n" : "") +
+                    (plan.BadCount > 0 ? plan.BadCount + " rot: " + ReasonSummary(plan) : "alles passt") +
+                    "\n" + Legend);
+                DrawNoBuild(player, plan.Ring, duration);
+            }
+        }
+
+        // "2x No-Build-Zone, 3x zu tief im Boden" from the per-foundation reasons
+        private static string ReasonSummary(Plan plan)
+        {
+            var counts = new Dictionary<string, int>();
+            foreach (var why in plan.Why)
+            {
+                if (why == null) continue;
+                string kind = why.StartsWith("zu tief") ? "zu tief im Boden" : why;
+                int c;
+                counts.TryGetValue(kind, out c);
+                counts[kind] = c + 1;
+            }
+            var parts = new List<string>();
+            foreach (var pair in counts) parts.Add(pair.Value + "x " + pair.Key);
+            return string.Join(", ", parts.ToArray());
+        }
+
+        private class Plan
+        {
+            public List<Vector3> Positions = new List<Vector3>();
+            public List<Quaternion> Rotations = new List<Quaternion>();
+            public List<Vector3> CupboardPositions = new List<Vector3>();
+            public List<Quaternion> CupboardRotations = new List<Quaternion>();
+            public bool[] Bad;                         // per foundation: does not fit the ground or cannot go there
+            public string[] Why;                       // per foundation: why it is red, else null
+            public int BadCount;
+            public int[] Levels;                       // per foundation: half-wall steps up or down
+            public Vector3 Ring;                        // the aimed point with the nudges
+            public Vector3 Centre;
+            public FootLevels.Status Status;
+            public string Reason;
+        }
+
+        private bool AimPoint(BasePlayer player, out Vector3 point)
+        {
+            RaycastHit hit;
+            bool ok = Physics.Raycast(player.eyes.HeadRay(), out hit, AimRange, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore);
+            point = ok ? hit.point : Vector3.zero;
+            return ok;
+        }
+
+        // the aimed point moved by the nudges, and the footprint's rotation: the view plus the turn nudge
+        private bool BaseAim(BasePlayer player, PreviewState state, out Vector3 aim, out Quaternion rotation)
+        {
+            rotation = Quaternion.Euler(0f, Yaw(player) + state.Turn, 0f);
+            if (!AimPoint(player, out aim)) return false;
+            if (state.Right != 0f || state.Forward != 0f)
+            {
+                aim += rotation * new Vector3(state.Right, 0f, state.Forward);
+                aim.y = GroundAt(aim);
+            }
+            return true;
+        }
+
+        private static readonly float[] SampleRings = { 0.5f, 0.95f };
+
+        // Ground heights spread over each foundation's top surface: the centre plus points halfway and almost at
+        // every corner (9 for a square), so "buried" is the share of the surface under the ground. Each
+        // foundation's top at level 0 goes to tops. fast = one raycast per foundation plus the heightmap (snap
+        // search), otherwise raycasts everywhere. Returns how many foundations stand in water (> 0.5 m).
+        private int SampleGround(Footprint fp, Vector3 aim, Quaternion rotation, float raise, bool fast, float[][] grounds, float[] tops)
+        {
+            int wet = 0;
+            var samples = new List<float>();
+            for (int i = 0; i < fp.Foundations.Count; i++)
+            {
+                var p = fp.Foundations[i];
+                Vector3 pivot = PivotAt(aim, rotation, p, raise, 0);
+                tops[i] = pivot.y + p.Top;
+                var q = rotation * Quaternion.Euler(0f, p.Yaw, 0f);
+                int corners = p.Corners.Count / 2;
+                var cornerPoints = new Vector3[corners];
+                Vector3 sum = Vector3.zero;
+                for (int c = 0; c < corners; c++)
+                {
+                    cornerPoints[c] = pivot + q * new Vector3(p.Corners[2 * c], 0f, p.Corners[2 * c + 1]);
+                    sum += cornerPoints[c];
+                }
+                Vector3 centre = corners > 0 ? sum / corners : pivot;
+                samples.Clear();
+                // fast: one raycast at the centre; when it hits a rock (above the terrain) the whole foundation
+                // counts as standing on that rock, the other points come from the cheap heightmap
+                float centreGround = GroundAt(centre);
+                float rock = fast && centreGround > TerrainMeta.HeightMap.GetHeight(centre) + 0.3f ? centreGround : float.MinValue;
+                samples.Add(centreGround);
+                foreach (var corner in cornerPoints)
+                    foreach (float t in SampleRings)
+                    {
+                        Vector3 at = Vector3.Lerp(centre, corner, t);
+                        samples.Add(fast ? Mathf.Max(rock, TerrainMeta.HeightMap.GetHeight(at)) : GroundAt(at));
+                    }
+                grounds[i] = samples.ToArray();
+                if (TerrainMeta.WaterMap.GetHeight(centre) > TerrainMeta.HeightMap.GetHeight(centre) + 0.5f) wet++;
+            }
+            return wet;
+        }
+
+        // Every foundation is judged on its own: red when it floats, when more of its top surface than the
+        // tolerance is under the ground, or when it sits in a no-build zone. Terrain never stops a build; modes 2 and 3 only refuse
+        // no-build zones and spots where something is already built.
+        private Plan MakePlan(BasePlayer player, Footprint fp, int mode, PreviewState state, Snap snap)
+        {
+            Vector3 aim;
+            Quaternion rotation;
+            if (!BaseAim(player, state, out aim, out rotation)) return null;
+            float raise = state.Raise;
+            int count = fp.Foundations.Count;
+            var levels = new int[count];
+            var plan = new Plan { Ring = aim, Bad = new bool[count], Why = new string[count], Levels = levels };
+            float tolerance = state.Tolerance;
+            if (snap != null) aim = snap.Point;
+            var grounds = new float[count][];
+            var tops = new float[count];
+            SampleGround(fp, aim, rotation, 0f, false, grounds, tops); // without the manual height: it goes on top of the auto height
+
+            // height: metres the whole footprint moves so it sits as low as it can (mode 1 keeps the aim height);
+            // the manual height from the menu comes on top of it
+            float height = 0f;
+            if (snap != null)
+            {
+                height = snap.Height;
+                plan.Status = FootLevels.Status.Forced;
+            }
+            else if (mode == 1) plan.Status = FootLevels.Status.Free;
+            else plan.Status = FootLevels.Pick(grounds, tops, mode, tolerance, levels, out height);
+
+            Vector3 centre = Vector3.zero;
+            for (int i = 0; i < count; i++)
+            {
+                var p = fp.Foundations[i];
+                Vector3 pivot = PivotAt(aim, rotation, p, raise + height, levels[i]);
+                var q = rotation * Quaternion.Euler(0f, p.Yaw, 0f);
+                plan.Positions.Add(pivot);
+                plan.Rotations.Add(q);
+                centre += pivot + Vector3.up * p.Top;
+                float top = tops[i] + raise + height + levels[i] * FootLevels.Step;
+                float buried = FootLevels.Buried(grounds[i], top);
+                string why = FootLevels.FloatExcess(grounds[i], top) > 0f ? "schwebt"
+                    : buried > tolerance + 0.0001f ? "zu tief " + Mathf.RoundToInt(buried * 100f) + "%" : null;
+                string blocker = InNoBuildZone(pivot, q, p) ? "No-Build-Zone" : null;
+                if (blocker == null && mode != 1 && snap == null && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) blocker = "schon bebaut";
+                if (blocker != null)
+                {
+                    why = blocker;
+                    if (mode != 1 && snap == null) plan.Status = FootLevels.Status.Blocked;
+                }
+                plan.Why[i] = why;
+                plan.Bad[i] = why != null;
+                if (plan.Bad[i]) plan.BadCount++;
+            }
+            plan.Centre = centre / Mathf.Max(1, count);
+            if (plan.Status == FootLevels.Status.Blocked) plan.Reason = BlockerSummary(plan);
+            foreach (var tc in fp.Cupboards)
+            {
+                plan.CupboardPositions.Add(plan.Positions[tc.Support] + rotation * new Vector3(tc.X, tc.Y, tc.Z));
+                plan.CupboardRotations.Add(rotation * Quaternion.Euler(0f, tc.Yaw, 0f));
+            }
+            return plan;
+        }
+
+        // lowest foundation top sits StandOut above the aimed point; each level is half a wall
+        private static Vector3 PivotAt(Vector3 aim, Quaternion rotation, Piece p, float raise, int level)
+        {
+            Vector3 flat = rotation * new Vector3(p.X, 0f, p.Z);
+            float top = aim.y + StandOut + raise + p.Y + level * FootLevels.Step;
+            return new Vector3(aim.x + flat.x, top - p.Top, aim.z + flat.z);
+        }
+
+        private float GroundAt(Vector3 point)
+        {
+            RaycastHit hit;
+            var start = new Vector3(point.x, point.y + 50f, point.z);
+            if (Physics.Raycast(start, Vector3.down, out hit, 150f, _groundMask, QueryTriggerInteraction.Ignore)) return hit.point.y;
+            return TerrainMeta.HeightMap.GetHeight(point);
+        }
+
+        private bool Occupied(Vector3 point)
+        {
+            var found = new List<BuildingBlock>();
+            Vis.Entities(point, 1.2f, found, _constructionMask);
+            foreach (var b in found) if (b != null && !b.IsDestroyed) return true;
+            return false;
+        }
+
+        // the game's no-build volumes (monuments, roads, ...)
+        private bool InNoBuildZone(Vector3 pivot, Quaternion q, Piece p)
+        {
+            return Physics.CheckSphere(pivot + q * new Vector3(0f, p.Top - 0.5f, 0f), 1.4f, _noBuildMask, QueryTriggerInteraction.Collide);
+        }
+
+        // ---------- snap: one command, find the best spot nearby and build there at once ----------
+
+        private class Snap
+        {
+            public Vector3 Point;
+            public float Height;
+        }
+
+        // Ranking: fewest foundations that do not fit on one common height (floating counts most), then the
+        // flattest spot (least wall showing above the ground), then the nearest to the aim. Every land spot outside no-build zones counts, so on land there is
+        // always a result.
+        private const int SnapVerify = 20;            // best heightmap spots that are checked again with raycasts
+
+        // limit: no foundation may have more than this share of its top under the ground (the height is lifted
+        // until that holds); spots with foundations in water are skipped. The grid search uses one raycast per
+        // foundation (rocks) plus the heightmap; the best SnapVerify spots are scored again with full raycasts.
+        private Snap FindSnap(Footprint fp, Vector3 aim, Quaternion rotation, int radiusFoundations, float tolerance, float limit)
+        {
+            float radius = radiusFoundations * 3f;
+            float step = Mathf.Max(FootLevels.Step, radius / SnapGrid);
+            Vector3 centre = aim;
+            float searchRadius = radius;
+            int count = fp.Foundations.Count;
+            var grounds = new float[count][];
+            var tops = new float[count];
+            var found = new List<KeyValuePair<float, Vector3>>();
+
+            // coarse grid over the whole circle, then two finer passes around the best spot
+            for (int pass = 0; pass < 3; pass++)
+            {
+                float bestScore = float.MaxValue;
+                Vector3 bestPoint = centre;
+                for (float dx = -searchRadius; dx <= searchRadius + 0.01f; dx += step)
+                for (float dz = -searchRadius; dz <= searchRadius + 0.01f; dz += step)
+                {
+                    var point = new Vector3(centre.x + dx, 0f, centre.z + dz);
+                    float fromAim = Dist2D(point, aim);
+                    if (fromAim > radius) continue;
+                    point.y = TerrainMeta.HeightMap.GetHeight(point);
+                    if (Physics.CheckSphere(point + Vector3.up, 1.5f, _noBuildMask, QueryTriggerInteraction.Collide)) continue;
+                    if (SampleGround(fp, point, rotation, 0f, true, grounds, tops) > 0) continue; // foundations in water
+                    int bad;
+                    float cost;
+                    FootLevels.SnapHeight(grounds, tops, tolerance, limit, out bad, out cost);
+                    float score = bad * 1000000f + cost * 1000f + fromAim;
+                    found.Add(new KeyValuePair<float, Vector3>(score, point));
+                    if (score < bestScore) { bestScore = score; bestPoint = point; }
+                }
+                if (bestScore == float.MaxValue) break;
+                centre = bestPoint;
+                searchRadius = step;
+                step = Mathf.Max(0.5f, step / 3f);
+            }
+
+            found.Sort((a, b) => a.Key.CompareTo(b.Key));
+            Snap best = null;
+            float bestReal = float.MaxValue;
+            for (int k = 0; k < found.Count && k < SnapVerify; k++)
+            {
+                var point = found[k].Value;
+                SampleGround(fp, point, rotation, 0f, false, grounds, tops);
+                int bad;
+                float cost;
+                float height = FootLevels.SnapHeight(grounds, tops, tolerance, limit, out bad, out cost);
+                float score = bad * 1000000f + cost * 1000f + Dist2D(point, aim);
+                if (score < bestReal) { bestReal = score; best = new Snap { Point = point, Height = height }; }
+            }
+            return best;
+        }
+
+        // /base snap [radius]: needs the tool in hand, searches around the aim and builds right away
+        private void SnapBuild(BasePlayer player, string text)
+        {
+            var state = PreviewOf(player);
+            int radius = state.SnapRadius;
+            if (text != null && (!int.TryParse(text, out radius) || radius < 1 || radius > SnapMax))
+            {
+                SendReply(player, "Benutzung: /base snap [1-" + SnapMax + "] (Umkreis in Foundations, Standard " + SnapDefault + ")");
+                return;
+            }
+            state.SnapRadius = radius;
+            int mode;
+            var fp = HeldFootprint(player, out mode);
+            if (fp == null) { SendReply(player, "Halt erst das Base-Werkzeug in der Hand (/base load Name)."); return; }
+            Vector3 aim;
+            Quaternion rotation;
+            if (!BaseAim(player, state, out aim, out rotation)) { SendReply(player, "Schau auf den Boden (max. " + AimRange + " m)."); return; }
+            var snap = FindSnap(fp, aim, rotation, radius, state.Tolerance, state.SnapLimit);
+            if (snap == null) { SendReply(player, "Im Umkreis von " + radius + " Foundations gibt es keinen Platz an Land (ohne Wasser und No-Build-Zonen)."); return; }
+            var plan = MakePlan(player, fp, mode, state, snap);
+            if (plan == null) return;
+            Line(player, 6f, Cyan, aim + Vector3.up * 0.3f, snap.Point + Vector3.up * 0.3f);
+            player.SendConsoleCommand("ddraw.sphere", 6f, Cyan, snap.Point + Vector3.up * 0.3f, 0.6f);
+            Lock(state, fp, plan);
+            SendReply(player, "Gesnappt und gesperrt, " + Dist2D(aim, snap.Point).ToString("0") + " m vom Zielpunkt" +
+                (plan.BadCount > 0 ? ". Rot: " + ReasonSummary(plan) : ", alles passt") +
+                ". Linksklick mit Werkzeug oder Menü \"Bauen\" baut, Menü \"Lock\" oder /base lock löst.");
+        }
+
+
+        private void SetTolerance(BasePlayer player, string text)
+        {
+            float percent;
+            if (!float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out percent) || percent < 0f || percent > 100f)
+            {
+                SendReply(player, "Benutzung: /base tol 0-100 (wie viel % der Oberfläche einer Foundation im Boden sein darf)");
+                return;
+            }
+            var state = PreviewOf(player);
+            state.Tolerance = percent / 100f;
+            state.LastKey = null;
+            SendReply(player, "Bis " + percent.ToString("0") + "% der Oberfläche einer Foundation darf im Boden sein, mehr wird rot.");
+        }
+
+        // "3x schon bebaut, 1x No-Build-Zone": only the kinds that stop a build
+        private static string BlockerSummary(Plan plan)
+        {
+            int built = 0, zone = 0;
+            foreach (var why in plan.Why)
+            {
+                if (why == "schon bebaut") built++;
+                else if (why == "No-Build-Zone") zone++;
+            }
+            var parts = new List<string>();
+            if (built > 0) parts.Add(built + "x schon bebaut");
+            if (zone > 0) parts.Add(zone + "x No-Build-Zone");
+            return string.Join(", ", parts.ToArray());
+        }
+
+        // ---------- menu: middle mouse with the tool ----------
+
+        private const string MenuUi = "base.tool";
+        private const string Grey = "0.25 0.27 0.3 1";
+
+        private static void Lock(PreviewState state, Footprint fp, Plan plan)
+        {
+            state.Locked = plan;
+            state.LockedFp = fp;
+            state.NextDraw = 0f;
+        }
+
+        private static void Unlock(PreviewState state)
+        {
+            state.Locked = null;
+            state.LockedFp = null;
+            state.LastKey = null;
+            state.NextDraw = 0f;
+        }
+
+        // /base lock and the menu button: lock the current preview where it is, or release a locked one
+        private void ToggleLock(BasePlayer player)
+        {
+            var state = PreviewOf(player);
+            if (state.Locked != null)
+            {
+                Unlock(state);
+                SendReply(player, "Gelöst, die Vorschau folgt wieder deinem Blick.");
+                return;
+            }
+            int mode;
+            var fp = HeldFootprint(player, out mode);
+            if (fp == null) { SendReply(player, "Halt erst das Base-Werkzeug in der Hand (/base load Name)."); return; }
+            var plan = MakePlan(player, fp, mode, state, null);
+            if (plan == null) { SendReply(player, "Schau auf den Boden (max. " + AimRange + " m)."); return; }
+            Lock(state, fp, plan);
+            SendReply(player, "Gesperrt: die Vorschau bleibt hier, auch ohne Werkzeug. Linksklick mit Werkzeug oder Menü \"Bauen\" baut, /base lock löst.");
+        }
+
+        private static void DrawLocked(BasePlayer player, PreviewState state, float duration)
+        {
+            var plan = state.Locked;
+            DrawPlan(player, state.LockedFp, plan, duration);
+            ShowHud(player, state, "<b>" + state.LockedFp.Name + "</b>  <color=#4de6ff>GESPERRT</color>  im Boden max. " + Mathf.RoundToInt(state.Tolerance * 100f) + "%\n" +
+                (plan.BadCount > 0 ? plan.BadCount + " rot: " + ReasonSummary(plan) : "alles passt") +
+                "\nLinksklick mit Werkzeug / Menü Bauen = bauen,  /base lock = lösen\n" + Legend);
+        }
+
+        private const string HudUi = "BaseHud";
+        private const string Legend = "<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> 2+ Stufen  <color=#ff3020>rot</color> Problem";
+
+        // status box at the top of the screen instead of text over the building (ddraw text piles up on redraws);
+        // only sent again when the text changes, null hides it
+        private static void ShowHud(BasePlayer player, PreviewState state, string text)
+        {
+            if (text == state.HudText) return;
+            state.HudText = text;
+            CuiHelper.DestroyUi(player, HudUi);
+            if (text == null) return;
+            var ui = new CuiElementContainer();
+            ui.Add(new CuiPanel { Image = { Color = "0.05 0.06 0.08 0.75" }, RectTransform = { AnchorMin = "0.3 0.84", AnchorMax = "0.7 0.95" } }, "Hud", HudUi);
+            ui.Add(new CuiLabel
+            {
+                Text = { Text = text, FontSize = 13, Align = TextAnchor.MiddleCenter, Color = "0.95 0.95 0.95 1" },
+                RectTransform = { AnchorMin = "0.01 0.02", AnchorMax = "0.99 0.98" }
+            }, HudUi);
+            CuiHelper.AddUi(player, ui);
+        }
+
+        private void ShowMenu(BasePlayer player, Footprint fp, int mode)
+        {
+            var s = PreviewOf(player);
+            CuiHelper.DestroyUi(player, MenuUi);
+            var ui = new CuiElementContainer();
+            ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.94" }, RectTransform = { AnchorMin = "0.74 0.2", AnchorMax = "0.98 0.72" }, CursorEnabled = true }, "Overlay", MenuUi);
+            MenuText(ui, "<b>Base: " + fp.Name + "</b>", 15, 0.03f, 0.9f, 0.97f, 0.98f);
+            MenuText(ui, string.Format("Drehung {0:0}°  seitlich {1:0.0} m  vor {2:0.0} m  Höhe {3:0.00} m", s.Turn, s.Right, s.Forward, s.Raise), 11, 0.03f, 0.83f, 0.97f, 0.9f);
+
+            MenuText(ui, "Modus", 12, 0.03f, 0.75f, 0.25f, 0.81f);
+            for (int m = 1; m <= 3; m++)
+                MenuButton(ui, m.ToString(), "base.tool mode " + m, m == mode ? "0.25 0.55 0.2 1" : Grey, 0.27f + (m - 1) * 0.24f, 0.75f, 0.49f + (m - 1) * 0.24f, 0.81f);
+
+            MenuText(ui, "Drehen", 12, 0.03f, 0.67f, 0.25f, 0.73f);
+            MenuButton(ui, "-45°", "base.tool turn -45", Grey, 0.27f, 0.67f, 0.44f, 0.73f);
+            MenuButton(ui, "-5°", "base.tool turn -5", Grey, 0.45f, 0.67f, 0.62f, 0.73f);
+            MenuButton(ui, "+5°", "base.tool turn 5", Grey, 0.63f, 0.67f, 0.8f, 0.73f);
+            MenuButton(ui, "+45°", "base.tool turn 45", Grey, 0.81f, 0.67f, 0.97f, 0.73f);
+
+            MenuText(ui, "Schieben", 12, 0.03f, 0.52f, 0.25f, 0.65f);
+            MenuButton(ui, "vor", "base.tool move 0 " + F(NudgeMove), Grey, 0.45f, 0.59f, 0.79f, 0.65f);
+            MenuButton(ui, "links", "base.tool move " + F(-NudgeMove) + " 0", Grey, 0.27f, 0.52f, 0.44f, 0.58f);
+            MenuButton(ui, "zurück", "base.tool move 0 " + F(-NudgeMove), Grey, 0.45f, 0.52f, 0.79f, 0.58f);
+            MenuButton(ui, "rechts", "base.tool move " + F(NudgeMove) + " 0", Grey, 0.8f, 0.52f, 0.97f, 0.58f);
+
+            MenuText(ui, "Höhe", 12, 0.03f, 0.44f, 0.25f, 0.5f);
+            MenuButton(ui, "höher", "base.tool height " + F(RaiseStep), Grey, 0.27f, 0.44f, 0.61f, 0.5f);
+            MenuButton(ui, "tiefer", "base.tool height " + F(-RaiseStep), Grey, 0.63f, 0.44f, 0.97f, 0.5f);
+
+            MenuText(ui, "Im Boden " + Mathf.RoundToInt(s.Tolerance * 100f) + "%", 12, 0.03f, 0.36f, 0.25f, 0.42f);
+            MenuButton(ui, "-10%", "base.tool tol -0.1", Grey, 0.27f, 0.36f, 0.61f, 0.42f);
+            MenuButton(ui, "+10%", "base.tool tol 0.1", Grey, 0.63f, 0.36f, 0.97f, 0.42f);
+
+            MenuButton(ui, "Snap (Umkreis " + s.SnapRadius + ", max. " + Mathf.RoundToInt(s.SnapLimit * 100f) + "% im Boden)", "base.tool snap", "0.2 0.45 0.6 1", 0.03f, 0.25f, 0.65f, 0.32f);
+            MenuButton(ui, "-10%", "base.tool snaplimit -0.1", Grey, 0.67f, 0.25f, 0.81f, 0.32f);
+            MenuButton(ui, "+10%", "base.tool snaplimit 0.1", Grey, 0.83f, 0.25f, 0.97f, 0.32f);
+            MenuButton(ui, s.Locked != null ? "Gesperrt bauen" : "Hier bauen", "base.tool build", "0.25 0.55 0.2 1", 0.03f, 0.14f, 0.49f, 0.22f);
+            MenuButton(ui, s.Locked != null ? "Lock: AN (lösen)" : "Lock: aus", "base.tool lock", s.Locked != null ? "0.2 0.5 0.65 1" : Grey, 0.51f, 0.14f, 0.97f, 0.22f);
+            MenuButton(ui, "Zurücksetzen", "base.tool reset", Grey, 0.03f, 0.03f, 0.49f, 0.11f);
+            MenuButton(ui, "Schließen", "base.tool close", "0.5 0.2 0.2 1", 0.51f, 0.03f, 0.97f, 0.11f);
+            CuiHelper.AddUi(player, ui);
+        }
+
+        private static string F(float v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+        private static float ArgFloat(ConsoleSystem.Arg arg, int index)
+        {
+            float v;
+            return float.TryParse(arg.GetString(index, "0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) ? v : 0f;
+        }
+
+        private static void MenuText(CuiElementContainer ui, string text, int size, float x0, float y0, float x1, float y1)
+        {
+            ui.Add(new CuiLabel
+            {
+                Text = { Text = text, FontSize = size, Align = TextAnchor.MiddleLeft, Color = "0.92 0.92 0.92 1" },
+                RectTransform = { AnchorMin = F(x0) + " " + F(y0), AnchorMax = F(x1) + " " + F(y1) }
+            }, MenuUi);
+        }
+
+        private static void MenuButton(CuiElementContainer ui, string text, string command, string colour, float x0, float y0, float x1, float y1)
+        {
+            ui.Add(new CuiButton
+            {
+                Button = { Command = command, Color = colour },
+                Text = { Text = text, FontSize = 12, Align = TextAnchor.MiddleCenter, Color = "0.95 0.95 0.95 1" },
+                RectTransform = { AnchorMin = F(x0) + " " + F(y0), AnchorMax = F(x1) + " " + F(y1) }
+            }, MenuUi);
+        }
+
+        [ConsoleCommand("base.tool")]
+        private void CcMenu(ConsoleSystem.Arg arg)
+        {
+            var player = arg.Player();
+            if (player == null || !player.IsAdmin) return;
+            int mode;
+            var fp = HeldFootprint(player, out mode);
+            bool held = fp != null;
+            var s = PreviewOf(player);
+            if (fp == null) fp = s.LockedFp;
+            string action = arg.GetString(0, "close").ToLowerInvariant();
+            if (fp == null || action == "close") { CuiHelper.DestroyUi(player, MenuUi); return; }
+            switch (action)
+            {
+                case "lock": ToggleLock(player); break;
+                case "mode":
+                    if (!held) break;
+                    mode = Mathf.Clamp(arg.GetInt(1, DefaultMode), 1, 3);
+                    var item = player.GetActiveItem();
+                    item.name = ToolPrefix + fp.Name + ModeTag + mode;
+                    item.MarkDirty();
+                    break;
+                case "turn": s.Turn = Mathf.Repeat(s.Turn + ArgFloat(arg, 1) + 180f, 360f) - 180f; break;
+                case "move":
+                    s.Right = Mathf.Clamp(s.Right + ArgFloat(arg, 1), -NudgeMax, NudgeMax);
+                    s.Forward = Mathf.Clamp(s.Forward + ArgFloat(arg, 2), -NudgeMax, NudgeMax);
+                    break;
+                case "height": s.Raise = Mathf.Clamp(s.Raise + ArgFloat(arg, 1), -RaiseMax, RaiseMax); break;
+                case "tol": s.Tolerance = Mathf.Clamp01(Mathf.Round((s.Tolerance + ArgFloat(arg, 1)) * 100f) / 100f); break;
+                case "snaplimit": s.SnapLimit = Mathf.Clamp01(Mathf.Round((s.SnapLimit + ArgFloat(arg, 1)) * 100f) / 100f); break;
+                case "reset": s.Raise = s.Turn = s.Right = s.Forward = 0f; break;
+                case "build": CuiHelper.DestroyUi(player, MenuUi); Place(player, fp, mode, s); return;
+                case "snap": CuiHelper.DestroyUi(player, MenuUi); SnapBuild(player, null); return;
+            }
+            ShowMenu(player, fp, mode);
+        }
+
+        // ---------- drawing ----------
+
+        private static readonly Color Green = new Color(0.25f, 1f, 0.25f);
+        private static readonly Color Yellow = new Color(1f, 0.93f, 0.12f);
+        private static readonly Color Blue = new Color(0.25f, 0.62f, 1f);
+        private static readonly Color Red = new Color(1f, 0.18f, 0.1f);
+        private static readonly Color Cyan = new Color(0.3f, 0.9f, 1f);
+        private static readonly Color Orange = new Color(1f, 0.5f, 0f);
+
+        // red = does not fit or cannot go there; otherwise the foundation's step above the main level
+        // (the level most foundations share), so green is always the big flat part
+        private static void DrawPlan(BasePlayer player, Footprint fp, Plan plan, float duration)
+        {
+            var counts = new Dictionary<int, int>();
+            int main = 0, best = -1;
+            foreach (int level in plan.Levels)
+            {
+                int c;
+                counts.TryGetValue(level, out c);
+                counts[level] = ++c;
+                if (c > best) { best = c; main = level; }
+            }
+            int labels = 0;
+            for (int i = 0; i < fp.Foundations.Count; i++)
+            {
+                var p = fp.Foundations[i];
+                int off = Mathf.Abs(plan.Levels[i] - main);
+                Color colour = plan.Bad[i] ? Red : off == 0 ? Green : off == 1 ? Yellow : Blue;
+                int glow = plan.Bad[i] ? 2 : off == 1 ? 1 : 0;
+                DrawFoundation(player, plan.Positions[i], plan.Rotations[i], p.Corners, p.Top, colour, duration, glow);
+                // lines turn black at distance on the client, text keeps its colour: a coloured marker on every
+                // foundation (level step or "OK"), red ones get their reason instead
+                int step = plan.Levels[i] - main;
+                string mark = plan.Bad[i] ? (labels++ < MaxReasonLabels ? plan.Why[i] : "X") : step == 0 ? "OK" : (step > 0 ? "+" : "") + step;
+                player.SendConsoleCommand("ddraw.text", duration, colour, plan.Positions[i] + Vector3.up * (p.Top + 0.3f), "<size=18><b>" + mark + "</b></size>");
+            }
+        }
+
+        private static void Line(BasePlayer player, float duration, Color colour, Vector3 a, Vector3 b)
+        {
+            player.SendConsoleCommand("ddraw.line", duration, colour, a, b);
+        }
+
+        // One foundation: outline, fill lines across it, and glow rings around the outline (red 2, yellow 1).
+        // ponytail: ddraw has no filled shapes, so the fill is a few parallel lines.
+        private static void DrawFoundation(BasePlayer player, Vector3 pivot, Quaternion rotation, IList<float> corners, float top, Color colour, float duration, int glow)
+        {
+            int n = corners.Count / 2;
+            if (n < 3) return;
+            var local = new List<Vector2>(n);
+            Vector2 mid = Vector2.zero;
+            for (int c = 0; c < n; c++)
+            {
+                var v = new Vector2(corners[2 * c], corners[2 * c + 1]);
+                local.Add(v);
+                mid += v;
+            }
+            mid /= n;
+            // corners come from sockets in no fixed order, so sort them around their centre before joining them up
+            local.Sort((a, b) => Mathf.Atan2(a.y - mid.y, a.x - mid.x).CompareTo(Mathf.Atan2(b.y - mid.y, b.x - mid.x)));
+            float y = top + 0.05f;
+            System.Func<Vector2, float, Vector3> world = (v, h) => pivot + rotation * new Vector3(v.x, h, v.y);
+
+            for (int i = 0; i < n; i++) Line(player, duration, colour, world(local[i], y), world(local[(i + 1) % n], y));
+            // fill: lines from edge 0-1 to edge (n-1)-(n-2): the opposite side of a square, the other side of a triangle
+            for (int f = 1; f < FillLines; f++)
+            {
+                float t = f / (float)FillLines;
+                Line(player, duration, colour, world(Vector2.Lerp(local[0], local[1], t), y), world(Vector2.Lerp(local[n - 1], local[n - 2], t), y));
+            }
+            for (int g = 1; g <= glow; g++)
+            {
+                float grow = 0.15f * g;
+                for (int i = 0; i < n; i++)
+                {
+                    Vector2 a = local[i] + (local[i] - mid).normalized * grow;
+                    Vector2 b = local[(i + 1) % n] + (local[(i + 1) % n] - mid).normalized * grow;
+                    Line(player, duration, colour, world(a, y + 0.08f * g), world(b, y + 0.08f * g));
+                }
+            }
+        }
+
+        private static void DrawBlock(BasePlayer player, BuildingBlock block, Color colour, float duration)
+        {
+            var corners = new List<float>();
+            foreach (var corner in FoundationCorners(block))
+            {
+                Vector3 local = block.transform.InverseTransformPoint(corner);
+                corners.Add(local.x);
+                corners.Add(local.z);
+            }
+            DrawFoundation(player, block.transform.position, block.transform.rotation, corners, block.bounds.max.y, colour, duration, 0);
+        }
+
+        // no-build volumes near the aim as red boxes (the game itself never shows them)
+        private void DrawNoBuild(BasePlayer player, Vector3 centre, float duration)
+        {
+            int hits = Physics.OverlapSphereNonAlloc(centre, NoBuildRange, _noBuildBuffer, _noBuildMask, QueryTriggerInteraction.Collide);
+            for (int h = 0; h < hits; h++)
+            {
+                var b = _noBuildBuffer[h].bounds;
+                Vector3 min = b.min, max = b.max;
+                var c = new Vector3[8];
+                for (int k = 0; k < 8; k++) c[k] = new Vector3((k & 1) == 0 ? min.x : max.x, (k & 2) == 0 ? min.y : max.y, (k & 4) == 0 ? min.z : max.z);
+                for (int k = 0; k < 8; k++)
+                    for (int bit = 1; bit < 8; bit <<= 1)
+                        if ((k & bit) == 0) Line(player, duration, Red, c[k], c[k | bit]);
+            }
+        }
+
+        // ---------- geometry helpers (same logic as AdminChatCommands) ----------
+
+        private static float Yaw(BasePlayer player)
+        {
+            Vector3 forward = player.eyes.HeadRay().direction;
+            forward.y = 0f;
+            return forward.sqrMagnitude < 0.0001f ? 0f : Quaternion.LookRotation(forward).eulerAngles.y;
+        }
+
+        private static bool IsFoundation(BuildingBlock block)
+        {
+            return block != null && !block.IsDestroyed && block.ShortPrefabName.StartsWith("foundation") && !block.ShortPrefabName.Contains("steps");
+        }
+
+        private static Vector3 FoundationCenter(BuildingBlock block)
+        {
+            var corners = FoundationCorners(block);
+            if (corners.Count == 0) return block.transform.position;
+            Vector3 sum = Vector3.zero;
+            foreach (var c in corners) sum += c;
+            return sum / corners.Count;
+        }
+
+        private static List<Vector3> FoundationCorners(BuildingBlock block)
+        {
+            var result = new List<Vector3>();
+            var sockets = block.blockDefinition != null ? block.blockDefinition.allSockets : null;
+            if (sockets == null) return result;
+            foreach (var socket in sockets)
+            {
+                if (socket.socketName == null || !socket.socketName.Contains("/corner/")) continue;
+                Vector3 p = block.transform.TransformPoint(new Vector3(socket.position.x, 0f, socket.position.z));
+                bool known = false;
+                foreach (var q in result) if (Dist2D(p, q) < 0.05f) { known = true; break; }
+                if (!known) result.Add(p);
+            }
+            return result;
+        }
+
+        private static float Dist2D(Vector3 a, Vector3 b)
+        {
+            float dx = a.x - b.x, dz = a.z - b.z;
+            return Mathf.Sqrt(dx * dx + dz * dz);
+        }
+
+        // <levels> pure level logic, no game types; tools/test-footlevels.ps1 compiles this block on its own
+        public static class FootLevels
+        {
+            public enum Status { Free, Flat, OneStep, MultiStep, Blocked, Forced }
+
+            public const float Step = 1.5f;            // one level = half a wall, so 2 levels = a whole wall
+            public const float VisibleHeight = 1f;     // a foundation's top may stand this much above the ground anyway
+            public const float MaxFloat = 2f;          // any point of the top more than VisibleHeight + MaxFloat up = floating
+            public const int MaxLevels = 8;
+            public const float DefaultTolerance = 0.2f; // share of the top surface that may be under the ground
+
+            // ground: heights under points spread over the top surface; top: the foundation's top
+            public static bool Fits(float[] ground, float top, float tolerance)
+            {
+                return FloatExcess(ground, top) <= 0f && Buried(ground, top) <= tolerance + 0.0001f;
+            }
+
+            public const float Clearance = 0.01f;      // the lowest height still keeps this gap to the tolerated ground
+
+            // Goal: everything on one height, as low as it goes. Both modes start from the common height
+            // (CommonHeight, returned in height). Mode 2 then steps only the foundations that do not fit there by
+            // whole levels to their nearest fitting one; mode 3 keeps them on the common height (red, still built).
+            public static Status Pick(float[][] grounds, float[] tops, int mode, float tolerance, int[] levels, out float height)
+            {
+                int n = tops.Length;
+                height = 0f;
+                if (n == 0) return Status.Blocked;
+                int bad;
+                float cost;
+                height = CommonHeight(grounds, tops, tolerance, out bad, out cost);
+                int min = 0, max = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    levels[i] = 0;
+                    float top = tops[i] + height;
+                    if (mode != 2 || Fits(grounds[i], top, tolerance)) continue;
+                    for (int k = 1; k <= 2 * MaxLevels; k++)
+                    {
+                        if (Fits(grounds[i], top + k * Step, tolerance)) { levels[i] = k; break; }
+                        if (Fits(grounds[i], top - k * Step, tolerance)) { levels[i] = -k; break; }
+                    }
+                    if (levels[i] < min) min = levels[i];
+                    if (levels[i] > max) max = levels[i];
+                }
+                int spread = max - min;
+                return spread == 0 ? Status.Flat : spread == 1 ? Status.OneStep : Status.MultiStep;
+            }
+
+            // lowest top at which no more of the surface than the tolerance is under the ground (+ Clearance);
+            // a foundation never counts as fully tolerated, at least the highest point stays above
+            public static float LowestTop(float[] ground, float tolerance)
+            {
+                if (ground.Length == 0) return 0f;
+                var sorted = (float[])ground.Clone();
+                System.Array.Sort(sorted);
+                System.Array.Reverse(sorted);
+                int allowed = System.Math.Min((int)(tolerance * ground.Length + 0.0001f), ground.Length - 1);
+                return sorted[allowed] + Clearance;
+            }
+
+            // share of the top surface under the ground (0..1): sample points where the ground is above the top
+            public static float Buried(float[] ground, float top)
+            {
+                if (ground.Length == 0) return 0f;
+                int under = 0;
+                foreach (float g in ground) if (g > top) under++;
+                return under / (float)ground.Length;
+            }
+
+            // metres the highest point of the top stands above VisibleHeight + MaxFloat (0 = not floating)
+            public static float FloatExcess(float[] ground, float top)
+            {
+                float excess = 0f;
+                foreach (float g in ground) excess = System.Math.Max(excess, top - g - VisibleHeight - MaxFloat);
+                return excess;
+            }
+
+            // One height for every foundation, as low as possible: every foundation's LowestTop is a candidate,
+            // the one with the fewest misfits wins (floating 3, completely under the ground 2, over the tolerance
+            // 1), ties go to the lowest. Returns the metres to add to tops. bad = that penalty sum (0 = all fit),
+            // cost = how much wall shows above the ground there (snap prefers flat spots with it).
+            public static float CommonHeight(float[][] grounds, float[] tops, float tolerance, out int bad, out float cost)
+            {
+                float best = 0f;
+                bad = int.MaxValue;
+                cost = float.MaxValue;
+                for (int j = 0; j < tops.Length; j++)
+                {
+                    float h = LowestTop(grounds[j], tolerance) - tops[j];
+                    float c;
+                    int b = Evaluate(grounds, tops, h, tolerance, out c);
+                    if (b < bad || (b == bad && h < best)) { best = h; bad = b; cost = c; }
+                }
+                return best;
+            }
+
+            // penalty sum at height h (floating 3, completely under the ground 2, over the tolerance 1) and how
+            // much wall shows above the ground
+            public static int Evaluate(float[][] grounds, float[] tops, float h, float tolerance, out float cost)
+            {
+                int b = 0;
+                cost = 0f;
+                for (int i = 0; i < tops.Length; i++)
+                {
+                    float top = tops[i] + h;
+                    float buried = Buried(grounds[i], top);
+                    foreach (float g in grounds[i]) cost += System.Math.Max(0f, top - g) / grounds[i].Length;
+                    if (FloatExcess(grounds[i], top) > 0f) b += 3;
+                    else if (buried >= 0.999f) b += 2;
+                    else if (buried > tolerance + 0.0001f) b += 1;
+                }
+                return b;
+            }
+
+            // snap: the common height, lifted until no foundation has more than limit of its top under the ground
+            public static float SnapHeight(float[][] grounds, float[] tops, float tolerance, float limit, out int bad, out float cost)
+            {
+                float h = CommonHeight(grounds, tops, tolerance, out bad, out cost);
+                float lift = float.MinValue;
+                for (int i = 0; i < tops.Length; i++) lift = System.Math.Max(lift, LowestTop(grounds[i], limit) - tops[i]);
+                if (h < lift)
+                {
+                    h = lift;
+                    bad = Evaluate(grounds, tops, h, tolerance, out cost);
+                }
+                return h;
+            }
+
+        }
+        // </levels>
+
+    // <baseraid> pure raid-path logic + plan PNG, no game types (only System, System.Collections.Generic,
+    // fully qualified System.IO / System.IO.Compression). Paste nested inside the plugin class.
+    // tools/test-baseraid.ps1 wraps this file in a class and compiles it on its own.
+    public static class BaseRaid
+    {
+        public class Part
+        {
+            public string Short;      // short prefab name
+            public int Grade = -1;    // building blocks: 0 twig, 1 wood, 2 stone, 3 metal, 4 armored; else -1
+            public double X, Y, Z;    // world pivot. Floor-likes: Y = walking surface. Wall-likes: Y = wall bottom
+            public double[] Poly;     // floor-likes: corner x,z pairs
+            public double Ax, Az, Bx, Bz; // wall-likes: bottom end points (x,z)
+            public double SoftX, SoftZ;   // walls: unit vector to the soft side, 0,0 = unknown
+        }
+        public enum Tool { Rocket, C4, Satchel, ExploAmmo, Cheapest }
+        public class Step { public int Part; public string Label; public Dictionary<string, int> Use = new Dictionary<string, int>(); public int Sulfur; }
+        public class Result { public bool Ok; public string Error; public int Sulfur; public Dictionary<string, int> Total = new Dictionary<string, int>(); public List<Step> Steps = new List<Step>(); }
+
+        // ---- explosive data: index 0 rocket, 1 C4, 2 satchel, 3 explosive 5.56 ----
+        static readonly string[] Keys = { "rocket", "c4", "satchel", "explo" };
+        static readonly int[] SulfurPer = { 1400, 2200, 480, 25 };
+        static readonly string[] One = { "Rakete", "C4", "Satchel", "Explo-Muni" };
+        static readonly string[] Many = { "Raketen", "C4", "Satchels", "Explo-Muni" };
+
+        // hits needed per building grade (walls, floors, foundations of one grade share numbers)
+        static readonly int[][] GradeHits =
+        {
+            new[] { 1, 1, 1, 5 },       // twig
+            new[] { 2, 1, 3, 49 },      // wood
+            new[] { 4, 2, 10, 185 },    // stone
+            new[] { 8, 4, 23, 400 },    // sheet metal
+            new[] { 15, 8, 46, 799 },   // armored
+        };
+        static readonly int[] WoodDoor = { 1, 1, 2, 19 }, SheetDoor = { 2, 1, 4, 63 }, Garage = { 3, 2, 9, 150 }, ArmorDoor = { 4, 2, 12, 200 };
+
+        // inserts: hits and German name. Doors/garage/hatch from the brief; window/frame inserts are estimates (rustlabs unreachable)
+        static readonly Dictionary<string, KeyValuePair<string, int[]>> Inserts = new Dictionary<string, KeyValuePair<string, int[]>>
+        {
+            { "door.hinged.wood", P("Holztür", WoodDoor) },
+            { "door.hinged.metal", P("Blechtür", SheetDoor) },
+            { "door.hinged.toptier", P("Panzertür", ArmorDoor) },
+            { "door.double.hinged.wood", P("Holz-Doppeltür", WoodDoor) },
+            { "door.double.hinged.metal", P("Blech-Doppeltür", SheetDoor) },
+            { "door.double.hinged.toptier", P("Panzer-Doppeltür", ArmorDoor) },
+            { "wall.frame.garagedoor", P("Garagentor", Garage) },
+            { "floor.ladder.hatch", P("Leiterluke", SheetDoor) },
+            { "floor.triangle.ladder.hatch", P("Leiterluke", SheetDoor) },
+            { "floor.grill", P("Bodengitter", SheetDoor) },
+            { "floor.triangle.grill", P("Bodengitter", SheetDoor) },
+            { "wall.window.bars.wood", P("Holzgitter", WoodDoor) },
+            { "wall.window.bars.metal", P("Metallgitter", SheetDoor) },
+            { "wall.window.bars.toptier", P("Verstärktes Fenster", SheetDoor) },
+            { "wall.window.glass.reinforced", P("Glasfenster", SheetDoor) },
+            { "shutter.wood.a", P("Fensterladen", WoodDoor) },
+            { "shutter.metal.embrasure.a", P("Schießscharte", SheetDoor) },
+            { "shutter.metal.embrasure.b", P("Schießscharte", SheetDoor) },
+            { "wall.frame.shopfront", P("Ladenfront", WoodDoor) },
+            { "wall.frame.shopfront.metal", P("Metall-Ladenfront", Garage) },
+            { "wall.frame.cell", P("Zellenwand", SheetDoor) },
+            { "wall.frame.cell.gate", P("Zellentür", SheetDoor) },
+            { "wall.frame.fence", P("Maschendrahtzaun", SheetDoor) },
+            { "wall.frame.fence.gate", P("Maschendrahttor", SheetDoor) },
+            { "wall.frame.netting", P("Netz", GradeHits[0]) },
+        };
+        static KeyValuePair<string, int[]> P(string n, int[] h) { return new KeyValuePair<string, int[]>(n, h); }
+
+        static readonly HashSet<string> FloorKinds = new HashSet<string> { "foundation", "foundation.triangle", "floor", "floor.triangle", "floor.frame", "floor.triangle.frame", "roof", "roof.triangle" };
+        static readonly HashSet<string> WallKinds = new HashSet<string> { "wall", "wall.half", "wall.low", "wall.doorway", "wall.window", "wall.frame" };
+        static readonly string[] GradeName = { "Zweig", "Holz", "Stein", "Metall", "Panzer" };
+
+        static bool IsFrame(string s) { return s == "floor.frame" || s == "floor.triangle.frame"; }
+        static bool IsOpening(string s) { return s == "wall.doorway" || s == "wall.window" || s == "wall.frame"; }
+
+        // which host an insert snaps to: a wall kind, "floor" for floor frames, null = not an insert
+        static string Host(string s)
+        {
+            if (s.StartsWith("door.hinged.")) return "wall.doorway";
+            if (s.StartsWith("door.double.hinged.") || s.StartsWith("wall.frame.")) return "wall.frame";
+            if (s.StartsWith("wall.window.") || s.StartsWith("shutter.")) return "wall.window";
+            if (s.Contains("ladder.hatch") || s.StartsWith("floor.grill") || s.StartsWith("floor.triangle.grill")) return "floor";
+            return null;
+        }
+
+        static int G(Part p) { return Math.Max(0, Math.Min(4, p.Grade)); }
+
+        static int[] Hits(Part p)
+        {
+            if (FloorKinds.Contains(p.Short) || WallKinds.Contains(p.Short)) return GradeHits[G(p)];
+            KeyValuePair<string, int[]> e;
+            if (Inserts.TryGetValue(p.Short, out e)) return e.Value;
+            if (p.Short.Contains("toptier")) return ArmorDoor;
+            if (p.Short.Contains("wood")) return WoodDoor;
+            return SheetDoor;
+        }
+
+        static string Name(Part p)
+        {
+            KeyValuePair<string, int[]> e;
+            if (Inserts.TryGetValue(p.Short, out e)) return e.Key;
+            string k;
+            switch (p.Short)
+            {
+                case "wall": case "wall.half": case "wall.low": k = "wand"; break;
+                case "wall.doorway": k = "türrahmen"; break;
+                case "wall.window": k = "fensterwand"; break;
+                case "wall.frame": k = "wandrahmen"; break;
+                case "foundation": case "foundation.triangle": k = "fundament"; break;
+                case "floor": case "floor.triangle": k = "boden"; break;
+                case "floor.frame": case "floor.triangle.frame": k = "bodenrahmen"; break;
+                case "roof": case "roof.triangle": k = "dach"; break;
+                default: return p.Short;
+            }
+            return GradeName[G(p)] + k;
+        }
+
+        // cheapest way to destroy one barrier with the allowed tools
+        static Step Hit(IList<Part> parts, int idx, Tool tool, bool melee)
+        {
+            Part p = parts[idx];
+            var s = new Step { Part = idx };
+            if (melee && tool == Tool.Cheapest)
+            {
+                s.Use["melee"] = 1;
+                s.Label = Name(p) + ": Nahkampf (Softside)";
+                return s;
+            }
+            int[] n = Hits(p);
+            int[] best = new int[4];
+            if (tool != Tool.Cheapest) best[(int)tool] = n[(int)tool];
+            else
+            {
+                // each hit is a 1/count share of the barrier; try every rocket/C4/satchel combo, fill the rest with explo
+                int bestCost = int.MaxValue;
+                for (int r = 0; r <= n[0]; r++)
+                    for (int c = 0; c <= n[1]; c++)
+                        for (int sa = 0; sa <= n[2]; sa++)
+                        {
+                            double share = (double)r / n[0] + (double)c / n[1] + (double)sa / n[2];
+                            int e = share >= 1 - 1e-9 ? 0 : (int)Math.Ceiling((1 - share) * n[3] - 1e-9);
+                            int cost = r * SulfurPer[0] + c * SulfurPer[1] + sa * SulfurPer[2] + e * SulfurPer[3];
+                            if (cost < bestCost) { bestCost = cost; best = new[] { r, c, sa, e }; }
+                        }
+            }
+            var text = new List<string>();
+            for (int t = 0; t < 4; t++)
+            {
+                if (best[t] == 0) continue;
+                s.Use[Keys[t]] = best[t];
+                s.Sulfur += best[t] * SulfurPer[t];
+                text.Add(best[t] + " " + (best[t] == 1 ? One[t] : Many[t]));
+            }
+            s.Label = Name(p) + ": " + string.Join(" + ", text.ToArray());
+            return s;
+        }
+
+        // ---- geometry model shared by Solve and PlanPng ----
+        class Edge { public double Ax, Az, Bx, Bz, Y; public int L = -1, R = -1; public List<int> Walls = new List<int>(); }
+        class Model
+        {
+            public List<int> Cells = new List<int>();          // cell -> floor-like part index
+            public List<double[]> Center = new List<double[]>(); // cell -> centroid x,z
+            public List<List<int>> CellEdges = new List<List<int>>();
+            public List<Edge> Edges = new List<Edge>();
+            public Dictionary<long, List<int>> Grid = new Dictionary<long, List<int>>();
+            public Dictionary<int, List<int>> Ins = new Dictionary<int, List<int>>(); // host part -> insert parts
+            public Dictionary<int, int> WallEdge = new Dictionary<int, int>();
+            public List<int> Tcs = new List<int>();
+        }
+
+        const double Tol = 0.25, Level = 3.0;
+
+        static long Key(long x, long y, long z) { return (x + 100000) * 4000000000L + (y + 1000) * 2000000 + (z + 100000); }
+
+        static bool Near(double ax, double az, double bx, double bz) { return Math.Abs(ax - bx) < Tol && Math.Abs(az - bz) < Tol; }
+
+        static int FindEdge(Model m, double y, double ax, double az, double bx, double bz)
+        {
+            long gx = (long)Math.Round((ax + bx) / 2), gy = (long)Math.Round(y / Level), gz = (long)Math.Round((az + bz) / 2);
+            for (long dx = -1; dx <= 1; dx++)
+                for (long dy = -1; dy <= 1; dy++)
+                    for (long dz = -1; dz <= 1; dz++)
+                    {
+                        List<int> list;
+                        if (!m.Grid.TryGetValue(Key(gx + dx, gy + dy, gz + dz), out list)) continue;
+                        foreach (int i in list)
+                        {
+                            Edge e = m.Edges[i];
+                            if (Math.Abs(e.Y - y) > 0.3) continue;
+                            if ((Near(e.Ax, e.Az, ax, az) && Near(e.Bx, e.Bz, bx, bz)) || (Near(e.Ax, e.Az, bx, bz) && Near(e.Bx, e.Bz, ax, az))) return i;
+                        }
+                    }
+            return -1;
+        }
+
+        static Model Build(IList<Part> parts)
+        {
+            var m = new Model();
+            for (int i = 0; i < parts.Count; i++)
+            {
+                Part p = parts[i];
+                if (p.Short == null) continue;
+                if (p.Short.StartsWith("cupboard.tool")) m.Tcs.Add(i);
+                if (!FloorKinds.Contains(p.Short) || p.Poly == null || p.Poly.Length < 6) continue;
+                int c = m.Cells.Count, k = p.Poly.Length / 2;
+                double cx = 0, cz = 0;
+                for (int j = 0; j < k; j++) { cx += p.Poly[2 * j] / k; cz += p.Poly[2 * j + 1] / k; }
+                m.Cells.Add(i);
+                m.Center.Add(new[] { cx, cz });
+                var mine = new List<int>();
+                for (int j = 0; j < k; j++)
+                {
+                    double ax = p.Poly[2 * j], az = p.Poly[2 * j + 1], bx = p.Poly[(2 * j + 2) % (2 * k)], bz = p.Poly[(2 * j + 3) % (2 * k)];
+                    int e = FindEdge(m, p.Y, ax, az, bx, bz);
+                    if (e < 0)
+                    {
+                        e = m.Edges.Count;
+                        m.Edges.Add(new Edge { Ax = ax, Az = az, Bx = bx, Bz = bz, Y = p.Y, L = c });
+                        long key = Key((long)Math.Round((ax + bx) / 2), (long)Math.Round(p.Y / Level), (long)Math.Round((az + bz) / 2));
+                        List<int> list;
+                        if (!m.Grid.TryGetValue(key, out list)) m.Grid[key] = list = new List<int>();
+                        list.Add(e);
+                    }
+                    else if (m.Edges[e].R < 0 && m.Edges[e].L != c) m.Edges[e].R = c;
+                    mine.Add(e);
+                }
+                m.CellEdges.Add(mine);
+            }
+            for (int i = 0; i < parts.Count; i++)
+            {
+                Part p = parts[i];
+                if (p.Short == null || !WallKinds.Contains(p.Short)) continue;
+                int e = FindEdge(m, p.Y, p.Ax, p.Az, p.Bx, p.Bz);
+                if (e < 0) continue; // wall with no floor next to it: not part of any cell
+                m.Edges[e].Walls.Add(i);
+                m.WallEdge[i] = e;
+            }
+            // inserts snap to the nearest matching host on the same level (< 1.6 m)
+            for (int i = 0; i < parts.Count; i++)
+            {
+                Part p = parts[i];
+                string host = p.Short == null ? null : Host(p.Short);
+                if (host == null) continue;
+                int best = -1;
+                double bestD = 1.6;
+                if (host == "floor")
+                {
+                    foreach (int c in m.Cells)
+                    {
+                        Part f = parts[c];
+                        if (!IsFrame(f.Short) || Math.Abs(f.Y - p.Y) > 0.5) continue;
+                        double d = Math.Min(Dist(f.X, f.Z, p.X, p.Z), Dist(Centroid(f, 0), Centroid(f, 1), p.X, p.Z));
+                        if (d < bestD) { bestD = d; best = c; }
+                    }
+                }
+                else
+                {
+                    foreach (int w in m.WallEdge.Keys)
+                    {
+                        Part f = parts[w];
+                        double dy = p.Y - f.Y;
+                        if (f.Short != host || dy < -0.5 || dy > 2.5) continue;
+                        double d = Dist((f.Ax + f.Bx) / 2, (f.Az + f.Bz) / 2, p.X, p.Z);
+                        if (d < bestD) { bestD = d; best = w; }
+                    }
+                }
+                if (best < 0) continue;
+                List<int> list;
+                if (!m.Ins.TryGetValue(best, out list)) m.Ins[best] = list = new List<int>();
+                list.Add(i);
+            }
+            return m;
+        }
+
+        static double Dist(double ax, double az, double bx, double bz) { return Math.Sqrt((ax - bx) * (ax - bx) + (az - bz) * (az - bz)); }
+
+        static double Centroid(Part p, int axis)
+        {
+            double s = 0;
+            int k = p.Poly.Length / 2;
+            for (int j = 0; j < k; j++) s += p.Poly[2 * j + axis];
+            return s / k;
+        }
+
+        static bool Inside(double[] poly, double x, double z)
+        {
+            bool inside = false;
+            int k = poly.Length / 2;
+            for (int i = 0, j = k - 1; i < k; j = i++)
+            {
+                double xi = poly[2 * i], zi = poly[2 * i + 1], xj = poly[2 * j], zj = poly[2 * j + 1];
+                if ((zi > z) != (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+            }
+            return inside;
+        }
+
+        // ---- solver ----
+        class Link { public int To, Edge = -1, Floor = -1; public bool Up; public double Px, Pz; }
+
+        public static Result Solve(IList<Part> parts, Tool tool)
+        {
+            var res = new Result();
+            Model m = Build(parts);
+            int n = m.Cells.Count;
+
+            // target cells: the cell holding a TC pivot
+            var target = new bool[n + 1];
+            bool anyTc = false;
+            foreach (int t in m.Tcs)
+            {
+                Part tc = parts[t];
+                for (int c = 0; c < n; c++)
+                {
+                    Part f = parts[m.Cells[c]];
+                    if (tc.Y >= f.Y - 0.3 && tc.Y <= f.Y + 2.5 && Inside(f.Poly, tc.X, tc.Z)) { target[c + 1] = true; anyTc = true; break; }
+                }
+            }
+            if (!anyTc) { res.Error = "Kein TC"; return res; }
+
+            // node 0 = outside, node c+1 = cell c
+            var adj = new List<Link>[n + 1];
+            for (int i = 0; i <= n; i++) adj[i] = new List<Link>();
+            for (int c = 0; c < n; c++)
+            {
+                double cx = m.Center[c][0], cz = m.Center[c][1];
+                foreach (int ei in m.CellEdges[c])
+                {
+                    Edge e = m.Edges[ei];
+                    int other = e.L == c ? e.R : e.L;
+                    adj[c + 1].Add(new Link { To = other + 1, Edge = ei, Px = cx, Pz = cz });
+                    if (other < 0) // attacker stands outside: mirror the cell centre across the edge
+                        adj[0].Add(new Link { To = c + 1, Edge = ei, Px = e.Ax + e.Bx - cx, Pz = e.Az + e.Bz - cz });
+                }
+                // the cell straight above (same shape, one wall height up)
+                // ponytail: O(cells^2) scan, fine for a few thousand cells; use the edge grid if bases get bigger
+                Part f = parts[m.Cells[c]];
+                int above = -1;
+                for (int u = 0; u < n; u++)
+                {
+                    Part g = parts[m.Cells[u]];
+                    if (Math.Abs(g.Y - f.Y - Level) < 0.3 && g.Poly.Length == f.Poly.Length && Dist(m.Center[u][0], m.Center[u][1], cx, cz) < 0.3) { above = u; break; }
+                }
+                if (above < 0) { adj[c + 1].Add(new Link { To = 0 }); adj[0].Add(new Link { To = c + 1 }); } // open roof
+                else if (!parts[m.Cells[above]].Short.StartsWith("foundation"))
+                {
+                    adj[c + 1].Add(new Link { To = above + 1, Floor = m.Cells[above], Up = true });
+                    adj[above + 1].Add(new Link { To = c + 1, Floor = m.Cells[above] });
+                }
+            }
+
+            // Dijkstra on sulfur from outside to any TC cell
+            var dist = new long[n + 1];
+            var prev = new int[n + 1];
+            var how = new List<Step>[n + 1];
+            for (int i = 0; i <= n; i++) { dist[i] = long.MaxValue; prev[i] = -1; }
+            dist[0] = 0;
+            var queue = new SortedSet<long> { 0 };
+            int goal = -1;
+            while (queue.Count > 0)
+            {
+                long top = queue.Min;
+                queue.Remove(top);
+                int u = (int)(top & 0xFFFFF);
+                if ((top >> 20) != dist[u]) continue;
+                if (target[u]) { goal = u; break; }
+                foreach (Link l in adj[u])
+                {
+                    var steps = Cross(parts, m, l, tool);
+                    long d = dist[u];
+                    foreach (Step s in steps) d += s.Sulfur;
+                    if (d >= dist[l.To]) continue;
+                    dist[l.To] = d;
+                    prev[l.To] = u;
+                    how[l.To] = steps;
+                    queue.Add((d << 20) + l.To);
+                }
+            }
+            if (goal < 0) { res.Error = "Kein Weg zum TC"; return res; }
+
+            var path = new List<List<Step>>();
+            for (int v = goal; v != 0; v = prev[v]) path.Add(how[v]);
+            path.Reverse();
+            foreach (var list in path)
+                foreach (Step s in list)
+                {
+                    res.Steps.Add(s);
+                    res.Sulfur += s.Sulfur;
+                    foreach (var kv in s.Use)
+                    {
+                        int have;
+                        res.Total.TryGetValue(kv.Key, out have);
+                        res.Total[kv.Key] = have + kv.Value;
+                    }
+                }
+            res.Ok = true;
+            return res;
+        }
+
+        static int Sum(List<Step> steps) { int s = 0; foreach (Step x in steps) s += x.Sulfur; return s; }
+
+        // what must be destroyed to take one link
+        static List<Step> Cross(IList<Part> parts, Model m, Link l, Tool tool)
+        {
+            var steps = new List<Step>();
+            if (l.Edge >= 0)
+            {
+                Edge e = m.Edges[l.Edge];
+                foreach (int w in e.Walls)
+                {
+                    Part p = parts[w];
+                    if (p.Short == "wall.half" || p.Short == "wall.low") continue; // climbable
+                    double mx = (p.Ax + p.Bx) / 2, mz = (p.Az + p.Bz) / 2;
+                    bool soft = (l.Px - mx) * p.SoftX + (l.Pz - mz) * p.SoftZ > 1e-6;
+                    steps.AddRange(Pass(parts, m, w, tool, p.Grade == 1 && soft, IsOpening(p.Short)));
+                }
+            }
+            else if (l.Floor >= 0)
+            {
+                Part f = parts[l.Floor];
+                steps.AddRange(Pass(parts, m, l.Floor, tool, l.Up && f.Grade == 1, IsFrame(f.Short)));
+            }
+            return steps;
+        }
+
+        // an opening is free when empty, else the cheaper of its inserts or the host itself
+        static List<Step> Pass(IList<Part> parts, Model m, int host, Tool tool, bool melee, bool opening)
+        {
+            var self = new List<Step> { Hit(parts, host, tool, melee) };
+            if (!opening) return self;
+            var through = new List<Step>();
+            List<int> ins;
+            if (m.Ins.TryGetValue(host, out ins))
+                foreach (int i in ins) through.Add(Hit(parts, i, tool, false));
+            return Sum(through) <= self[0].Sulfur ? through : self;
+        }
+
+        // ---- plan PNG ----
+        static readonly byte[][] Fill = { C(236, 222, 200), C(232, 214, 186), C(220, 220, 220), C(185, 185, 190), C(180, 192, 212) };
+        static readonly byte[][] Line = { C(170, 140, 90), C(150, 105, 55), C(110, 110, 110), C(55, 55, 60), C(55, 75, 120) };
+        static readonly byte[] InsertCol = C(255, 140, 0), Hi = C(255, 0, 255), Tc = C(220, 20, 20), Border = C(200, 200, 200), Bg = C(255, 255, 255), CellLine = C(160, 160, 160);
+        static byte[] C(int r, int g, int b) { return new[] { (byte)r, (byte)g, (byte)b }; }
+
+        public static byte[] PlanPng(IList<Part> parts, IList<int> highlight, int cellPixels)
+        {
+            Model m = Build(parts);
+            var hi = new HashSet<int>(highlight ?? new int[0]);
+
+            // levels = distinct floor heights, lowest first
+            var levels = new List<double>();
+            double minX = double.MaxValue, maxX = double.MinValue, minZ = double.MaxValue, maxZ = double.MinValue;
+            foreach (int c in m.Cells)
+            {
+                Part f = parts[c];
+                if (!levels.Exists(y => Math.Abs(y - f.Y) < 0.3)) levels.Add(f.Y);
+                for (int j = 0; j < f.Poly.Length; j += 2)
+                {
+                    minX = Math.Min(minX, f.Poly[j]); maxX = Math.Max(maxX, f.Poly[j]);
+                    minZ = Math.Min(minZ, f.Poly[j + 1]); maxZ = Math.Max(maxZ, f.Poly[j + 1]);
+                }
+            }
+            levels.Sort();
+            if (levels.Count == 0) { levels.Add(0); minX = minZ = -1; maxX = maxZ = 1; }
+
+            const double margin = 1.5;
+            double spanX = maxX - minX + 2 * margin, spanZ = maxZ - minZ + 2 * margin;
+            double s = Math.Max(1, cellPixels);
+            s = Math.Min(s, 1024 / (spanX * levels.Count));
+            s = Math.Min(s, 1024 / spanZ);
+            int panelW = Math.Max(1, (int)(spanX * s)), w = panelW * levels.Count, h = Math.Max(1, (int)(spanZ * s));
+            var img = new byte[w * h * 3];
+            for (int i = 0; i < img.Length; i += 3) { img[i] = Bg[0]; img[i + 1] = Bg[1]; img[i + 2] = Bg[2]; }
+
+            Func<double, int> levelOf = y =>
+            {
+                int best = 0;
+                for (int i = 0; i < levels.Count; i++) if (levels[i] <= y + 0.5) best = i;
+                return best;
+            };
+            Func<int, double, double> px = (lv, x) => lv * panelW + (x - minX + margin) * s;
+            Func<double, double> py = z => (maxZ + margin - z) * s;
+            double wallTh = Math.Max(2, 0.3 * s);
+
+            for (int lv = 1; lv < levels.Count; lv++) Seg(img, w, h, lv * panelW, 0, lv * panelW, h, 1, Border);
+
+            foreach (int c in m.Cells)
+            {
+                Part f = parts[c];
+                int lv = levelOf(f.Y);
+                var pts = new double[f.Poly.Length];
+                for (int j = 0; j < pts.Length; j += 2) { pts[j] = px(lv, f.Poly[j]); pts[j + 1] = py(f.Poly[j + 1]); }
+                FillPoly(img, w, h, pts, hi.Contains(c) ? Hi : IsFrame(f.Short) ? Bg : Fill[G(f)]);
+                for (int j = 0; j < pts.Length; j += 2)
+                    Seg(img, w, h, pts[j], pts[j + 1], pts[(j + 2) % pts.Length], pts[(j + 3) % pts.Length], 1, CellLine);
+            }
+            foreach (int wi in m.WallEdge.Keys)
+            {
+                Part p = parts[wi];
+                int lv = levelOf(p.Y);
+                double th = p.Short == "wall.half" || p.Short == "wall.low" ? wallTh * 0.5 : wallTh;
+                Seg(img, w, h, px(lv, p.Ax), py(p.Az), px(lv, p.Bx), py(p.Bz), hi.Contains(wi) ? th * 1.4 : th, hi.Contains(wi) ? Hi : Line[G(p)]);
+            }
+            foreach (var kv in m.Ins)
+                foreach (int i in kv.Value)
+                {
+                    Part host = parts[kv.Key], p = parts[i];
+                    byte[] col = hi.Contains(i) ? Hi : InsertCol;
+                    int lv = levelOf(host.Y);
+                    if (FloorKinds.Contains(host.Short))
+                    {
+                        double cx = px(lv, Centroid(host, 0)), cz = py(Centroid(host, 1)), r = 0.6 * s;
+                        FillPoly(img, w, h, new[] { cx - r, cz - r, cx + r, cz - r, cx + r, cz + r, cx - r, cz + r }, col);
+                    }
+                    else
+                    {
+                        // middle half of the wall line
+                        double ax = host.Ax + (host.Bx - host.Ax) * 0.25, az = host.Az + (host.Bz - host.Az) * 0.25;
+                        double bx = host.Ax + (host.Bx - host.Ax) * 0.75, bz = host.Az + (host.Bz - host.Az) * 0.75;
+                        Seg(img, w, h, px(lv, ax), py(az), px(lv, bx), py(bz), wallTh * 0.7, col);
+                    }
+                }
+            foreach (int t in m.Tcs)
+            {
+                Part p = parts[t];
+                double r = Math.Max(2, 0.4 * s);
+                Seg(img, w, h, px(levelOf(p.Y), p.X), py(p.Z), px(levelOf(p.Y), p.X), py(p.Z), 2 * r, Tc);
+            }
+            return Png(img, w, h);
+        }
+
+        static void Set(byte[] img, int w, int x, int y, byte[] c) { int i = (y * w + x) * 3; img[i] = c[0]; img[i + 1] = c[1]; img[i + 2] = c[2]; }
+
+        static void FillPoly(byte[] img, int w, int h, double[] pts, byte[] col)
+        {
+            double x0 = double.MaxValue, x1 = double.MinValue, y0 = double.MaxValue, y1 = double.MinValue;
+            for (int j = 0; j < pts.Length; j += 2) { x0 = Math.Min(x0, pts[j]); x1 = Math.Max(x1, pts[j]); y0 = Math.Min(y0, pts[j + 1]); y1 = Math.Max(y1, pts[j + 1]); }
+            for (int y = Math.Max(0, (int)y0); y <= Math.Min(h - 1, (int)y1); y++)
+                for (int x = Math.Max(0, (int)x0); x <= Math.Min(w - 1, (int)x1); x++)
+                    if (Inside(pts, x + 0.5, y + 0.5)) Set(img, w, x, y, col);
+        }
+
+        // thick segment (a zero-length one is a dot)
+        static void Seg(byte[] img, int w, int h, double ax, double ay, double bx, double by, double th, byte[] col)
+        {
+            double r = th / 2, dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+            for (int y = Math.Max(0, (int)(Math.Min(ay, by) - r)); y <= Math.Min(h - 1, (int)(Math.Max(ay, by) + r)); y++)
+                for (int x = Math.Max(0, (int)(Math.Min(ax, bx) - r)); x <= Math.Min(w - 1, (int)(Math.Max(ax, bx) + r)); x++)
+                {
+                    double t = len2 > 0 ? Math.Max(0, Math.Min(1, ((x + 0.5 - ax) * dx + (y + 0.5 - ay) * dy) / len2)) : 0;
+                    double ex = x + 0.5 - (ax + t * dx), ey = y + 0.5 - (ay + t * dy);
+                    if (ex * ex + ey * ey <= r * r) Set(img, w, x, y, col);
+                }
+        }
+
+        // minimal PNG: 8-bit RGB, filter 0 rows, zlib stream = header + raw deflate + adler32
+        static byte[] Png(byte[] rgb, int w, int h)
+        {
+            var raw = new byte[(w * 3 + 1) * h];
+            for (int y = 0; y < h; y++) Buffer.BlockCopy(rgb, y * w * 3, raw, y * (w * 3 + 1) + 1, w * 3);
+            uint a = 1, b = 0;
+            foreach (byte x in raw) { a = (a + x) % 65521; b = (b + a) % 65521; }
+            var z = new System.IO.MemoryStream();
+            z.WriteByte(0x78); z.WriteByte(0x01);
+            using (var d = new System.IO.Compression.DeflateStream(z, System.IO.Compression.CompressionMode.Compress, true)) d.Write(raw, 0, raw.Length);
+            uint adler = (b << 16) | a;
+            z.WriteByte((byte)(adler >> 24)); z.WriteByte((byte)(adler >> 16)); z.WriteByte((byte)(adler >> 8)); z.WriteByte((byte)adler);
+
+            var png = new System.IO.MemoryStream();
+            png.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, 0, 8);
+            var ihdr = new byte[13];
+            BE(ihdr, 0, (uint)w); BE(ihdr, 4, (uint)h);
+            ihdr[8] = 8; ihdr[9] = 2; // 8 bit, RGB
+            Chunk(png, "IHDR", ihdr);
+            Chunk(png, "IDAT", z.ToArray());
+            Chunk(png, "IEND", new byte[0]);
+            return png.ToArray();
+        }
+
+        static void BE(byte[] buf, int at, uint v) { buf[at] = (byte)(v >> 24); buf[at + 1] = (byte)(v >> 16); buf[at + 2] = (byte)(v >> 8); buf[at + 3] = (byte)v; }
+
+        static uint[] crcTable;
+        static void Chunk(System.IO.Stream s, string type, byte[] data)
+        {
+            if (crcTable == null)
+            {
+                crcTable = new uint[256];
+                for (uint n = 0; n < 256; n++)
+                {
+                    uint c = n;
+                    for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+                    crcTable[n] = c;
+                }
+            }
+            var head = new byte[8];
+            BE(head, 0, (uint)data.Length);
+            for (int i = 0; i < 4; i++) head[4 + i] = (byte)type[i];
+            uint crc = 0xFFFFFFFF;
+            for (int i = 4; i < 8; i++) crc = crcTable[(crc ^ head[i]) & 0xFF] ^ (crc >> 8);
+            foreach (byte x in data) crc = crcTable[(crc ^ x) & 0xFF] ^ (crc >> 8);
+            var tail = new byte[4];
+            BE(tail, 0, crc ^ 0xFFFFFFFF);
+            s.Write(head, 0, 8); s.Write(data, 0, data.Length); s.Write(tail, 0, 4);
+        }
+    }
+    // </baseraid>
+    }
+}
