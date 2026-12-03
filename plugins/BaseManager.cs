@@ -1393,13 +1393,21 @@ namespace Oxide.Plugins
                 else if (!e.Prefab.Contains("cupboard.tool")) other = true;
             }
             if (found.Count == 0) return null;
+            // a foundation carries something when a part stands on it: walls on its edges, floors, deployables
+            var standing = new List<Ent>();
+            foreach (var e in b.Ents)
+            {
+                State x;
+                if (e.Parent < 0 && !found.Contains(e) && st.TryGetValue(e.Id, out x) && x.Built) standing.Add(e);
+            }
             float cx = found.Average(e => e.X), cz = found.Average(e => e.Z), minY = found.Min(e => e.Y);
             fp = new Footprint { Name = b.Name + PhaseTag + phase, Base = b, Phase = phase, Rigid = other };
             foreach (var e in found)
                 fp.Foundations.Add(new Piece
                 {
                     Prefab = e.Prefab, X = e.X - cx, Y = e.Y - minY, Z = e.Z - cz, Yaw = e.RY, Grade = st[e.Id].Grade, Skin = st[e.Id].Skin,
-                    Top = e.Top, Corners = e.Corners, Group = e.Group, Ent = e.Id
+                    Top = e.Top, Corners = e.Corners, Group = e.Group, Ent = e.Id,
+                    Sink = !standing.Any(o => new Vector2(o.X - e.X, o.Z - e.Z).magnitude <= 1.8f && o.Y >= e.Y + e.Top - 0.5f && o.Y <= e.Y + e.Top + 3.5f)
                 });
             _footCache[key] = fp;
             return fp;
@@ -1460,6 +1468,7 @@ namespace Oxide.Plugins
             float yaw = plan.Rotations[0].eulerAngles.y - p0.Yaw;
             Vector3 o = plan.Positions[0] - YawQ(yaw) * new Vector3(e0.X, e0.Y, e0.Z);
             var job = BeginJob(player, b, o, yaw, fp.Phase - 1);
+            SpawnSupports(player, fp, plan);
             for (int i = 0; i < fp.Foundations.Count; i++)
             {
                 Ent e = byEnt[fp.Foundations[i].Ent];
@@ -1469,6 +1478,33 @@ namespace Oxide.Plugins
                 job.Feet.Add(new KeyValuePair<Vector3, Vector3>(new Vector3(e.X, e.Y, e.Z), shift));
             }
             RunJob(player, job);
+        }
+
+        // stacked foundations under the ones that stand high above low ground; not part of the saved base
+        private void SpawnSupports(BasePlayer player, Footprint fp, Plan plan)
+        {
+            if (plan.Supports == null) return;
+            uint building = 0;
+            _quiet = true;
+            try
+            {
+                for (int i = 0; i < fp.Foundations.Count; i++)
+                    for (int k = 1; k <= plan.Supports[i]; k++)
+                    {
+                        var p = fp.Foundations[i];
+                        var block = GameManager.server.CreateEntity(p.Prefab, plan.Positions[i] - Vector3.up * (k * FootLevels.SupportStep), plan.Rotations[i]) as BuildingBlock;
+                        if (block == null) continue;
+                        block.OwnerID = player.userID;
+                        block.grounded = true;
+                        block.Spawn();
+                        if (building == 0) building = BuildingManager.server.NewBuildingID();
+                        block.AttachToBuilding(building);
+                        block.ChangeGradeAndSkin((BuildingGrade.Enum)Mathf.Clamp(p.Grade, 0, 4), p.Skin, false, true, null);
+                        block.SetHealthToMax();
+                    }
+            }
+            catch (Exception e) { PrintWarning("Unterbau failed: " + e.Message); }
+            finally { _quiet = false; }
         }
 
         // a build of base b standing at o with yaw; the session follows it (anchor, net ids)
@@ -2383,6 +2419,7 @@ namespace Oxide.Plugins
             public int Group;                         // pieces of one original building share a group
             public int Support = -1;                  // cupboards: index of the foundation they stand on
             public int Ent = -1;                      // BaseManager: the saved entity behind this foundation
+            public bool Sink;                         // carries nothing in the saved base: may go into the ground
         }
 
         private class Footprint
@@ -2515,6 +2552,8 @@ namespace Oxide.Plugins
             public FootLevels.Status Status;
             public string Reason;
             public List<BaseEntity> Obstacles = new List<BaseEntity>(); // removable things in the way (cleared on build)
+            public int[] Supports;                     // per foundation: stacked foundations underneath (low ground)
+            public bool[] Sunk;                        // per foundation: deeper in the ground than the tolerance, allowed
         }
 
         private bool AimPoint(BasePlayer player, out Vector3 point)
@@ -2592,7 +2631,7 @@ namespace Oxide.Plugins
             float raise = state.Raise;
             int count = fp.Foundations.Count;
             var levels = new int[count];
-            var plan = new Plan { Ring = aim, Bad = new bool[count], Why = new string[count], Levels = levels };
+            var plan = new Plan { Ring = aim, Bad = new bool[count], Why = new string[count], Levels = levels, Supports = new int[count], Sunk = new bool[count] };
             float tolerance = state.Tolerance;
             if (snap != null) aim = snap.Point;
             var grounds = new float[count][];
@@ -2608,6 +2647,11 @@ namespace Oxide.Plugins
                 plan.Status = FootLevels.Status.Forced;
             }
             else if (mode == 1) plan.Status = FootLevels.Status.Free;
+            else if (mode == 3)
+            {
+                height = FootLevels.BaseHeight(grounds, tops, tolerance, fp.Foundations.Select(f => f.Sink).ToArray());
+                plan.Status = FootLevels.Status.Flat;
+            }
             else plan.Status = FootLevels.Pick(grounds, tops, mode, tolerance, levels, out height);
 
             Vector3 centre = Vector3.zero;
@@ -2621,8 +2665,10 @@ namespace Oxide.Plugins
                 centre += pivot + Vector3.up * p.Top;
                 float top = tops[i] + raise + height + levels[i] * FootLevels.Step;
                 float buried = FootLevels.Buried(grounds[i], top);
-                string why = FootLevels.FloatExcess(grounds[i], top) > 0f ? "schwebt"
-                    : buried > tolerance + 0.0001f ? "zu tief " + Mathf.RoundToInt(buried * 100f) + "%" : null;
+                // too high: stacked foundations underneath; too low: fine for one that carries nothing
+                plan.Supports[i] = FootLevels.Supports(grounds[i], top);
+                plan.Sunk[i] = buried > tolerance + 0.0001f && p.Sink;
+                string why = buried > tolerance + 0.0001f && !p.Sink ? "zu tief " + Mathf.RoundToInt(buried * 100f) + "%" : null;
                 string blocker = InNoBuildZone(pivot, q, p) ? "No-Build-Zone" : null;
                 if (blocker == null && mode != 1 && snap == null && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) blocker = "schon bebaut";
                 if (blocker != null)
@@ -2904,9 +2950,14 @@ namespace Oxide.Plugins
         }
 
         private const string HudUi = "BaseHud";
-        private const string Legend = "<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> 2+ Stufen  <color=#ff3020>rot</color> Problem  <color=#ff8000>orange</color> wird weggeräumt";
+        private const string Legend = "<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> hochgebaut (Unterbau) / 2+ Stufen  <color=#ff3020>rot</color> Problem  <color=#ff8000>orange</color> wird weggeräumt";
 
-        private static string ObstacleText(Plan plan) => plan.Obstacles.Count > 0 ? ",  <color=#ff8000>" + plan.Obstacles.Count + " Hindernisse werden weggeräumt</color>" : "";
+        private static string ObstacleText(Plan plan)
+        {
+            int raised = plan.Supports != null ? plan.Supports.Count(k => k > 0) : 0;
+            return (raised > 0 ? ",  <color=#40a0ff>" + raised + " hochgebaut</color>" : "") +
+                (plan.Obstacles.Count > 0 ? ",  <color=#ff8000>" + plan.Obstacles.Count + " Hindernisse werden weggeräumt</color>" : "");
+        }
 
         // status box at the top of the screen instead of text over the building (ddraw text piles up on redraws);
         // only sent again when the text changes, null hides it
@@ -3065,13 +3116,15 @@ namespace Oxide.Plugins
             {
                 var p = fp.Foundations[i];
                 int off = Mathf.Abs(plan.Levels[i] - main);
-                Color colour = plan.Bad[i] ? Red : off == 0 ? Green : off == 1 ? Yellow : Blue;
-                int glow = plan.Bad[i] ? 2 : off == 1 ? 1 : 0;
+                int under = plan.Supports != null ? plan.Supports[i] : 0;
+                Color colour = plan.Bad[i] ? Red : under > 0 ? Blue : off == 0 ? Green : off == 1 ? Yellow : Blue;
+                int glow = plan.Bad[i] ? 2 : under > 0 || off == 1 ? 1 : 0;
                 DrawFoundation(player, plan.Positions[i], plan.Rotations[i], p.Corners, p.Top, colour, duration, glow);
                 // lines turn black at distance on the client, text keeps its colour: a coloured marker on every
                 // foundation (level step or "OK"), red ones get their reason instead
                 int step = plan.Levels[i] - main;
-                string mark = plan.Bad[i] ? (labels++ < MaxReasonLabels ? plan.Why[i] : "X") : step == 0 ? "OK" : (step > 0 ? "+" : "") + step;
+                string mark = plan.Bad[i] ? (labels++ < MaxReasonLabels ? plan.Why[i] : "X")
+                    : under > 0 ? "+" + under + " Unterbau" : plan.Sunk != null && plan.Sunk[i] ? "versenkt" : step == 0 ? "OK" : (step > 0 ? "+" : "") + step;
                 player.SendConsoleCommand("ddraw.text", duration, colour, plan.Positions[i] + Vector3.up * (p.Top + 0.3f), "<size=18><b>" + mark + "</b></size>");
             }
             foreach (var e in plan.Obstacles)
@@ -3323,6 +3376,29 @@ namespace Oxide.Plugins
                     else if (buried > tolerance + 0.0001f) b += 1;
                 }
                 return b;
+            }
+
+            // A rigid base on one height: no foundation that carries something (walls, floors, deployables on it)
+            // goes deeper into the ground than the tolerance; foundations that carry nothing may sink. Low ground
+            // under the rest is filled with stacked foundations, so nothing is ever rejected as floating.
+            public static float BaseHeight(float[][] grounds, float[] tops, float tolerance, bool[] sinkable)
+            {
+                float h = float.MinValue;
+                for (int i = 0; i < tops.Length; i++)
+                    if (!sinkable[i]) h = System.Math.Max(h, LowestTop(grounds[i], tolerance) - tops[i]);
+                if (h > float.MinValue) return h;
+                int bad;
+                float cost;
+                return CommonHeight(grounds, tops, tolerance, out bad, out cost);
+            }
+
+            public const float SupportStep = 2.5f;     // stacked foundations under a high one overlap a bit
+
+            // foundations to stack under one whose top is at top (0 = it reaches the ground itself)
+            public static int Supports(float[] ground, float top)
+            {
+                float excess = FloatExcess(ground, top);
+                return excess > 0f ? (int)System.Math.Ceiling(excess / SupportStep - 0.0001f) : 0;
             }
 
             // snap: the common height, lifted until no foundation has more than limit of its top under the ground

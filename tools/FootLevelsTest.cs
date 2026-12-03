@@ -85,6 +85,16 @@ public static class FootLevelsTest
         h = Host.FootLevels.SnapHeight(four, fourTops, 0.2f, 0.7f, out bad, out cost);
         Check(Near(Top + h, C) && bad == 1, "snap limit 70% keeps the low height");
 
+        // rigid base: carriers stay out of the ground, low ground gets stacked foundations, carriers-free may sink
+        var slope = new[] { Flat(0f), Flat(-6f) };
+        var two = new[] { Top, Top };
+        h = Host.FootLevels.BaseHeight(slope, two, 0.2f, new[] { false, false });
+        Check(Near(Top + h, C), "base height: highest carrier just above its ground");
+        Check(Host.FootLevels.Supports(slope[1], Top + h) == 2, "6 m low ground: 2 stacked foundations, never floating");
+        Check(Host.FootLevels.Supports(slope[0], Top + h) == 0, "foundation on its ground: no stack");
+        h = Host.FootLevels.BaseHeight(slope, two, 0.2f, new[] { true, false });
+        Check(Near(Top + h, -6f + C), "carrier-free foundation may sink: base sits on the low carrier");
+
         Console.WriteLine(failures == 0 ? "all passed" : failures + " failed");
         return failures == 0 ? 0 : 1;
     }
