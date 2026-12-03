@@ -198,6 +198,19 @@ public static class BaseRaidTest
         Check(r.Ok && Use(r, "rocket") == 10, "tower with 4.5 m ceiling: still 10 rockets, no free way in (" + r.Sulfur + ")");
         if (args.Length > 0) System.IO.File.WriteAllBytes(args[0].Replace(".png", "_tower.png"), R.PlanPng(half, r.Steps.ConvertAll(s => s.Part)));
 
+        // 11) helpers: a foundation chain out to an external wall, then the chain removed again
+        //     ids 1-3 chain (3 m apart), 4 external at its end, 5 a wrong wall placed and removed alone, 6 a far helper
+        var pos = new Dictionary<int, double[]>();
+        pos[1] = new double[] { 3, 0, 0 }; pos[2] = new double[] { 6, 0, 0 }; pos[3] = new double[] { 9, 0, 0 };
+        pos[4] = new double[] { 11, 0, 0 }; pos[5] = new double[] { 0, 0, 1.5 }; pos[6] = new double[] { -30, 0, 0 };
+        var ids = new List<int> { 1, 2, 3, 4, 3, 2, 1, 5, 5, 6, 7, 6 };
+        var types = new List<int> { 0, 0, 0, 0, 2, 2, 2, 0, 2, 0, 0, 2 };
+        pos[7] = new double[] { 0, 0, 3 };
+        var keep = Host.Timeline.NeededHelpers(ids, types, pos, new HashSet<int> { 1, 2, 3, 5, 6 }, 6.0);
+        Check(keep.Contains(1) && keep.Contains(2) && keep.Contains(3), "helper chain to an external is kept (" + string.Join(",", new List<int>(keep).ConvertAll(x => x.ToString()).ToArray()) + ")");
+        Check(!keep.Contains(5), "place + delete with nothing built meanwhile is dropped");
+        Check(!keep.Contains(6), "helper far from what was built meanwhile is dropped");
+
         Console.WriteLine(failures == 0 ? "ALL PASS" : failures + " FAILED");
         return failures == 0 ? 0 : 1;
     }

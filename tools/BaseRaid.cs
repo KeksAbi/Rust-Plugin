@@ -756,4 +756,48 @@
             s.Write(head, 0, 8); s.Write(data, 0, data.Length); s.Write(tail, 0, 4);
         }
     }
+    // Parts built and removed again inside one phase: helpers (build-out for a far external, gap tricks, ...).
+    // A helper stays in the timeline when a part built while it stood is within reach of it (socket, standing on
+    // it, or built from it) and that part stays itself: a kept part, or another needed helper (chains count
+    // through each other). Everything else is dropped. When in doubt a helper is kept: reach is generous.
+    public static class Timeline
+    {
+        // ids/types: the phase's events in order (type 0 built, 1 graded, 2 removed); pos: base-frame position per id;
+        // temp: ids built and gone again within the phase. Returns the temp ids to keep.
+        public static HashSet<int> NeededHelpers(IList<int> ids, IList<int> types, Dictionary<int, double[]> pos, HashSet<int> temp, double reach)
+        {
+            var first = new Dictionary<int, int>();
+            var gone = new Dictionary<int, int>();
+            for (int i = 0; i < ids.Count; i++)
+            {
+                if (!temp.Contains(ids[i])) continue;
+                if (types[i] == 0 && !first.ContainsKey(ids[i])) first[ids[i]] = i;
+                if (types[i] == 2) gone[ids[i]] = i;
+            }
+            var needed = new HashSet<int>();
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                foreach (int h in temp)
+                {
+                    int from, to;
+                    if (needed.Contains(h) || !first.TryGetValue(h, out from) || !gone.TryGetValue(h, out to) || !pos.ContainsKey(h)) continue;
+                    for (int i = from + 1; i < to; i++)
+                    {
+                        int x = ids[i];
+                        if (types[i] != 0 || x == h || !pos.ContainsKey(x)) continue;
+                        if (temp.Contains(x) && !needed.Contains(x)) continue;
+                        double[] a = pos[h], b = pos[x];
+                        double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+                        if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+                        needed.Add(h);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            return needed;
+        }
+    }
     // </baseraid>

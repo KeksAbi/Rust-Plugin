@@ -84,7 +84,9 @@ Loading: `/base load <name> [phase|final] [1|2|3]` gives you the placement tool 
 snap, lock, middle-mouse menu as before). Left click builds the chosen phase animated, `/base speed` sets parts per
 second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, "Phase neu laden"
 (`/base redo`: rebuild the current phase from its start), build everything, power always on, crops grown, and real or
-fake materials. Fake materials paint every part in container colours: green = just built, yellow = this
+fake materials. Trees, ore nodes, wood piles, collectibles and loot barrels in the footprint do not block:
+the preview marks them orange ("weg") and they are removed before the base is built (menu "Hindernisse entfernen",
+default on). Roads, no-build zones, buildings and map props still block. Fake materials paint every part in container colours: green = just built, yellow = this
 phase, blue = earlier phases. Loaded parts never collapse.
 
 The menu (`/base`) shows each base with name, description, its newest photo, build cost, upkeep and TC count, and a raid
@@ -93,6 +95,11 @@ raid route is found in 3D: through walls, doors or windows on any floor, or down
 cheapest. The plan picture shows the foundation footprint with that route drawn on it (steps labelled E1, E2, ... by
 floor). "Base laden" at the bottom right gives the placement tool for a finished base; a base still being built is
 rebuilt at its own spot. While a base is being built the menu also offers tracking, photo (instant camera) and area.
+
+Helper parts that are built and removed again within a phase (build-out for a far external, gap tricks) stay in
+the recorded order when something built meanwhile stood within 6 m of them; the animation then builds them, the
+parts that needed them, and removes them again. Other build-and-remove pairs are dropped. AdminChatCommands'
+`/clear` cancels a running `/base start` recording (a base with no saved phase is discarded).
 
 Saves are in `carbon/data/BaseManager.json` (photos in `BaseManager_photos.json`).
 `powershell -File tools/test-footlevels.ps1` checks the terrain level logic and `tools/test-baseraid.ps1` the raid

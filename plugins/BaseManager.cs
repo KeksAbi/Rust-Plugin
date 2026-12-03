@@ -571,6 +571,10 @@ namespace Oxide.Plugins
         // copies, auto locks (they fire no hooks). Those then go into the timeline right after the original.
         private const float TrackDelay = 0.25f;
 
+        // a part built and removed within a phase stays in the timeline when something built meanwhile is this close
+        // (metres, base frame); generous on purpose: building reach and sockets, better one helper too many
+        private const double HelperReach = 6.0;
+
         private bool IsTracking(BasePlayer player)
         {
             var s = SessionOf(player);
@@ -628,6 +632,29 @@ namespace Oxide.Plugins
                     if ((int)x.grade != known.Grade || x.skinID != known.Skin || x.customColour != known.Colour) s.Pending.Add(EventFor(xid, x, 1));
                 }
             });
+        }
+
+        // AdminChatCommands' /clear wipes what was built, so the running recording (and its area) goes too;
+        // "except" only picks foundations and "cancel" drops that pick, neither clears anything
+        private void OnPlayerCommand(BasePlayer player, string command, string[] args)
+        {
+            if (player == null || command == null || !command.Equals("clear", StringComparison.OrdinalIgnoreCase)) return;
+            string sub = args != null && args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            if (sub == "except" || sub == "cancel") return;
+            var s = SessionOf(player);
+            if (s == null || !s.Tracking && !s.Selecting && s.Pending.Count == 0) return;
+            var b = s.Base;
+            int dropped = s.Pending.Count;
+            if (s.Ask != null) { s.Ask.Timeout?.Destroy(); CuiHelper.DestroyUi(player, AskUi); }
+            CuiHelper.DestroyUi(player, AreaUi);
+            _sessions.Remove(player.userID);
+            if (b.Phases.Count == 0)
+            {
+                BasesOf(player).Remove(b);
+                SendReply(player, "/clear: Aufnahme von '" + b.Name + "' abgebrochen und verworfen (noch keine Phase gespeichert).");
+            }
+            else SendReply(player, "/clear: Aufnahme von '" + b.Name + "' abgebrochen, " + dropped + " ungespeicherte Änderungen verworfen. Gespeicherte Phasen bleiben.");
+            SaveData();
         }
 
         private void OnEntityKill(BaseNetworkable entity)
@@ -1028,14 +1055,27 @@ namespace Oxide.Plugins
                 Apply(st, ev);
             }
 
-            // built and removed again within this phase: never happened
-            events.RemoveAll(ev =>
+            // built and removed again within this phase: dropped, unless it was a helper that later parts needed
+            // (build-out for an external, gap tricks); those keep their place in the order, removal included
+            var temp = new HashSet<int>(events.Select(ev => ev.E).Where(id =>
             {
                 State before, after;
-                bool wasBuilt = startState.TryGetValue(ev.E, out before) && before.Built;
-                bool isBuilt = st.TryGetValue(ev.E, out after) && after.Built;
-                return !wasBuilt && !isBuilt;
-            });
+                return !(startState.TryGetValue(id, out before) && before.Built) && !(st.TryGetValue(id, out after) && after.Built);
+            }));
+            if (temp.Count > 0)
+            {
+                var pos = new Dictionary<int, double[]>();
+                foreach (var ev in events)
+                {
+                    Ent ent;
+                    if (pos.ContainsKey(ev.E) || !byEnt.TryGetValue(ev.E, out ent)) continue;
+                    Quaternion r;
+                    var at = EntWorld(Vector3.zero, 0f, ent, byEnt, out r);
+                    pos[ev.E] = new double[] { at.x, at.y, at.z };
+                }
+                var helpers = Timeline.NeededHelpers(events.Select(ev => ev.E).ToList(), events.Select(ev => ev.T).ToList(), pos, temp, HelperReach);
+                events.RemoveAll(ev => temp.Contains(ev.E) && !helpers.Contains(ev.E));
+            }
 
             if (events.Count == 0 && !finish)
             {
@@ -1302,6 +1342,7 @@ namespace Oxide.Plugins
             item.name = ToolPrefix + b.Name + PhaseTag + phase + ModeTag + mode;
             item.MarkDirty();
             player.GiveItem(item);
+            Unlock(PreviewOf(player));                // an old locked hologram would hide the new footprint
             CuiHelper.DestroyUi(player, MainUi);
             SendReply(player, "Werkzeug '" + b.Name + "' Phase " + phase + " in deinem Inventar. In der Hand: Vorschau, Linksklick = bauen, Mausrad-Klick = Menü.");
         }
@@ -1378,6 +1419,7 @@ namespace Oxide.Plugins
             }
             Unlock(state);
             CuiHelper.DestroyUi(player, MenuUi);
+            if (state.Clear) ClearObstacles(player, plan);
             StartJob(player, fp, plan);
         }
 
@@ -2365,6 +2407,7 @@ namespace Oxide.Plugins
             public Plan Locked;                       // locked hologram: stays put, also without the tool, until built or unlocked
             public Footprint LockedFp;
             public string HudText;                    // text in the on-screen box, redrawn only when it changes
+            public bool Clear = true;                 // remove trees, nodes, piles and loot in the way when building
         }
 
         private PreviewState PreviewOf(BasePlayer player)
@@ -2416,8 +2459,8 @@ namespace Oxide.Plugins
                 Vector3 aim;
                 Quaternion rotation;
                 if (!BaseAim(player, state, out aim, out rotation)) continue;
-                string key = string.Format("{0}|{1}|{2:0}|{3:0}|{4:0}|{5:0}|{6}|{7}|{8}|{9}|{10}", fp.Name, mode, aim.x * 2f, aim.y * 2f, aim.z * 2f,
-                    rotation.eulerAngles.y / 3f, state.Turn, state.Right, state.Forward, state.Raise, state.Tolerance);
+                string key = string.Format("{0}|{1}|{2:0}|{3:0}|{4:0}|{5:0}|{6}|{7}|{8}|{9}|{10}|{11}", fp.Name, mode, aim.x * 2f, aim.y * 2f, aim.z * 2f,
+                    rotation.eulerAngles.y / 3f, state.Turn, state.Right, state.Forward, state.Raise, state.Tolerance, state.Clear);
                 bool moved = key != state.LastKey || state.LastPlan == null;
                 if (!moved && now < state.NextDraw) continue;
                 if (moved)
@@ -2434,7 +2477,7 @@ namespace Oxide.Plugins
                 bool blocked = plan.Status == FootLevels.Status.Blocked;
                 ShowHud(player, state, "<b>" + fp.Name + "</b>  Modus " + mode + "  im Boden max. " + Mathf.RoundToInt(state.Tolerance * 100f) + "%  (Mausrad-Klick = Menü)\n" +
                     (blocked ? "<color=#ff4030>geht nicht: " + plan.Reason + "</color>\n" : "") +
-                    (plan.BadCount > 0 ? plan.BadCount + " rot: " + ReasonSummary(plan) : "alles passt") +
+                    (plan.BadCount > 0 ? plan.BadCount + " rot: " + ReasonSummary(plan) : "alles passt") + ObstacleText(plan) +
                     "\n" + Legend);
                 DrawNoBuild(player, plan.Ring, duration);
             }
@@ -2471,6 +2514,7 @@ namespace Oxide.Plugins
             public Vector3 Centre;
             public FootLevels.Status Status;
             public string Reason;
+            public List<BaseEntity> Obstacles = new List<BaseEntity>(); // removable things in the way (cleared on build)
         }
 
         private bool AimPoint(BasePlayer player, out Vector3 point)
@@ -2592,6 +2636,7 @@ namespace Oxide.Plugins
             }
             plan.Centre = centre / Mathf.Max(1, count);
             if (plan.Status == FootLevels.Status.Blocked) plan.Reason = BlockerSummary(plan);
+            if (state.Clear) FindObstacles(fp, plan);
             foreach (var tc in fp.Cupboards)
             {
                 plan.CupboardPositions.Add(plan.Positions[tc.Support] + rotation * new Vector3(tc.X, tc.Y, tc.Z));
@@ -2608,12 +2653,63 @@ namespace Oxide.Plugins
             return new Vector3(aim.x + flat.x, top - p.Top, aim.z + flat.z);
         }
 
+        // trees, nodes, piles and loot are not ground: they get cleared away when the base is built
         private float GroundAt(Vector3 point)
         {
             RaycastHit hit;
             var start = new Vector3(point.x, point.y + 50f, point.z);
-            if (Physics.Raycast(start, Vector3.down, out hit, 150f, _groundMask, QueryTriggerInteraction.Ignore)) return hit.point.y;
-            return TerrainMeta.HeightMap.GetHeight(point);
+            if (!Physics.Raycast(start, Vector3.down, out hit, 150f, _groundMask, QueryTriggerInteraction.Ignore)) return TerrainMeta.HeightMap.GetHeight(point);
+            if (!Removable(hit.GetEntity())) return hit.point.y;
+            float best = float.MinValue;
+            foreach (var h in Physics.RaycastAll(start, Vector3.down, 150f, _groundMask, QueryTriggerInteraction.Ignore))
+                if (h.point.y > best && !Removable(h.GetEntity())) best = h.point.y;
+            return best > float.MinValue ? best : TerrainMeta.HeightMap.GetHeight(point);
+        }
+
+        // what a player could farm or break away anyway: trees, ore nodes, wood piles and other resources,
+        // collectibles, junk piles and loot barrels/crates. Never anything a player owns or built; real
+        // blockers (roads, no-build zones, buildings, map props) are not entities of these kinds.
+        private static bool Removable(BaseEntity e)
+        {
+            if (e == null || e.IsDestroyed || e.OwnerID != 0 || e.GetParentEntity() != null) return false;
+            if (e is HackableLockedCrate || e is SupplyDrop) return false;
+            return e is ResourceEntity || e is CollectibleEntity || e is JunkPile || e is LootContainer;
+        }
+
+        // removable things standing in a foundation's column (a bit wider than the foundation, ground to well above)
+        private void FindObstacles(Footprint fp, Plan plan)
+        {
+            var found = new List<BaseEntity>();
+            var seen = new HashSet<BaseEntity>();
+            for (int i = 0; i < fp.Foundations.Count; i++)
+            {
+                var p = fp.Foundations[i];
+                Vector3 top = plan.Positions[i] + Vector3.up * p.Top;
+                float reach = 0f;
+                for (int c = 0; c + 1 < p.Corners.Count; c += 2) reach = Mathf.Max(reach, new Vector2(p.Corners[c], p.Corners[c + 1]).magnitude);
+                reach += ObstacleMargin;
+                found.Clear();
+                Vis.Entities(top, reach + 6f, found);
+                foreach (var e in found)
+                {
+                    if (!Removable(e) || seen.Contains(e)) continue;
+                    Vector3 at = e.transform.position;
+                    if (Dist2D(at, top) > reach || at.y < top.y - 8f || at.y > top.y + 12f) continue;
+                    seen.Add(e);
+                    plan.Obstacles.Add(e);
+                }
+            }
+        }
+
+        private const float ObstacleMargin = 0.6f;
+
+        private static void ClearObstacles(BasePlayer player, Plan plan)
+        {
+            int n = 0;
+            foreach (var e in plan.Obstacles)
+                if (Removable(e)) { e.Kill(); n++; }
+            plan.Obstacles.Clear();
+            if (n > 0) player.ChatMessage(n + " Hindernisse weggeräumt (Bäume, Nodes, Haufen, Loot).");
         }
 
         private bool Occupied(Vector3 point)
@@ -2803,12 +2899,14 @@ namespace Oxide.Plugins
             var plan = state.Locked;
             DrawPlan(player, state.LockedFp, plan, duration);
             ShowHud(player, state, "<b>" + state.LockedFp.Name + "</b>  <color=#4de6ff>GESPERRT</color>  im Boden max. " + Mathf.RoundToInt(state.Tolerance * 100f) + "%\n" +
-                (plan.BadCount > 0 ? plan.BadCount + " rot: " + ReasonSummary(plan) : "alles passt") +
+                (plan.BadCount > 0 ? plan.BadCount + " rot: " + ReasonSummary(plan) : "alles passt") + ObstacleText(plan) +
                 "\nLinksklick mit Werkzeug / Menü Bauen = bauen,  /base lock = lösen\n" + Legend);
         }
 
         private const string HudUi = "BaseHud";
-        private const string Legend = "<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> 2+ Stufen  <color=#ff3020>rot</color> Problem";
+        private const string Legend = "<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> 2+ Stufen  <color=#ff3020>rot</color> Problem  <color=#ff8000>orange</color> wird weggeräumt";
+
+        private static string ObstacleText(Plan plan) => plan.Obstacles.Count > 0 ? ",  <color=#ff8000>" + plan.Obstacles.Count + " Hindernisse werden weggeräumt</color>" : "";
 
         // status box at the top of the screen instead of text over the building (ddraw text piles up on redraws);
         // only sent again when the text changes, null hides it
@@ -2866,8 +2964,9 @@ namespace Oxide.Plugins
             MenuButton(ui, "+10%", "base.tool snaplimit 0.1", Grey, 0.83f, 0.25f, 0.97f, 0.32f);
             MenuButton(ui, s.Locked != null ? "Gesperrt bauen" : "Hier bauen", "base.tool build", "0.25 0.55 0.2 1", 0.03f, 0.14f, 0.49f, 0.22f);
             MenuButton(ui, s.Locked != null ? "Lock: AN (lösen)" : "Lock: aus", "base.tool lock", s.Locked != null ? "0.2 0.5 0.65 1" : Grey, 0.51f, 0.14f, 0.97f, 0.22f);
-            MenuButton(ui, "Zurücksetzen", "base.tool reset", Grey, 0.03f, 0.03f, 0.49f, 0.11f);
-            MenuButton(ui, "Schließen", "base.tool close", "0.5 0.2 0.2 1", 0.51f, 0.03f, 0.97f, 0.11f);
+            MenuButton(ui, "Zurücksetzen", "base.tool reset", Grey, 0.03f, 0.03f, 0.32f, 0.11f);
+            MenuButton(ui, "Hindernisse entfernen: " + (s.Clear ? "AN" : "aus"), "base.tool clear", s.Clear ? "0.6 0.35 0.05 1" : Grey, 0.34f, 0.03f, 0.71f, 0.11f);
+            MenuButton(ui, "Schließen", "base.tool close", "0.5 0.2 0.2 1", 0.73f, 0.03f, 0.97f, 0.11f);
             CuiHelper.AddUi(player, ui);
         }
 
@@ -2929,6 +3028,10 @@ namespace Oxide.Plugins
                 case "tol": s.Tolerance = Mathf.Clamp01(Mathf.Round((s.Tolerance + ArgFloat(arg, 1)) * 100f) / 100f); break;
                 case "snaplimit": s.SnapLimit = Mathf.Clamp01(Mathf.Round((s.SnapLimit + ArgFloat(arg, 1)) * 100f) / 100f); break;
                 case "reset": s.Raise = s.Turn = s.Right = s.Forward = 0f; break;
+                case "clear":
+                    s.Clear = !s.Clear;
+                    if (s.Locked != null) { s.Locked.Obstacles.Clear(); if (s.Clear) FindObstacles(s.LockedFp, s.Locked); }
+                    break;
                 case "build": CuiHelper.DestroyUi(player, MenuUi); Place(player, fp, mode, s); return;
                 case "snap": CuiHelper.DestroyUi(player, MenuUi); SnapBuild(player, null); return;
             }
@@ -2970,6 +3073,13 @@ namespace Oxide.Plugins
                 int step = plan.Levels[i] - main;
                 string mark = plan.Bad[i] ? (labels++ < MaxReasonLabels ? plan.Why[i] : "X") : step == 0 ? "OK" : (step > 0 ? "+" : "") + step;
                 player.SendConsoleCommand("ddraw.text", duration, colour, plan.Positions[i] + Vector3.up * (p.Top + 0.3f), "<size=18><b>" + mark + "</b></size>");
+            }
+            foreach (var e in plan.Obstacles)
+            {
+                if (e == null || e.IsDestroyed) continue;
+                Vector3 at = e.transform.position + Vector3.up * 1f;
+                Sphere(player, duration, Orange, at, 0.7f);
+                player.SendConsoleCommand("ddraw.text", duration, Orange, at + Vector3.up * 0.9f, "<size=14>weg</size>");
             }
         }
 
@@ -3988,6 +4098,50 @@ namespace Oxide.Plugins
             var tail = new byte[4];
             BE(tail, 0, crc ^ 0xFFFFFFFF);
             s.Write(head, 0, 8); s.Write(data, 0, data.Length); s.Write(tail, 0, 4);
+        }
+    }
+    // Parts built and removed again inside one phase: helpers (build-out for a far external, gap tricks, ...).
+    // A helper stays in the timeline when a part built while it stood is within reach of it (socket, standing on
+    // it, or built from it) and that part stays itself: a kept part, or another needed helper (chains count
+    // through each other). Everything else is dropped. When in doubt a helper is kept: reach is generous.
+    public static class Timeline
+    {
+        // ids/types: the phase's events in order (type 0 built, 1 graded, 2 removed); pos: base-frame position per id;
+        // temp: ids built and gone again within the phase. Returns the temp ids to keep.
+        public static HashSet<int> NeededHelpers(IList<int> ids, IList<int> types, Dictionary<int, double[]> pos, HashSet<int> temp, double reach)
+        {
+            var first = new Dictionary<int, int>();
+            var gone = new Dictionary<int, int>();
+            for (int i = 0; i < ids.Count; i++)
+            {
+                if (!temp.Contains(ids[i])) continue;
+                if (types[i] == 0 && !first.ContainsKey(ids[i])) first[ids[i]] = i;
+                if (types[i] == 2) gone[ids[i]] = i;
+            }
+            var needed = new HashSet<int>();
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                foreach (int h in temp)
+                {
+                    int from, to;
+                    if (needed.Contains(h) || !first.TryGetValue(h, out from) || !gone.TryGetValue(h, out to) || !pos.ContainsKey(h)) continue;
+                    for (int i = from + 1; i < to; i++)
+                    {
+                        int x = ids[i];
+                        if (types[i] != 0 || x == h || !pos.ContainsKey(x)) continue;
+                        if (temp.Contains(x) && !needed.Contains(x)) continue;
+                        double[] a = pos[h], b = pos[x];
+                        double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+                        if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+                        needed.Add(h);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            return needed;
         }
     }
     // </baseraid>
