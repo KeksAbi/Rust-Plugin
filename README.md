@@ -9,7 +9,7 @@ Carbon plugin and helper scripts for a private Rust **staging** build server (cr
 | `plugins/AdminChatCommands.cs` | Main admin plugin (Oxide-compatible, runs on Carbon) |
 | `plugins/BaseManager.cs` | Save whole bases in phases, rebuild them animated, cost and raid calculator |
 | `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
-| `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks |
+| `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks, fired one by one, all at once or in groups |
 | `tools/` | Compile check and level-logic test, no server needed |
 | `StartServer.example.bat` | Start script; copy to `StartServer.bat` next to `RustDedicated.exe` and set a real `rcon.password` |
 | `rcon.ps1` | Sends one console command over WebRCON, e.g. `powershell -File rcon.ps1 "server.save"` |
@@ -110,13 +110,20 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 
 ## MLRS Battery (`plugins/MlrsBattery.cs`, admins)
 
-- `/mlrs spawn [1-20]` puts that many MLRS trucks side by side, 14 m in front of you, on the ground
+- `/mlrs spawn [1-50]` puts that many MLRS trucks side by side, 14 m in front of you, on the ground
   (default 10; the plugin remembers your last count). Each truck gets an aiming module.
-- `/mlrs load [n]` puts n rockets in every truck (no number: 24). The rocket box is enlarged to 24,
-  so a truck fires two salvos of 12.
+- `/mlrs load [n]` puts n rockets in every truck (no number: 12, one salvo).
 - `/mlrs pos G4`, `/mlrs pos x z` or `/mlrs pos` (your own position) sets the target of every truck.
 - `/mlrs start` fires truck after truck: once a truck is empty it deletes itself and the next one fires.
   `/mlrs start sync` fires all trucks at once.
+- `/mlrs battery n` sets group firing (`off` = back to truck after truck); `/mlrs start` then fires n trucks at once,
+  the next n start when the whole group is empty. `/mlrs battery cd ms`: each truck of a group fires after a random
+  0 to ms milliseconds (also for `start sync`).
+- The battery shows on the map as a shop with a yellow circle until its last truck is gone; the target shows as a red
+  circle the size of the rocket spread. The map areas of the trucks and the target stay loaded for you, so after
+  `/mlrs tptruck` or `/mlrs tppos` the trucks are there at once.
+- `/mlrs stop` stops all trucks. Every truck then holds the highest rocket count left, ready for the next start.
+- `/mlrs tppos` teleports you to the target, `/mlrs tptruck` behind the first truck.
 - `/mlrs delete` removes all your trucks.
 - Whatever you do in one truck counts for all: rockets you put in or take out, the target you set from the seat.
   Firing from the seat starts the row (that truck first). Rockets belong to you, so they show on your map.
