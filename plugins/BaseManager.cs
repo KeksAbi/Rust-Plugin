@@ -1541,6 +1541,7 @@ namespace Oxide.Plugins
                 return;
             }
             Unlock(state);
+            state.SnapMenuOpen = state.MenuOpen = false;
             CuiHelper.DestroyUi(player, MenuUi);
             if (state.Clear) ClearObstacles(player, plan);
             StartJob(player, fp, plan);
@@ -2847,6 +2848,9 @@ namespace Oxide.Plugins
             public bool SnapStable = true;            // snap: only spots where nothing is red
             public bool SnapRaise = true;             // snap: stacked foundations allowed
             public bool SnapMenuOpen;
+            public bool MenuOpen;                     // tool or snap menu on screen (a click on it is no placing click)
+            public Footprint MenuFp;                  // the base the menu was opened for: its buttons work on it
+            public int MenuMode = DefaultMode;        // even when the wheel has moved the tool out of the hand
             public string SnapProgress;
             public List<SnapHit> SnapHits;            // best spots of the last search
             public int SnapPick;
@@ -2872,7 +2876,7 @@ namespace Oxide.Plugins
             var fp = HeldFootprint(player, out mode);
             if (fp == null) return;
             if (middle) ShowMenu(player, fp, mode);
-            else Place(player, fp, mode, PreviewOf(player));
+            else if (!PreviewOf(player).MenuOpen) Place(player, fp, mode, PreviewOf(player)); // a click on the open menu does not build
         }
 
         // The plan is only recalculated when aim, view or a setting changed (at most every PreviewInterval);
@@ -3256,7 +3260,8 @@ namespace Oxide.Plugins
 
         private void ShowSnapMenu(BasePlayer player, Footprint fp, PreviewState s)
         {
-            s.SnapMenuOpen = true;
+            s.SnapMenuOpen = s.MenuOpen = true;
+            s.MenuFp = fp;
             CuiHelper.DestroyUi(player, MenuUi);
             var ui = new CuiElementContainer();
             ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.94" }, RectTransform = { AnchorMin = "0.58 0.1", AnchorMax = "0.98 0.9" }, CursorEnabled = true }, "Overlay", MenuUi);
@@ -3593,6 +3598,9 @@ namespace Oxide.Plugins
         {
             var s = PreviewOf(player);
             s.SnapMenuOpen = false;
+            s.MenuOpen = true;
+            s.MenuFp = fp;
+            s.MenuMode = mode;
             CuiHelper.DestroyUi(player, MenuUi);
             var ui = new CuiElementContainer();
             ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.94" }, RectTransform = { AnchorMin = "0.74 0.2", AnchorMax = "0.98 0.72" }, CursorEnabled = true }, "Overlay", MenuUi);
@@ -3668,9 +3676,10 @@ namespace Oxide.Plugins
             var fp = HeldFootprint(player, out mode);
             bool held = fp != null;
             var s = PreviewOf(player);
-            if (fp == null) fp = s.LockedFp;
+            // the menu keeps working on its base when the tool left the hand (a mouse wheel turn while clicking it)
+            if (fp == null) { fp = s.LockedFp ?? s.MenuFp; mode = s.MenuMode; }
             string action = arg.GetString(0, "close").ToLowerInvariant();
-            if (fp == null || action == "close") { s.SnapMenuOpen = false; CuiHelper.DestroyUi(player, MenuUi); return; }
+            if (fp == null || action == "close") { s.SnapMenuOpen = s.MenuOpen = false; CuiHelper.DestroyUi(player, MenuUi); return; }
             switch (action)
             {
                 case "lock": ToggleLock(player); break;
@@ -3693,7 +3702,7 @@ namespace Oxide.Plugins
                     s.Clear = !s.Clear;
                     if (s.Locked != null) { s.Locked.Obstacles.Clear(); if (s.Clear) FindObstacles(s.LockedFp, s.Locked); }
                     break;
-                case "build": s.SnapMenuOpen = false; CuiHelper.DestroyUi(player, MenuUi); Place(player, fp, mode, s); return;
+                case "build": s.SnapMenuOpen = s.MenuOpen = false; CuiHelper.DestroyUi(player, MenuUi); Place(player, fp, mode, s); return;
                 case "snap": SnapBuild(player, null); return;
                 case "snapgo": StartSnap(player, s); return;
                 case "snappick": PickSnap(player, s, arg.GetInt(1, 1)); return;
