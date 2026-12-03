@@ -284,6 +284,10 @@ namespace Oxide.Plugins
 
         // ---------- commands ----------
 
+        // /build ... = /base ...
+        [ChatCommand("build")]
+        private void CmdBuild(BasePlayer player, string command, string[] args) => CmdBase(player, command, args);
+
         [ChatCommand("base")]
         private void CmdBase(BasePlayer player, string command, string[] args)
         {
@@ -524,10 +528,95 @@ namespace Oxide.Plugins
                 b = NewBase(player, name);
                 if (b == null) return;
             }
+            var running = SessionOf(player);
+            if (b.Phases.Count > 0 && !(running != null && running.Base == b && running.HasAnchor && Standing(running)))
+            {
+                // a saved base: continue on a built copy of it (loaded or built anywhere), never start over
+                var copy = FindCopy(player, b);
+                if (copy == null) { SendReply(player, "Keine passende Kopie von '" + b.Name + "' in der Nähe gefunden. Lade sie erst mit /base load " + b.Name + "."); return; }
+                b.Finished = false;
+                var rs = OpenSession(player, b);
+                rs.O = copy.O; rs.Yaw = copy.Yaw; rs.HasAnchor = true;
+                rs.Map.Clear(); foreach (var pair in copy.Map) rs.Map[pair.Key] = pair.Value;
+                rs.Groups.Clear(); foreach (var pair in copy.Groups) rs.Groups[pair.Key] = pair.Value;
+                rs.Pending.Clear();
+                rs.Tracking = true;
+                StoreAnchor(rs);
+                SaveData();
+                SendReply(player, "Weiterbauen an '" + b.Name + "' (Phase " + (b.Phases.Count + 1) + "): " + copy.Matched + "/" + copy.Total + " Teile erkannt, " +
+                    Mathf.RoundToInt(Vector3.Distance(player.transform.position, copy.O)) + " m entfernt.\n" + PhaseHelp);
+                return;
+            }
             if (b.Finished) { SendReply(player, "'" + b.Name + "' ist fertig (/base save finish), es kommen keine Phasen mehr dazu."); return; }
             var s = OpenSession(player, b);
             s.Tracking = true;
             SendReply(player, "Schreibe mit für '" + b.Name + "': Phase " + (b.Phases.Count + 1) + " läuft (bauen, upgraden, abreißen).\n" + PhaseHelp);
+        }
+
+        private class Copy
+        {
+            public Vector3 O;
+            public float Yaw;
+            public int Matched, Total;
+            public Dictionary<ulong, int> Map = new Dictionary<ulong, int>();
+            public Dictionary<ulong, int> Groups = new Dictionary<ulong, int>();
+        }
+
+        private const float CopyRange = 150f;        // metres around the player searched for a built copy
+        private const float CopyShare = 0.6f;
+        private const float CopyMatch = 0.6f;        // metres: loaded copies may be off a little (levels, rounding)        // share of the saved parts that must stand where expected
+
+        // A built copy of base b near the player: every live foundation like the saved first one is tried as that
+        // foundation (its position and yaw give the base frame), the saved end state is laid over it and the parts
+        // standing there are counted. Copies with at least CopyShare matched qualify; the nearest one wins.
+        private Copy FindCopy(BasePlayer player, BaseSave b)
+        {
+            var st = Replay(b, b.Events.Count);
+            var byEnt = b.Ents.ToDictionary(x => x.Id);
+            var parts = b.Ents.Where(e => { State x; return e.Parent < 0 && st.TryGetValue(e.Id, out x) && x.Built; }).ToList();
+            if (parts.Count == 0) return null;
+            var r = parts.FirstOrDefault(e => e.Corners != null && e.Corners.Count >= 6) ?? parts[0];
+            Vector3 me = player.transform.position;
+            var live = new Dictionary<string, List<BaseEntity>>();
+            foreach (var n in BaseNetworkable.serverEntities)
+            {
+                var e = n as BaseEntity;
+                if (!Savable(e) || e.GetParentEntity() != null || (e.transform.position - me).sqrMagnitude > CopyRange * CopyRange) continue;
+                List<BaseEntity> list;
+                if (!live.TryGetValue(e.PrefabName, out list)) live[e.PrefabName] = list = new List<BaseEntity>();
+                list.Add(e);
+            }
+            List<BaseEntity> starts;
+            if (!live.TryGetValue(r.Prefab, out starts)) return null;
+            Copy best = null;
+            float bestDist = float.MaxValue;
+            foreach (var c in starts)
+            {
+                float yaw = c.transform.eulerAngles.y - r.RY;
+                var copy = new Copy { Yaw = yaw, O = c.transform.position - YawQ(yaw) * new Vector3(r.X, r.Y, r.Z), Total = parts.Count };
+                var used = new HashSet<BaseEntity>();
+                foreach (var e in parts)
+                {
+                    List<BaseEntity> same;
+                    if (!live.TryGetValue(e.Prefab, out same)) continue;
+                    Quaternion rot;
+                    Vector3 w = EntWorld(copy.O, yaw, e, byEnt, out rot);
+                    foreach (var x in same)
+                    {
+                        if (used.Contains(x) || (x.transform.position - w).sqrMagnitude > CopyMatch * CopyMatch) continue;
+                        used.Add(x);
+                        copy.Map[x.net.ID.Value] = e.Id;
+                        var d = x as DecayEntity;
+                        if (d != null && d.buildingID != 0) copy.Groups[(ulong)d.buildingID] = e.Group;
+                        copy.Matched++;
+                        break;
+                    }
+                }
+                if (copy.Matched < CopyShare * parts.Count) continue;
+                float dist = (c.transform.position - me).magnitude;
+                if (dist < bestDist) { best = copy; bestDist = dist; }
+            }
+            return best;
         }
 
         private const string PhaseHelp = "<color=#ffd966>/base save</color> schließt die laufende Phase ab und startet die nächste; <color=#ffd966>/base save finish</color> = letzte Phase, Base fertig.";
