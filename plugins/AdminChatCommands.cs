@@ -1677,7 +1677,12 @@ namespace Oxide.Plugins
             var built = go != null ? go.ToBaseEntity() : null;
             if (built is Door && StateOf(player).AutoLock) NextTick(() => AutoLockDoor(player, built));
             var block = built as BuildingBlock;
-            if (block == null) return;
+            if (block == null)
+            {
+                var st = StateOf(player);
+                if (built != null && st.ActiveOrder > 1) NextTick(() => CopyDeployable(player, built, st.Center, st.ActiveOrder));
+                return;
+            }
             ulong ownerId = player.userID;
             var state = StateOf(player);
             var chosen = ChosenGrade(state);
@@ -1789,6 +1794,38 @@ namespace Oxide.Plugins
             copy.SetHealthToMax();
             copy.SendNetworkUpdate();
             reserved.Add(copyCenter);
+        }
+
+        // deployables (doors, boxes, furnaces, ...) rotated around the symmetry centre like blocks;
+        // parented ones (on vehicles etc.) and tool cupboards (one per building) are left alone
+        private void CopyDeployable(BasePlayer player, BaseEntity source, Vector3 center, int order)
+        {
+            if (source == null || source.IsDestroyed || source.GetParentEntity() != null || source is BuildingPrivlidge) return;
+            var state = StateOf(player);
+            for (int k = 1; k < order; k++)
+            {
+                var rotation = Quaternion.Euler(0f, 360f * k / order, 0f);
+                Vector3 position = center + rotation * (source.transform.position - center);
+                position.y = source.transform.position.y;
+                if (DeployableAt(source.prefabID, position)) continue;
+                var copy = GameManager.server.CreateEntity(source.PrefabName, position, rotation * source.transform.rotation, true);
+                if (copy == null) continue;
+                copy.OwnerID = player.userID;
+                copy.skinID = source.skinID;
+                copy.Spawn();
+                var decay = copy as DecayEntity;
+                if (decay != null) decay.AttachToBuilding(null);
+                if (copy is Door && state.AutoLock) AutoLockDoor(player, copy);
+            }
+        }
+
+        private static bool DeployableAt(uint prefabID, Vector3 position)
+        {
+            var found = new List<BaseEntity>();
+            Vis.Entities(position, 0.3f, found);
+            foreach (var e in found)
+                if (e != null && !e.IsDestroyed && e.prefabID == prefabID && Vector3.Distance(e.transform.position, position) < 0.3f) return true;
+            return false;
         }
 
         // centre of the block's volume; unlike the pivot it is the same for every rotation of a piece on the axis
