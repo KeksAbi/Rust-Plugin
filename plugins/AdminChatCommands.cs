@@ -933,6 +933,25 @@ namespace Oxide.Plugins
         }
 
         // the same piece rotated around the symmetry centre; only exact matches (same prefab, same slot) count
+        // hammer upgrades carry over to the symmetric twins (grade, skin and colour of the upgraded piece)
+        private void OnStructureUpgrade(BuildingBlock block, BasePlayer player, BuildingGrade.Enum grade)
+        {
+            if (block == null || player == null || !HasBuffs(player) || StateOf(player).ActiveOrder == 0) return;
+            var twins = SymmetricTwins(block, StateOf(player));
+            if (twins.Count == 0) return;
+            NextTick(() =>
+            {
+                if (block == null || block.IsDestroyed) return;
+                foreach (var twin in twins)
+                {
+                    if (twin == null || twin.IsDestroyed || (twin.grade == block.grade && twin.skinID == block.skinID)) continue;
+                    twin.ChangeGradeAndSkin(block.grade, block.skinID, false, true, block.customColour > 0 ? (uint?)block.customColour : null);
+                    twin.SetHealthToMax();
+                    twin.SendNetworkUpdate();
+                }
+            });
+        }
+
         private List<BuildingBlock> SymmetricTwins(BuildingBlock source, BuildState state)
         {
             var twins = new List<BuildingBlock>();
