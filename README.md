@@ -10,6 +10,7 @@ Carbon plugin and helper scripts for a private Rust **staging** build server (cr
 | `plugins/BaseManager.cs` | Save whole bases in phases, rebuild them animated, cost and raid calculator |
 | `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
 | `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks, fired one by one, all at once or in groups |
+| `plugins/Loadout.cs` | `/loadout`: save, load and clear your whole inventory (admins) |
 | `tools/` | Compile check and level-logic test, no server needed |
 | `StartServer.example.bat` | Start script; copy to `StartServer.bat` next to `RustDedicated.exe` and set a real `rcon.password` |
 | `rcon.ps1` | Sends one console command over WebRCON, e.g. `powershell -File rcon.ps1 "server.save"` |
@@ -36,13 +37,13 @@ Type `/help` in game for the full list, or `/help <topic>` (spieler, bauen, base
 - `/creative` toggles all admin buffs (legit mode vs. creative)
 - `/noclip`, `/god`, `/heal`, `/unlockall`, `/time hh:mm`, `/save`
 - `/speed 0.1-10` multiplies the speed of the vehicle you ride (car, heli, boat, horse); `/speed 1` resets
-- `/rambo [real|hv|pyro]` (no word = on/off with a normal rocket, `/rambo off` = off): every bullet fires a
-  rocket of the chosen type (real, high velocity or incendiary), buckshot one per pellet, and ammo never runs out. The gun's own bullet is
+- `/rambo [real|hv|pyro|he|smoke|40mm]` (no word = on/off with a normal rocket, `/rambo off` = off): every bullet fires a
+  rocket or grenade of the chosen type (rockets: real, high velocity, incendiary; grenades: F1, smoke, 40 mm HE), buckshot one per pellet, and ammo never runs out. The gun's own bullet is
   simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
   cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`
 - Build menu (`/menu` or middle mouse with hammer/building plan): auto-upgrade grade and skin, rotational
-  symmetry (2/3/4/6 sided, detected from the foundations), symmetric delete
+  symmetry (2/3/4/6 sided, detected from the foundations; deployables and doors are copied too, except tool cupboards), symmetric delete
 - Instant and free crafting, no workbench needed, free building, infinite ammo with ammo-type switching
 - Hammer + R removes the building block you look at (10 m)
 - Map marker teleports you onto the highest point at that spot
@@ -128,6 +129,16 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - Whatever you do in one truck counts for all: rockets you put in or take out, the target you set from the seat.
   Firing from the seat starts the row (that truck first). Rockets belong to you, so they show on your map.
 - Targets closer than 200 m are out of the MLRS range; `/mlrs pos` warns about it.
+
+## Loadout (`plugins/Loadout.cs`, admins)
+
+- `/loadout save <name>` stores your whole inventory (main, belt, wear) with slots, skins, condition, blueprint
+  targets, weapon ammo and attachments. An existing name is overwritten.
+- `/loadout load <name>` or just `/loadout <name>` wipes your inventory and restores everything into its
+  original container and slot.
+- `/loadout clear` wipes the whole inventory. `/loadout delete <name>` deletes a loadout.
+- `/loadout` or `/loadout list` shows your loadout names. Names are case-insensitive; save, load, clear,
+  delete and list are reserved. Loadouts are kept per player in `oxide/data/Loadout.json`.
 
 ## Compile check (no server needed)
 

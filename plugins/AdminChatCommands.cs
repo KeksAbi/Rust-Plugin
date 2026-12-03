@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using HarmonyLib;
 using Oxide.Core;
@@ -93,6 +94,13 @@ namespace Oxide.Plugins
             LoadGradeOptions();
             foreach (var player in BasePlayer.activePlayerList) ApplyMode(player);
             timer.Every(KeepMarkInterval, KeepMarkTick);
+            // turrets and SAM sites placed with auto power before a reload keep it
+            foreach (var e in BaseNetworkable.serverEntities.OfType<IOEntity>().Where(x => x is AutoTurret || x is SamSite).ToList())
+            {
+                BuildState s;
+                if (e.OwnerID != 0 && _build.TryGetValue(e.OwnerID, out s) && s.AutoPower) _powered.Add(e.net.ID.Value);
+            }
+            timer.Every(PowerInterval, PowerTick);
         }
 
         private void OnPlayerConnected(BasePlayer player) => ApplyMode(player);
@@ -103,6 +111,7 @@ namespace Oxide.Plugins
             _godPlayers.Remove(id);
             _speed.Remove(id);
             _keep.Remove(id);
+            _menuOpen.Remove(id);
             _rambo.Remove(id);
         }
 
@@ -204,8 +213,8 @@ namespace Oxide.Plugins
             new[] { "base", "Basen speichern und laden (Base Manager)",
                 "/base", "Menü: Basen, Phasen, Kosten, Raid-Rechner",
                 "/base start Name", "mitschreiben: bauen, upgraden, abreißen",
-                "/base save [Phase]", "Stand als nächste Phase speichern",
-                "/base save finish", "letzte Phase, Base fertig",
+                "/base save [Name]", "laufende Phase speichern, nächste startet",
+                "/base save finish", "letzte Phase speichern, Base fertig",
                 "/base area", "Bereich mit dem Hammer wählen, als Phase speichern",
                 "/base load Name [Phase]", "Werkzeug mit Vorschau, Linksklick baut",
                 "/base next | prev | complete", "beim Bauen: Phase vor, zurück, alles",
@@ -744,8 +753,12 @@ namespace Oxide.Plugins
         {
             { "real", "ammo.rocket.basic" },
             { "hv", "ammo.rocket.hv" },
-            { "pyro", "ammo.rocket.fire" }
+            { "pyro", "ammo.rocket.fire" },
+            { "he", "grenade.f1" },
+            { "smoke", "grenade.smoke" },
+            { "40mm", "ammo.grenadelauncher.he" }
         };
+        private const float GrenadeSpeed = 25f;   // thrown grenades fly like a hard throw, rockets keep their own speed
         private readonly Dictionary<ulong, string> _rambo = new Dictionary<ulong, string>();
 
         // The gun's own bullet is simulated by the client and cannot be removed, so a rocket flies along with it.
@@ -764,7 +777,7 @@ namespace Oxide.Plugins
             if (type == null) type = "real";
             if (args.Length > 1 || RocketPrefab(type) == null)
             {
-                SendReply(player, "Benutzung: /rambo [real|hv|pyro|off] (ohne Wort = an/aus)");
+                SendReply(player, "Benutzung: /rambo [real|hv|pyro|he|smoke|40mm|off] (ohne Wort = an/aus)");
                 return;
             }
             _rambo[id] = type;
@@ -772,7 +785,7 @@ namespace Oxide.Plugins
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
             RefillMagazine(weapon);
             TopUpAmmo(player, weapon);
-            SendReply(player, "Rambo " + type.ToUpperInvariant() + ": jeder Schuss ist eine Rakete, unendlich Munition. Wechseln: /rambo real|hv|pyro, aus: /rambo off");
+            SendReply(player, "Rambo " + type.ToUpperInvariant() + ": jeder Schuss ist eine Rakete oder Granate, unendlich Munition. Wechseln: /rambo real|hv|pyro|he|smoke|40mm, aus: /rambo off");
         }
 
         private static string RocketPrefab(string type)
@@ -781,7 +794,11 @@ namespace Oxide.Plugins
             if (type == null || !RocketAmmo.TryGetValue(type, out shortname)) return null;
             var def = ItemManager.FindItemDefinition(shortname);
             var mod = def != null ? def.GetComponent<ItemModProjectile>() : null;
-            return mod != null && mod.projectileObject != null ? mod.projectileObject.resourcePath : null;
+            if (mod != null && mod.projectileObject != null) return mod.projectileObject.resourcePath;
+            // thrown grenades: the entity the grenade item throws
+            var held = def != null ? def.GetComponent<ItemModEntity>() : null;
+            var thrown = held != null && held.entityPrefab != null && held.entityPrefab.Get() != null ? held.entityPrefab.Get().GetComponent<ThrownWeapon>() : null;
+            return thrown != null && thrown.prefabToThrow != null ? thrown.prefabToThrow.resourcePath : null;
         }
 
         private bool InfiniteAmmo(BasePlayer player)
@@ -838,6 +855,7 @@ namespace Oxide.Plugins
             if (explosive != null) explosive.SetCreator(player);
             var flight = rocket.GetComponent<ServerProjectile>();
             if (flight != null) flight.InitializeVelocity(direction * flight.speed);
+            else rocket.SetVelocity(direction * GrenadeSpeed);
             rocket.Spawn();
         }
 
@@ -892,10 +910,11 @@ namespace Oxide.Plugins
             var item = player.GetActiveItem();
             string shortname = item != null ? item.info.shortname : null;
 
-            // middle mouse with hammer or building plan opens the build menu
+            // middle mouse with hammer or building plan opens the build menu, or closes it when it is open
             if (middle && (shortname == "hammer" || shortname == "building.planner"))
             {
-                ShowMenu(player);
+                if (_menuOpen.Contains(player.userID)) CloseMenu(player);
+                else ShowMenu(player);
                 return;
             }
             if (!reload || shortname != "hammer") return;
@@ -907,7 +926,7 @@ namespace Oxide.Plugins
 
             string name = entity.ShortPrefabName;
             // collect the symmetric twins before the original is gone
-            var twins = entity is BuildingBlock ? SymmetricTwins((BuildingBlock)entity, StateOf(player)) : new List<BuildingBlock>();
+            var twins = entity is BuildingBlock ? SymmetricTwins((BuildingBlock)entity, StateOf(player)).Cast<BaseEntity>().ToList() : DeployableTwins(entity, StateOf(player));
             entity.Kill(BaseNetworkable.DestroyMode.Gib);
             foreach (var twin in twins) if (!twin.IsDestroyed) twin.Kill(BaseNetworkable.DestroyMode.Gib);
             SendReply(player, "Entfernt: " + name + (twins.Count > 0 ? " (+" + twins.Count + " symmetrisch)" : ""));
@@ -930,6 +949,25 @@ namespace Oxide.Plugins
                     if (block != source && !block.IsDestroyed && block.prefabID == source.prefabID
                         && SameSlot(WorldCenter(block), slot) && !twins.Contains(block))
                         twins.Add(block);
+            }
+            return twins;
+        }
+
+        // deployables: same prefab at the rotated pivot
+        private static List<BaseEntity> DeployableTwins(BaseEntity source, BuildState state)
+        {
+            var twins = new List<BaseEntity>();
+            int order = state.ActiveOrder;
+            if (order == 0 || source.GetParentEntity() != null) return twins;
+            for (int k = 1; k < order; k++)
+            {
+                Vector3 spot = state.Center + Quaternion.Euler(0f, 360f * k / order, 0f) * (source.transform.position - state.Center);
+                spot.y = source.transform.position.y;
+                var found = new List<BaseEntity>();
+                Vis.Entities(spot, 0.3f, found);
+                foreach (var e in found)
+                    if (e != source && !e.IsDestroyed && e.prefabID == source.prefabID && Vector3.Distance(e.transform.position, spot) < 0.3f && !twins.Contains(e))
+                        twins.Add(e);
             }
             return twins;
         }
@@ -962,6 +1000,9 @@ namespace Oxide.Plugins
             public bool Enabled;            // "Toggle Symmetry" keeps the centre but pauses copying
             public uint ContainerColour;    // locked container colour, 0 = not decided yet
             public bool BgradeOn = true;    // BGRADE switch in the menu; keeps the chosen grade while off
+            public bool AutoLock = true;    // every door you place gets a code lock with your code
+            public bool AutoPower = true;   // placed electrics get power; turrets a gun and ammo, SAM sites ammo
+            public string LockCode = "";    // your code, made once; you and your team are on every lock
 
             [Newtonsoft.Json.JsonIgnore]
             public Vector3 Center
@@ -1145,6 +1186,7 @@ namespace Oxide.Plugins
             var state = StateOf(player);
             SaveBuildStates(); // every menu change ends here, so this is the one save point
             CuiHelper.DestroyUi(player, MenuUi);
+            _menuOpen.Add(player.userID);
 
             var ui = new CuiElementContainer();
             ui.Add(new CuiPanel { Image = { Color = "0 0 0 0.45" }, RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" }, CursorEnabled = true }, "Overlay", MenuUi);
@@ -1153,6 +1195,10 @@ namespace Oxide.Plugins
             Text(ui, window, "BAU-MENÜ", 20, ColText, TextAnchor.MiddleLeft, 0.025f, 0.91f, 0.5f, 0.99f);
             Panel(ui, window, null, ColAccent, 0f, 0.905f, 1f, 0.908f);
             Button(ui, window, "SCHLIESSEN  ✕", "menu.close", "0.13 0.14 0.2 1", 0.83f, 0.925f, 0.98f, 0.98f, 13);
+            Text(ui, window, "AUTO-LOCK" + (state.LockCode.Length > 0 ? "  Code " + state.LockCode : ""), 12, ColText, TextAnchor.MiddleRight, 0.45f, 0.925f, 0.73f, 0.98f);
+            Toggle(ui, window, "menu.autolock", state.AutoLock, 0.745f, 0.93f, 0.815f, 0.975f);
+            Text(ui, window, "AUTO-STROM", 12, ColText, TextAnchor.MiddleRight, 0.2f, 0.925f, 0.355f, 0.98f);
+            Toggle(ui, window, "menu.autopower", state.AutoPower, 0.365f, 0.93f, 0.435f, 0.975f);
 
             DrawBgradeCard(ui, window, state);
             DrawSymmetryCard(ui, window, state);
@@ -1400,7 +1446,167 @@ namespace Oxide.Plugins
         private void ConMenuClose(ConsoleSystem.Arg arg)
         {
             var player = arg.Player();
-            if (player != null) CuiHelper.DestroyUi(player, MenuUi);
+            if (player != null) CloseMenu(player);
+        }
+
+        private readonly HashSet<ulong> _menuOpen = new HashSet<ulong>();
+
+        private void CloseMenu(BasePlayer player)
+        {
+            _menuOpen.Remove(player.userID);
+            CuiHelper.DestroyUi(player, MenuUi);
+        }
+
+        [ConsoleCommand("menu.autolock")]
+        private void ConMenuAutoLock(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            state.AutoLock = !state.AutoLock;
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.autopower")]
+        private void ConMenuAutoPower(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            state.AutoPower = !state.AutoPower;
+            ShowMenu(player);
+        }
+
+        // ---------- auto power: electrics run without wiring; turrets get a Python and ammo, SAM sites ammo ----------
+        // Nobody is on the turret list, not even you: like a shotgun trap, the turret spares whoever is
+        // authorised on the TC of its building.
+
+        private const float PowerInterval = 5f;
+        private const string TurretGun = "pistol.python";
+        private readonly HashSet<ulong> _powered = new HashSet<ulong>();
+
+        private void AutoPower(BasePlayer player, BaseEntity e)
+        {
+            var io = e as IOEntity;
+            if (io == null || io.IsDestroyed || io.net == null) return;
+            var turret = io as AutoTurret;
+            if (turret != null)
+            {
+                turret.authorizedPlayers.Clear();
+                if (turret.inventory.GetSlot(0) == null)
+                {
+                    var gun = ItemManager.CreateByName(TurretGun, 1);
+                    if (gun != null && !gun.MoveToContainer(turret.inventory, 0)) gun.Remove();
+                    turret.UpdateAttachedWeapon();
+                }
+            }
+            if (turret != null || io is SamSite) _powered.Add(io.net.ID.Value);
+            Refill(io);
+            PowerUp(io);
+        }
+
+        // full magazine and every free slot full of the right ammo
+        private static void Refill(IOEntity io)
+        {
+            var turret = io as AutoTurret;
+            var sam = io as SamSite;
+            ItemContainer inv = turret != null ? turret.inventory : sam != null ? sam.inventory : null;
+            ItemDefinition ammo = sam != null ? sam.ammoType : null;
+            if (turret != null)
+            {
+                var weapon = turret.GetAttachedWeapon();
+                if (weapon == null) return;
+                weapon.primaryMagazine.contents = weapon.primaryMagazine.capacity;
+                ammo = weapon.primaryMagazine.ammoType;
+            }
+            if (inv == null || ammo == null) return;
+            for (int slot = turret != null ? 1 : 0; slot < inv.capacity; slot++)
+            {
+                var item = inv.GetSlot(slot);
+                if (item == null)
+                {
+                    var stack = ItemManager.Create(ammo, ammo.stackable);
+                    if (!stack.MoveToContainer(inv, slot)) stack.Remove();
+                }
+                else if (item.info == ammo && item.amount < ammo.stackable) { item.amount = ammo.stackable; item.MarkDirty(); }
+            }
+            if (turret != null) { turret.UpdateAttachedWeapon(); turret.UpdateTotalAmmo(); }
+            io.SendNetworkUpdate();
+        }
+
+        private static void PowerUp(IOEntity io)
+        {
+            if (io.inputs == null || io.inputs.Length == 0 || io.IsPowered()) return;
+            foreach (var slot in io.inputs) if (slot.connectedTo.Get(true) != null) return;
+            io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, 0);
+        }
+
+        // keeps them powered; with infinite ammo they are topped up again
+        private void PowerTick()
+        {
+            if (_powered.Count == 0) return;
+            foreach (ulong id in _powered.ToList())
+            {
+                var io = BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as IOEntity;
+                if (io == null || io.IsDestroyed) { _powered.Remove(id); continue; }
+                PowerUp(io);
+                var owner = BasePlayer.FindAwakeOrSleepingByID(io.OwnerID);
+                if (owner != null && InfiniteAmmo(owner)) Refill(io);
+            }
+        }
+
+        private object CanBeTargeted(BaseCombatEntity target, MonoBehaviour behaviour)
+        {
+            var turret = behaviour as AutoTurret;
+            var player = target as BasePlayer;
+            if (turret == null || player == null || turret.net == null || !_powered.Contains(turret.net.ID.Value)) return null;
+            var tc = turret.GetBuildingPrivilege();
+            return tc != null && tc.IsAuthed(player) ? (object)false : null;
+        }
+
+        // ---------- auto-lock: doors get a code lock with your code, and so does every code lock you place ----------
+
+        private const string CodeLockPrefab = "assets/prefabs/locks/keypad/lock.code.prefab";
+
+        private void OnItemDeployed(Deployer deployer, BaseEntity entity, BaseEntity slotEntity)
+        {
+            var player = deployer != null ? deployer.GetOwnerPlayer() : null;
+            if (!HasBuffs(player) || !StateOf(player).AutoLock) return;
+            var codeLock = slotEntity as CodeLock;
+            if (codeLock != null) NextTick(() => { if (codeLock != null && !codeLock.IsDestroyed) ApplyCode(player, codeLock); });
+            else if (entity is Door) NextTick(() => AutoLockDoor(player, entity));
+        }
+
+        private void AutoLockDoor(BasePlayer player, BaseEntity door)
+        {
+            if (door == null || door.IsDestroyed || !door.HasSlot(BaseEntity.Slot.Lock) || door.GetSlot(BaseEntity.Slot.Lock) != null) return;
+            var codeLock = GameManager.server.CreateEntity(CodeLockPrefab, Vector3.zero, Quaternion.identity) as CodeLock;
+            if (codeLock == null) return;
+            codeLock.OwnerID = player.userID;
+            codeLock.SetParent(door, door.GetSlotAnchorName(BaseEntity.Slot.Lock));
+            codeLock.Spawn();
+            door.SetSlot(BaseEntity.Slot.Lock, codeLock);
+            ApplyCode(player, codeLock);
+        }
+
+        // sets your code, puts you and your team on the lock and locks it: it opens for you without typing
+        private void ApplyCode(BasePlayer player, CodeLock codeLock)
+        {
+            var state = StateOf(player);
+            if (state.LockCode.Length != 4)
+            {
+                state.LockCode = UnityEngine.Random.Range(0, 10000).ToString("0000");
+                SaveBuildStates();
+                SendReply(player, "Auto-Lock: dein Code ist " + state.LockCode + " (steht auch im Bau-Menü).");
+            }
+            codeLock.code = state.LockCode;
+            codeLock.hasCode = true;
+            if (!codeLock.whitelistPlayers.Contains(player.userID)) codeLock.whitelistPlayers.Add(player.userID);
+            if (player.Team != null)
+                foreach (var member in player.Team.members)
+                    if (!codeLock.whitelistPlayers.Contains(member)) codeLock.whitelistPlayers.Add(member);
+            codeLock.SetFlag(BaseEntity.Flags.Locked, true);
+            codeLock.SendNetworkUpdate();
         }
 
         // ---------- symmetry analysis ----------
@@ -1604,8 +1810,16 @@ namespace Oxide.Plugins
         {
             var player = planner != null ? planner.GetOwnerPlayer() : null;
             if (!HasBuffs(player)) return;
-            var block = go != null ? go.ToBaseEntity() as BuildingBlock : null;
-            if (block == null) return;
+            var built = go != null ? go.ToBaseEntity() : null;
+            if (built is Door && StateOf(player).AutoLock) NextTick(() => AutoLockDoor(player, built));
+            var block = built as BuildingBlock;
+            if (block == null)
+            {
+                var st = StateOf(player);
+                if (built != null && st.AutoPower) NextTick(() => AutoPower(player, built));
+                if (built != null && st.ActiveOrder > 1) NextTick(() => CopyDeployable(player, built, st.Center, st.ActiveOrder));
+                return;
+            }
             ulong ownerId = player.userID;
             var state = StateOf(player);
             var chosen = ChosenGrade(state);
@@ -1717,6 +1931,39 @@ namespace Oxide.Plugins
             copy.SetHealthToMax();
             copy.SendNetworkUpdate();
             reserved.Add(copyCenter);
+        }
+
+        // deployables (doors, boxes, furnaces, ...) rotated around the symmetry centre like blocks;
+        // parented ones (on vehicles etc.) and tool cupboards (one per building) are left alone
+        private void CopyDeployable(BasePlayer player, BaseEntity source, Vector3 center, int order)
+        {
+            if (source == null || source.IsDestroyed || source.GetParentEntity() != null || source is BuildingPrivlidge) return;
+            var state = StateOf(player);
+            for (int k = 1; k < order; k++)
+            {
+                var rotation = Quaternion.Euler(0f, 360f * k / order, 0f);
+                Vector3 position = center + rotation * (source.transform.position - center);
+                position.y = source.transform.position.y;
+                if (DeployableAt(source.prefabID, position)) continue;
+                var copy = GameManager.server.CreateEntity(source.PrefabName, position, rotation * source.transform.rotation, true);
+                if (copy == null) continue;
+                copy.OwnerID = player.userID;
+                copy.skinID = source.skinID;
+                copy.Spawn();
+                var decay = copy as DecayEntity;
+                if (decay != null) decay.AttachToBuilding(null);
+                if (copy is Door && state.AutoLock) AutoLockDoor(player, copy);
+                if (state.AutoPower) AutoPower(player, copy);
+            }
+        }
+
+        private static bool DeployableAt(uint prefabID, Vector3 position)
+        {
+            var found = new List<BaseEntity>();
+            Vis.Entities(position, 0.3f, found);
+            foreach (var e in found)
+                if (e != null && !e.IsDestroyed && e.prefabID == prefabID && Vector3.Distance(e.transform.position, position) < 0.3f) return true;
+            return false;
         }
 
         // centre of the block's volume; unlike the pivot it is the same for every rotation of a piece on the axis
