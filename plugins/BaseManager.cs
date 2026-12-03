@@ -1946,6 +1946,10 @@ namespace Oxide.Plugins
         // default raid tool: satchels for the first phase, rockets later
         private static BaseRaid.Tool ToolFor(UiState ui, int phase) => ui.ToolChosen ? ui.Tool : phase == 0 ? BaseRaid.Tool.Satchel : BaseRaid.Tool.Rocket;
 
+        // colours as in BaseRaid's plan picture (wall lines per grade, raid path, TC, doors and windows)
+        private const string PlanLegend = "<color=#AA8C5A>Stroh</color> <color=#966937>Holz</color> <color=#6E6E6E>Stein</color> <color=#37373C>Metall</color> <color=#374B78>HQM</color>  " +
+            "<color=#E10000><b>rot 1,2,3 = Raid-Weg</b></color>  <color=#00A050><b>● TC</b></color>  <color=#FF8C00>orange = Türen/Fenster</color>";
+
         private static readonly string[] ToolNames = { "Raketen", "C4", "Satchel", "Explo-Muni", "Günstigste" };
 
         private void DrawMain(BasePlayer player)
@@ -2040,7 +2044,9 @@ namespace Oxide.Plugins
                 string planKey = player.userID + "|" + sel.Name + "|" + k + "|" + (ui.Raid != null ? (int)tool : -1);
                 uint plan = ImageCrc(planKey, () => BaseRaid.PlanPng(RaidParts(sel, k), highlight, PlanCell));
                 c.Add(new CuiPanel { Image = { Color = "0.12 0.13 0.15 1" }, RectTransform = { AnchorMin = "0.62 0.45", AnchorMax = "0.99 0.93" } }, MainUi);
-                if (plan != 0) c.Add(new CuiElement { Parent = MainUi, Components = { new CuiRawImageComponent { Png = plan.ToString() }, new CuiRectTransformComponent { AnchorMin = "0.625 0.455", AnchorMax = "0.985 0.925" } } });
+                if (plan != 0) c.Add(new CuiElement { Parent = MainUi, Components = { new CuiRawImageComponent { Png = plan.ToString() }, new CuiRectTransformComponent { AnchorMin = "0.625 0.485", AnchorMax = "0.985 0.925" } } });
+                c.Add(new CuiPanel { Image = { Color = "1 1 1 1" }, RectTransform = { AnchorMin = "0.625 0.452", AnchorMax = "0.985 0.482" } }, MainUi);
+                UiText(c, MainUi, PlanLegend, 10, 0.63f, 0.452f, 0.985f, 0.482f);
 
                 UiText(c, MainUi, "<b>Raid bis zum TC</b>", 13, 0.62f, 0.39f, 0.8f, 0.44f);
                 for (int t = 0; t < ToolNames.Length; t++)
@@ -3592,13 +3598,14 @@ namespace Oxide.Plugins
         // ---- plan PNG ----
         static readonly byte[][] Fill = { C(236, 222, 200), C(232, 214, 186), C(220, 220, 220), C(185, 185, 190), C(180, 192, 212) };
         static readonly byte[][] Line = { C(170, 140, 90), C(150, 105, 55), C(110, 110, 110), C(55, 55, 60), C(55, 75, 120) };
-        static readonly byte[] InsertCol = C(255, 140, 0), Hi = C(255, 0, 255), Tc = C(220, 20, 20), Border = C(200, 200, 200), Bg = C(255, 255, 255), CellLine = C(160, 160, 160);
+        static readonly byte[] InsertCol = C(255, 140, 0), Hi = C(225, 0, 0), Tc = C(0, 160, 80), Ink = C(255, 255, 255), Border = C(200, 200, 200), Bg = C(255, 255, 255), CellLine = C(160, 160, 160);
         static byte[] C(int r, int g, int b) { return new[] { (byte)r, (byte)g, (byte)b }; }
 
         public static byte[] PlanPng(IList<Part> parts, IList<int> highlight, int cellPixels)
         {
             Model m = Build(parts);
             var hi = new HashSet<int>(highlight ?? new int[0]);
+            var spot = new Dictionary<int, double[]>();   // part -> pixel spot for its step number
 
             // levels = distinct floor heights, lowest first
             var levels = new List<double>();
@@ -3644,6 +3651,7 @@ namespace Oxide.Plugins
                 var pts = new double[f.Poly.Length];
                 for (int j = 0; j < pts.Length; j += 2) { pts[j] = px(lv, f.Poly[j]); pts[j + 1] = py(f.Poly[j + 1]); }
                 FillPoly(img, w, h, pts, hi.Contains(c) ? Hi : IsFrame(f.Short) ? Bg : Fill[G(f)]);
+                spot[c] = new[] { px(lv, Centroid(f, 0)), py(Centroid(f, 1)) };
                 for (int j = 0; j < pts.Length; j += 2)
                     Seg(img, w, h, pts[j], pts[j + 1], pts[(j + 2) % pts.Length], pts[(j + 3) % pts.Length], 1, CellLine);
             }
@@ -3652,7 +3660,8 @@ namespace Oxide.Plugins
                 Part p = parts[wi];
                 int lv = levelOf(p.Y);
                 double th = p.Short == "wall.half" || p.Short == "wall.low" ? wallTh * 0.5 : wallTh;
-                Seg(img, w, h, px(lv, p.Ax), py(p.Az), px(lv, p.Bx), py(p.Bz), hi.Contains(wi) ? th * 1.4 : th, hi.Contains(wi) ? Hi : Line[G(p)]);
+                Seg(img, w, h, px(lv, p.Ax), py(p.Az), px(lv, p.Bx), py(p.Bz), hi.Contains(wi) ? th * 1.8 : th, hi.Contains(wi) ? Hi : Line[G(p)]);
+                spot[wi] = new[] { (px(lv, p.Ax) + px(lv, p.Bx)) / 2, (py(p.Az) + py(p.Bz)) / 2 };
             }
             foreach (var kv in m.Ins)
                 foreach (int i in kv.Value)
@@ -3664,13 +3673,15 @@ namespace Oxide.Plugins
                     {
                         double cx = px(lv, Centroid(host, 0)), cz = py(Centroid(host, 1)), r = 0.6 * s;
                         FillPoly(img, w, h, new[] { cx - r, cz - r, cx + r, cz - r, cx + r, cz + r, cx - r, cz + r }, col);
+                        spot[i] = new[] { cx, cz };
                     }
                     else
                     {
                         // middle half of the wall line
                         double ax = host.Ax + (host.Bx - host.Ax) * 0.25, az = host.Az + (host.Bz - host.Az) * 0.25;
                         double bx = host.Ax + (host.Bx - host.Ax) * 0.75, bz = host.Az + (host.Bz - host.Az) * 0.75;
-                        Seg(img, w, h, px(lv, ax), py(az), px(lv, bx), py(bz), wallTh * 0.7, col);
+                        Seg(img, w, h, px(lv, ax), py(az), px(lv, bx), py(bz), hi.Contains(i) ? wallTh * 1.2 : wallTh * 0.7, col);
+                        spot[i] = new[] { (px(lv, ax) + px(lv, bx)) / 2, (py(az) + py(bz)) / 2 };
                     }
                 }
             foreach (int t in m.Tcs)
@@ -3679,7 +3690,46 @@ namespace Oxide.Plugins
                 double r = Math.Max(2, 0.4 * s);
                 Seg(img, w, h, px(levelOf(p.Y), p.X), py(p.Z), px(levelOf(p.Y), p.X), py(p.Z), 2 * r, Tc);
             }
+            // step numbers in raid order: white on red
+            int k = Math.Max(2, (int)Math.Round(s / 6)), n = 0;
+            var numbered = new HashSet<int>();
+            foreach (int part in highlight ?? new int[0])
+            {
+                n++;
+                double[] at;
+                if (!numbered.Add(part) || !spot.TryGetValue(part, out at)) continue;
+                Number(img, w, h, n, (int)at[0], (int)at[1], k);
+            }
             return Png(img, w, h);
+        }
+
+        // 3x5 bitmap digits, one row per string, '#' = ink
+        static readonly string[] Digits =
+        {
+            "####.##.##.####", "..#..#..#..#..#", "###..#####..###", "###..####..####", "#.##.####..#..#",
+            "####..###..####", "####..####.####", "###..#..#..#..#", "####.#####.####", "####.####..####"
+        };
+
+        // a number centred on x,y: red box, white digits, k pixels per font pixel
+        static void Number(byte[] img, int w, int h, int value, int x, int y, int k)
+        {
+            string text = value.ToString();
+            int tw = text.Length * 4 * k - k, th = 5 * k, x0 = x - tw / 2, y0 = y - th / 2;
+            for (int yy = y0 - k; yy < y0 + th + k; yy++)
+                for (int xx = x0 - k; xx < x0 + tw + k; xx++)
+                    if (xx >= 0 && yy >= 0 && xx < w && yy < h) Set(img, w, xx, yy, Hi);
+            for (int c = 0; c < text.Length; c++)
+            {
+                string d = Digits[text[c] - '0'];
+                for (int i = 0; i < 15; i++)
+                {
+                    if (d[i] != '#') continue;
+                    int bx = x0 + c * 4 * k + (i % 3) * k, by = y0 + (i / 3) * k;
+                    for (int yy = by; yy < by + k; yy++)
+                        for (int xx = bx; xx < bx + k; xx++)
+                            if (xx >= 0 && yy >= 0 && xx < w && yy < h) Set(img, w, xx, yy, Ink);
+                }
+            }
         }
 
         static void Set(byte[] img, int w, int x, int y, byte[] c) { int i = (y * w + x) * 3; img[i] = c[0]; img[i + 1] = c[1]; img[i + 2] = c[2]; }
