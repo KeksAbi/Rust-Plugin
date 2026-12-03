@@ -1561,10 +1561,112 @@ namespace Oxide.Plugins
                 Ent e = byEnt[fp.Foundations[i].Ent];
                 Quaternion r;
                 Vector3 shift = plan.Positions[i] - EntWorld(o, yaw, e, byEnt, out r);
-                job.Shift[e.Id] = shift;
                 job.Feet.Add(new KeyValuePair<Vector3, Vector3>(new Vector3(e.X, e.Y, e.Z), shift));
+                if (plan.Sandwich != null && plan.Sandwich[i]) shift += Vector3.down * HalfWall;
+                job.Shift[e.Id] = shift;
             }
             RunJob(player, job);
+        }
+
+        private const float HalfWall = 1.5f;
+
+        // a foundation's corners in the world, in order around it
+        private static List<Vector3> WorldCorners(Piece p, Vector3 pivot, Quaternion q)
+        {
+            var list = new List<Vector3>();
+            for (int c = 0; c + 1 < p.Corners.Count; c += 2) list.Add(pivot + q * new Vector3(p.Corners[c], 0f, p.Corners[c + 1]));
+            if (list.Count == 0) return list;
+            Vector3 mid = Vector3.zero;
+            foreach (var v in list) mid += v;
+            mid /= list.Count;
+            list.Sort((a, b) => Mathf.Atan2(a.z - mid.z, a.x - mid.x).CompareTo(Mathf.Atan2(b.z - mid.z, b.x - mid.x)));
+            return list;
+        }
+
+        // Sandwich instead of a stack where it is enough: the foundation goes one half wall lower (onto the
+        // ground), half walls stand on its edges and a floor on them carries the base at its level. Only where
+        // every edge can take a half wall: an edge shared with a neighbour that stays at base level (its body is
+        // in the way) or with terrain above the half wall's foot rules it out. Stacked foundations are never a
+        // sandwich. A sandwich counts as underground (Unterbau) in the buried share.
+        private void PickSandwiches(Footprint fp, Plan plan)
+        {
+            int count = fp.Foundations.Count;
+            plan.Sandwich = new bool[count];
+            var corners = new List<Vector3>[count];
+            for (int i = 0; i < count; i++)
+            {
+                corners[i] = WorldCorners(fp.Foundations[i], plan.Positions[i], plan.Rotations[i]);
+                if (plan.Bad[i] || plan.Supports[i] == 0 || corners[i].Count < 3) continue;
+                float lowTop = plan.Positions[i].y + fp.Foundations[i].Top - HalfWall;
+                var ground = new List<float>();
+                foreach (var c in corners[i]) ground.Add(GroundAt(c));
+                ground.Add(GroundAt(plan.Positions[i]));
+                plan.Sandwich[i] = FootLevels.FloatExcess(ground.ToArray(), lowTop) <= 0f;
+            }
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                for (int i = 0; i < count; i++)
+                {
+                    if (!plan.Sandwich[i]) continue;
+                    float foot = plan.Positions[i].y + fp.Foundations[i].Top - HalfWall;
+                    var cs = corners[i];
+                    for (int e = 0; e < cs.Count && plan.Sandwich[i]; e++)
+                    {
+                        Vector3 a = cs[e], b = cs[(e + 1) % cs.Count];
+                        int neighbour = -1;
+                        for (int j = 0; j < count && neighbour < 0; j++)
+                        {
+                            if (j == i) continue;
+                            bool hasA = false, hasB = false;
+                            foreach (var c in corners[j]) { if (Dist2D(c, a) < 0.3f) hasA = true; if (Dist2D(c, b) < 0.3f) hasB = true; }
+                            if (hasA && hasB) neighbour = j;
+                        }
+                        bool blocked = neighbour >= 0 ? !plan.Sandwich[neighbour]
+                            : Mathf.Max(GroundAt(a), GroundAt(b), GroundAt((a + b) * 0.5f)) > foot + 0.3f;
+                        if (blocked) { plan.Sandwich[i] = false; changed = true; }
+                    }
+                }
+            }
+            for (int i = 0; i < count; i++)
+                if (plan.Sandwich[i]) { plan.Supports[i] = 0; plan.BuriedShare += 1f / count; }
+        }
+
+        // half walls on every edge of the sandwiched foundations (one per shared edge) and a floor on top at base level
+        private void SpawnSandwiches(BasePlayer player, Footprint fp, Plan plan, ref uint building)
+        {
+            var done = new List<Vector3>();
+            for (int i = 0; i < fp.Foundations.Count; i++)
+            {
+                if (plan.Sandwich == null || !plan.Sandwich[i]) continue;
+                var p = fp.Foundations[i];
+                float top = plan.Positions[i].y + p.Top;
+                var cs = WorldCorners(p, plan.Positions[i], plan.Rotations[i]);
+                for (int e = 0; e < cs.Count; e++)
+                {
+                    Vector3 a = cs[e], b = cs[(e + 1) % cs.Count], mid = (a + b) * 0.5f;
+                    if (done.Any(d => Dist2D(d, mid) < 0.3f)) continue;
+                    done.Add(mid);
+                    SpawnPart(player, "assets/prefabs/building core/wall.half/wall.half.prefab", new Vector3(mid.x, top - HalfWall, mid.z),
+                        Quaternion.LookRotation(new Vector3(b.x - a.x, 0f, b.z - a.z)), p, ref building);
+                }
+                string floor = p.Prefab.Contains("triangle") ? "floor.triangle" : "floor";
+                SpawnPart(player, "assets/prefabs/building core/" + floor + "/" + floor + ".prefab", new Vector3(plan.Positions[i].x, top, plan.Positions[i].z), plan.Rotations[i], p, ref building);
+            }
+        }
+
+        private void SpawnPart(BasePlayer player, string prefab, Vector3 pos, Quaternion rot, Piece like, ref uint building)
+        {
+            var block = GameManager.server.CreateEntity(prefab, pos, rot) as BuildingBlock;
+            if (block == null) return;
+            block.OwnerID = player.userID;
+            block.grounded = true;
+            block.Spawn();
+            if (building == 0) building = BuildingManager.server.NewBuildingID();
+            block.AttachToBuilding(building);
+            block.ChangeGradeAndSkin((BuildingGrade.Enum)Mathf.Clamp(like.Grade, 0, 4), like.Skin, false, true, null);
+            block.SetHealthToMax();
         }
 
         // stacked foundations under the ones that stand high above low ground; not part of the saved base
@@ -1589,6 +1691,7 @@ namespace Oxide.Plugins
                         block.ChangeGradeAndSkin((BuildingGrade.Enum)Mathf.Clamp(p.Grade, 0, 4), p.Skin, false, true, null);
                         block.SetHealthToMax();
                     }
+                SpawnSandwiches(player, fp, plan, ref building);
             }
             catch (Exception e) { PrintWarning("Unterbau failed: " + e.Message); }
             finally { _quiet = false; }
@@ -2644,6 +2747,7 @@ namespace Oxide.Plugins
             public bool[] Sunk;                        // per foundation: deeper in the ground than the tolerance, allowed
             public int Near;                           // foundations within NoBuildWarn of a no-build zone or road
             public float BuriedShare;                  // average share of the foundation tops under the ground
+            public bool[] Sandwich;                    // per foundation: lowered by a half wall, half walls + floor on top
         }
 
         private bool AimPoint(BasePlayer player, out Vector3 point)
@@ -2776,6 +2880,7 @@ namespace Oxide.Plugins
                 if (plan.Bad[i]) plan.BadCount++;
             }
             plan.Centre = centre / Mathf.Max(1, count);
+            PickSandwiches(fp, plan);
             if (plan.Status == FootLevels.Status.Blocked) plan.Reason = BlockerSummary(plan);
             if (state.Clear) FindObstacles(fp, plan);
             foreach (var tc in fp.Cupboards)
@@ -3030,13 +3135,13 @@ namespace Oxide.Plugins
             Line(player, 6f, Cyan, aim + Vector3.up * 0.3f, snap.Point + Vector3.up * 0.3f);
             Sphere(player, 6f, Cyan, snap.Point + Vector3.up * 0.3f, 0.6f);
             Lock(state, fp, plan);
-            int raised = plan.Supports.Count(k => k > 0), sunk = plan.Sunk.Count(x => x);
+            int raised = plan.Supports.Count(k => k > 0), sunk = plan.Sunk.Count(x => x), sandwiches = plan.Sandwich.Count(x => x);
             bool under = plan.BuriedShare > state.Tolerance + 0.0001f;
             // stable: nothing red, every foundation that carries something stands on the ground or on its stack,
             // only foundations that carry nothing are sunk (MakePlan's rules)
             bool stable = plan.BadCount == 0;
             SendReply(player, "Snap: " + Dist2D(aim, snap.Point).ToString("0") + " m vom Zielpunkt, im Boden Ø " + Mathf.RoundToInt(plan.BuriedShare * 100f) + "% (Grenze " +
-                Mathf.RoundToInt(state.Tolerance * 100f) + "%), " + raised + " hochgebaut, " + sunk + " versenkt, Stabilität " + (stable ? "OK" : "NICHT OK: " + ReasonSummary(plan)) +
+                Mathf.RoundToInt(state.Tolerance * 100f) + "%), " + raised + " hochgebaut, " + sandwiches + " Sandwich, " + sunk + " versenkt, Stabilität " + (stable ? "OK" : "NICHT OK: " + ReasonSummary(plan)) +
                 (stable && !under ? ". Passt." : under ? ". Zu viel im Boden, lieber anderen Platz suchen." : ".") +
                 " Gesperrt: Linksklick mit Werkzeug oder Menü \"Bauen\" baut, /base lock löst.");
         }
@@ -3120,12 +3225,14 @@ namespace Oxide.Plugins
         }
 
         private const string HudUi = "BaseHud";
-        private const string Legend = "<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> hochgebaut (Unterbau) / 2+ Stufen  <color=#ff3020>rot</color> Problem  <color=#ffee20>gelber Ring</color> wird weggeräumt";
+        private const string Legend = "<color=#40ff40>grün</color> Grundebene  <color=#ffee20>gelb</color> 1 Stufe  <color=#40a0ff>blau</color> hochgebaut (Unterbau) / 2+ Stufen  <color=#ff8000>orange</color> Sandwich  <color=#ff3020>rot</color> Problem  <color=#ffee20>gelber Ring</color> wird weggeräumt";
 
         private static string ObstacleText(Plan plan)
         {
             int raised = plan.Supports != null ? plan.Supports.Count(k => k > 0) : 0;
+            int sandwiches = plan.Sandwich != null ? plan.Sandwich.Count(x => x) : 0;
             return (raised > 0 ? ",  <color=#40a0ff>" + raised + " hochgebaut</color>" : "") +
+                (sandwiches > 0 ? ",  <color=#ff8000>" + sandwiches + " Sandwich</color>" : "") +
                 (plan.Obstacles.Count > 0 ? ",  <color=#ffee20>" + plan.Obstacles.Count + " Hindernisse werden weggeräumt</color>" : "") +
                 (plan.Near > 0 ? "\n<color=#ff8000>Achtung: " + plan.Near + " Foundations unter " + NoBuildWarn + " m an No-Build-Zone/Straße</color>" : "");
         }
@@ -3288,14 +3395,15 @@ namespace Oxide.Plugins
                 var p = fp.Foundations[i];
                 int off = Mathf.Abs(plan.Levels[i] - main);
                 int under = plan.Supports != null ? plan.Supports[i] : 0;
-                Color colour = plan.Bad[i] ? Red : under > 0 ? Blue : off == 0 ? Green : off == 1 ? Yellow : Blue;
+                bool sandwich = plan.Sandwich != null && plan.Sandwich[i];
+                Color colour = plan.Bad[i] ? Red : sandwich ? Orange : under > 0 ? Blue : off == 0 ? Green : off == 1 ? Yellow : Blue;
                 int glow = plan.Bad[i] ? 2 : under > 0 || off == 1 ? 1 : 0;
                 DrawFoundation(player, plan.Positions[i], plan.Rotations[i], p.Corners, p.Top, colour, duration, glow);
                 // lines turn black at distance on the client, text keeps its colour: a coloured marker on every
                 // foundation (level step or "OK"), red ones get their reason instead
                 int step = plan.Levels[i] - main;
                 string mark = plan.Bad[i] ? (labels++ < MaxReasonLabels ? plan.Why[i] : "X")
-                    : under > 0 ? "+" + under + " Unterbau" : plan.Sunk != null && plan.Sunk[i] ? "versenkt" : step == 0 ? "OK" : (step > 0 ? "+" : "") + step;
+                    : sandwich ? "Sandwich (Unterbau)" : under > 0 ? "+" + under + " Unterbau" : plan.Sunk != null && plan.Sunk[i] ? "versenkt" : step == 0 ? "OK" : (step > 0 ? "+" : "") + step;
                 player.SendConsoleCommand("ddraw.text", duration, colour, plan.Positions[i] + Vector3.up * (p.Top + 0.3f), "<size=18><b>" + mark + "</b></size>");
             }
             foreach (var e in plan.Obstacles)
