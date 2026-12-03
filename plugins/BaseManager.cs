@@ -548,7 +548,7 @@ namespace Oxide.Plugins
             if (_quiet || planner == null || go == null) return;
             var player = planner.GetOwnerPlayer();
             var e = go.ToBaseEntity();
-            if (player == null || e == null) return;
+            if (player == null || e == null || !IsTracking(player)) return;
             NextTick(() => TrackBuilt(player, e));
         }
 
@@ -556,8 +556,14 @@ namespace Oxide.Plugins
         {
             if (_quiet || deployer == null) return;
             var player = deployer.GetOwnerPlayer();
-            if (player == null) return;
+            if (player == null || !IsTracking(player)) return;
             NextTick(() => { TrackBuilt(player, entity); TrackBuilt(player, slotEntity); });
+        }
+
+        private bool IsTracking(BasePlayer player)
+        {
+            var s = SessionOf(player);
+            return s != null && s.Tracking;
         }
 
         private void TrackBuilt(BasePlayer player, BaseEntity e)
@@ -1406,7 +1412,19 @@ namespace Oxide.Plugins
             if (decay != null && ent.Group >= 0)
             {
                 DecayEntity root;
-                if (job.Roots.TryGetValue(ent.Group, out root) && root != null && !root.IsDestroyed) decay.AttachToBuilding(root);
+                if (!job.Roots.TryGetValue(ent.Group, out root) || root == null || root.IsDestroyed)
+                {
+                    // the root was removed (later phase, or stepped back): any live block of the group keeps the building
+                    root = null;
+                    foreach (var pair in job.Live)
+                    {
+                        var other = pair.Value as BuildingBlock;
+                        Ent oe;
+                        if (other != null && !other.IsDestroyed && other.buildingID != 0 && job.ByEnt.TryGetValue(pair.Key, out oe) && oe.Group == ent.Group) { root = other; break; }
+                    }
+                    if (root != null) job.Roots[ent.Group] = root;
+                }
+                if (root != null) decay.AttachToBuilding(root);
                 else if (block != null)
                 {
                     // a spawned block has no building yet: give the group's first block a new one

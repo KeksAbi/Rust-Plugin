@@ -211,6 +211,8 @@ namespace Oxide.Plugins
                 "/base next | prev | complete", "beim Bauen: Phase vor, zurück, alles",
                 "/base speed | fake | real", "Teile pro Sekunde, Farb-Modus, echte Materialien",
                 "/base delete Name | list", "löschen, alle zeigen (max. 10)",
+                "/base snap | lock | tol", "mit Werkzeug: besten Platz, Vorschau festhalten, Toleranz",
+                "/base stop | desc Text", "nicht mehr mitschreiben, Beschreibung setzen",
                 "Mausrad-Klick", "mit Werkzeug: Modus, drehen, schieben, Snap" },
             new[] { "natur", "Natur (Lorax)",
                 "/lorax Was [1-500]", "nodes, trees, farm, animals oder all schneller",
