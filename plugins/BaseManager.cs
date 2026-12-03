@@ -1702,7 +1702,7 @@ namespace Oxide.Plugins
                 var ground = new List<float>();
                 foreach (var c in corners[i]) ground.Add(GroundAt(c));
                 ground.Add(GroundAt(plan.Positions[i]));
-                plan.Sandwich[i] = FootLevels.FloatExcess(ground.ToArray(), lowTop) <= 0f;
+                plan.Sandwich[i] = FootLevels.FloatExcess(ground.ToArray(), lowTop) <= 0f && FootLevels.Buried(ground.ToArray(), lowTop) < 0.999f; // on the ground, not in it
             }
             bool changed = true;
             while (changed)
@@ -2957,6 +2957,7 @@ namespace Oxide.Plugins
             public bool[] Bad;                         // per foundation: does not fit the ground or cannot go there
             public string[] Why;                       // per foundation: why it is red, else null
             public int BadCount;
+            public int TooDeep;                        // foundations over the underground limit (each on its own)
             public int[] Levels;                       // per foundation: half-wall steps up or down
             public Vector3 Ring;                        // the aimed point with the nudges
             public Vector3 Centre;
@@ -3084,9 +3085,13 @@ namespace Oxide.Plugins
                 float buried = FootLevels.Buried(grounds[i], top);
                 // too high: stacked foundations underneath; too low: fine for one that carries nothing
                 plan.Supports[i] = FootLevels.Supports(grounds[i], top);
-                plan.Sunk[i] = buried > tolerance + 0.0001f && p.Sink;
+                // each foundation on its own: over the limit is red; one that carries nothing may sink deeper,
+                // but never completely under the ground
+                bool deep = buried > tolerance + 0.0001f, full = buried >= 0.999f;
+                plan.Sunk[i] = deep && p.Sink && !full;
                 plan.BuriedShare += buried / count;
-                string why = buried > tolerance + 0.0001f && !p.Sink ? "zu tief " + Mathf.RoundToInt(buried * 100f) + "%" : null;
+                string why = deep && (!p.Sink || full) ? (full ? "ganz im Boden" : "zu tief " + Mathf.RoundToInt(buried * 100f) + "%") : null;
+                if (why != null) plan.TooDeep++;
                 string blocker = NoBuild(player, pivot, q, p, 0f);
                 if (blocker == null && mode != 1 && snap == null && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) blocker = "schon bebaut";
                 if (blocker == null && NoBuild(player, pivot, q, p, NoBuildWarn) != null) plan.Near++;
@@ -3289,7 +3294,7 @@ namespace Oxide.Plugins
                     var plan = h.Plan;
                     string line = (i == s.SnapPick ? "<b>» " : "   ") + (i + 1) + ") " + Dist2D(h.Snap.Point, s.SnapOrigin).ToString("0") + " m, im Boden " + Mathf.RoundToInt(plan.BuriedShare * 100f) + " %, " +
                         plan.Supports.Count(k => k > 0) + " hochgebaut, " + plan.Sandwich.Count(x => x) + " Sandwich, Stabilität " + (plan.BadCount == 0 ? "OK" : "NICHT OK") +
-                        (h.Ok ? "" : " (erfüllt nicht alles)") + (i == s.SnapPick ? "</b>" : "");
+                        (plan.TooDeep > 0 ? ", " + plan.TooDeep + " zu tief" : "") + (h.Ok ? "" : " (erfüllt nicht alles)") + (i == s.SnapPick ? "</b>" : "");
                     MenuText(ui, "<color=" + (h.Ok ? "#70ff70" : "#ffa040") + ">" + line + "</color>", 11, 0.03f, 0.19f - i * 0.04f, 0.97f, 0.23f - i * 0.04f);
                 }
             MenuButton(ui, "<", "base.tool snappick -1", Grey, 0.03f, 0.02f, 0.15f, 0.09f);
@@ -3450,7 +3455,7 @@ namespace Oxide.Plugins
             var plan = MakePlan(player, fp, mode, state, snap);
             if (plan == null) return null;
             int raised = plan.Supports.Count(k => k > 0), sandwiches = plan.Sandwich.Count(x => x);
-            bool ok = plan.BuriedShare <= state.Tolerance + 0.0001f && (!state.SnapStable || plan.BadCount == 0) && (state.SnapRaise || raised == 0);
+            bool ok = plan.BuriedShare <= state.Tolerance + 0.0001f && plan.TooDeep == 0 && (!state.SnapStable || plan.BadCount == 0) && (state.SnapRaise || raised == 0);
             float score = plan.BadCount * 1000f + plan.BuriedShare * 100f + raised * 5f + sandwiches * 2f + Dist2D(snap.Point, origin) * 0.1f;
             return new SnapHit { Snap = snap, Plan = plan, Ok = ok, Score = score };
         }
