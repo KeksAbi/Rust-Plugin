@@ -40,7 +40,7 @@ namespace Oxide.Plugins
         private const float FreshTime = 1.5f;         // fake materials: a new part stays green this long
         private const float AskTimeout = 30f;         // "overwrite earlier phases?" counts as no after this
         private const ulong ContainerSkin = 10221;    // shipping container metal skin, it takes colours
-        private const uint ColourNew = 2, ColourPhase = 13, ColourOld = 1, ColourWarn = 11; // palette: green, yellow, blue, red
+        private const uint ColourNew = 2, ColourPhase = 13, ColourUp = 1, ColourWarn = 11, ColourOld = 0; // palette: green, yellow, blue, red; 0 = plain grey sheet metal
         private const float MatchDistance = 0.2f;     // a world entity is the saved one when it stands this close
 
         private int _groundMask;
@@ -1570,6 +1570,8 @@ namespace Oxide.Plugins
             public Dictionary<int, DecayEntity> Roots = new Dictionary<int, DecayEntity>();
             public Dictionary<int, float> Fresh = new Dictionary<int, float>();
             public Dictionary<int, int> PhaseOf = new Dictionary<int, int>();
+            public Dictionary<int, int> UpPhase = new Dictionary<int, int>();   // part -> phase of its last upgrade
+            public HashSet<int> UpFailed = new HashSet<int>();                  // that upgrade goes down a grade (cannot be done in Rust)
             public Dictionary<int, State> St = new Dictionary<int, State>();
             public bool XRay = true;                  // Roof X-Ray: roofs and the top floors are left out while on
             public HashSet<int> Hidden = new HashSet<int>(); // parts left out or removed by X-Ray (they belong to the build)
@@ -1932,7 +1934,14 @@ namespace Oxide.Plugins
             Ent ent;
             if (job.ByEnt.TryGetValue(ev.E, out ent))
             {
+                State before;
+                int oldGrade = job.St.TryGetValue(ev.E, out before) && before.Built ? before.Grade : int.MaxValue;
                 Apply(job.St, ev);
+                if (ev.T == 1 && oldGrade != int.MaxValue)
+                {
+                    job.UpPhase[ev.E] = job.EventPhase[index];
+                    if (ev.G < oldGrade) job.UpFailed.Add(ev.E); else job.UpFailed.Remove(ev.E);
+                }
                 _quiet = true;
                 try
                 {
@@ -2035,7 +2044,8 @@ namespace Oxide.Plugins
             if (job.Fake)
             {
                 uint colour = FakeColour(job, id, Time.realtimeSinceStartup);
-                if (block.grade == BuildingGrade.Enum.Metal && block.skinID == ContainerSkin) block.SetCustomColour(colour);
+                if (colour == ColourOld) block.ChangeGradeAndSkin(BuildingGrade.Enum.Metal, 0, false, true, null);
+                else if (block.grade == BuildingGrade.Enum.Metal && block.skinID == ContainerSkin) block.SetCustomColour(colour);
                 else block.ChangeGradeAndSkin(BuildingGrade.Enum.Metal, ContainerSkin, false, true, (uint?)colour);
             }
             else
@@ -2047,12 +2057,14 @@ namespace Oxide.Plugins
             block.SendNetworkUpdate();
         }
 
-        // green while just built, yellow for this phase, blue for earlier phases
+        // green while just built, red for an upgrade of this phase that cannot be done (not a step up), blue for
+        // one that can, yellow for parts built in this phase, grey (plain sheet metal) for the rest
         private static uint FakeColour(Job job, int id, float now)
         {
             float t;
             if (job.Fresh.TryGetValue(id, out t) && now - t < FreshTime) return ColourNew;
             int phase;
+            if (job.UpPhase.TryGetValue(id, out phase) && phase == job.PhaseIndex) return job.UpFailed.Contains(id) ? ColourWarn : ColourUp;
             return job.PhaseOf.TryGetValue(id, out phase) && phase == job.PhaseIndex ? ColourPhase : ColourOld;
         }
 
@@ -2198,6 +2210,8 @@ namespace Oxide.Plugins
             job.Roots.Clear();
             job.Fresh.Clear();
             job.PhaseOf.Clear();
+            job.UpPhase.Clear();
+            job.UpFailed.Clear();
             job.St.Clear();
             job.S.Map.Clear();
             job.S.Groups.Clear();
@@ -2260,7 +2274,7 @@ namespace Oxide.Plugins
             UiButton(ui, BuildUi, "+", "base.ui build faster", Grey, 0.71f, 0.76f, 0.95f, 0.82f);
             UiButton(ui, BuildUi, "Echt", "base.ui build real", job.Fake ? Grey : "0.25 0.55 0.2 1", 0.05f, 0.69f, 0.49f, 0.75f);
             UiButton(ui, BuildUi, "Farben", "base.ui build fake", job.Fake ? "0.25 0.55 0.2 1" : Grey, 0.51f, 0.69f, 0.95f, 0.75f);
-            if (job.Fake) UiText(ui, BuildUi, "<color=#73B659>grün</color> neu  <color=#D6A938>gelb</color> diese Phase  <color=#608EBD>blau</color> davor", 10, 0.05f, 0.64f, 0.95f, 0.69f);
+            if (job.Fake) UiText(ui, BuildUi, "<color=#73B659>grün</color> neu  <color=#D6A938>gelb</color> diese Phase  <color=#608EBD>blau</color> aufgewertet  <color=#C04040>rot</color> nicht aufwertbar  <color=#A0A0A0>grau</color> davor", 10, 0.05f, 0.64f, 0.95f, 0.69f);
             UiButton(ui, BuildUi, "Nächste Phase", "base.ui build next", "0.2 0.45 0.6 1", 0.05f, 0.57f, 0.95f, 0.63f);
             UiButton(ui, BuildUi, "Vorherige Phase", "base.ui build prev", Grey, 0.05f, 0.5f, 0.95f, 0.56f);
             UiButton(ui, BuildUi, "Phase " + (job.PhaseIndex + 1) + " neu laden", "base.ui build redo", Grey, 0.05f, 0.43f, 0.95f, 0.49f);

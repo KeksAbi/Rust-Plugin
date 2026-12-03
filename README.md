@@ -101,7 +101,8 @@ allowed, raising (stacked foundations) allowed, and search radius in metres (def
 in rings outward from where you stand, tries every rotation (every 30 degrees), shows progress ("120/800 Plätze
 geprüft") and stops once 3 spots meet every condition or at the radius. The best 3 spots are listed; < and > switch
 the locked preview between them, "Hier bauen" builds the chosen one. Fake materials paint every part in container colours: green = just built, yellow = this
-phase, blue = earlier phases. Loaded parts never collapse.
+phase, blue = upgraded in this phase, red = an upgrade of this phase that goes down a grade (cannot be done), grey (plain
+sheet metal) = earlier phases. Loaded parts never collapse.
 
 The menu (`/base`) shows each base with name, description, its newest photo, build cost, upkeep and TC count, and a raid
 calculator (rockets, C4, satchels, explosive ammo or the cheapest mix; default satchels for phase 1, rockets later). The
