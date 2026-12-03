@@ -177,6 +177,7 @@ namespace Oxide.Plugins
         private void Unload()
         {
             SaveData();
+            foreach (var job in _jobs.Values) { job.XRay = false; XRay(job); }
             foreach (var player in BasePlayer.activePlayerList)
             {
                 CuiHelper.DestroyUi(player, HudUi);
@@ -197,6 +198,8 @@ namespace Oxide.Plugins
 
         private void OnPlayerDisconnected(BasePlayer player, string reason)
         {
+            Job job;
+            if (_jobs.TryGetValue(player.userID, out job)) job.Hidden.Clear(); // a new connection gets every part anyway
             _previews.Remove(player.userID);
             _ui.Remove(player.userID);
         }
@@ -1542,6 +1545,49 @@ namespace Oxide.Plugins
             public Dictionary<int, float> Fresh = new Dictionary<int, float>();
             public Dictionary<int, int> PhaseOf = new Dictionary<int, int>();
             public Dictionary<int, State> St = new Dictionary<int, State>();
+            public bool XRay = true;                  // roofs and the top floors hidden for the builder only
+            public HashSet<BaseEntity> Hidden = new HashSet<BaseEntity>();
+            public float NextXRay;
+        }
+
+        private const float XRayInterval = 0.5f;
+
+        // Roof X-Ray: roofs and the highest floors of the build vanish on the builder's client only; on the server
+        // they stay (stability, other players). A network update (grade, paint) sends a part to the client again,
+        // so the hiding is repeated every XRayInterval. Off, closed or unloaded: everything hidden is sent again.
+        // roofs and the floors on the highest floor level of the build
+        private static HashSet<BaseEntity> XRayParts(Job job)
+        {
+            var want = new HashSet<BaseEntity>();
+            float top = float.MinValue;
+            foreach (var e in job.Live.Values)
+                if (e is BuildingBlock && !e.IsDestroyed && e.ShortPrefabName.StartsWith("floor")) top = Mathf.Max(top, e.transform.position.y);
+            foreach (var e in job.Live.Values)
+            {
+                if (!(e is BuildingBlock) || e.IsDestroyed) continue;
+                string name = e.ShortPrefabName;
+                if (name.StartsWith("roof") || name.StartsWith("floor") && e.transform.position.y >= top - 0.5f) want.Add(e);
+            }
+            return want;
+        }
+
+        private static void XRay(Job job)
+        {
+            var player = job.Player;
+            var conn = player != null && player.IsConnected && player.net != null ? player.net.connection : null;
+            if (conn == null) { job.Hidden.Clear(); return; }
+            var want = job.XRay && !job.Closed ? XRayParts(job) : new HashSet<BaseEntity>();
+            foreach (var e in job.Hidden.ToList())
+            {
+                if (want.Contains(e)) continue;
+                job.Hidden.Remove(e);
+                if (e != null && !e.IsDestroyed) e.SendAsSnapshot(conn, false);
+            }
+            foreach (var e in want)
+            {
+                e.DestroyOnClient(conn);
+                job.Hidden.Add(e);
+            }
         }
 
         private void StartJob(BasePlayer player, Footprint fp, Plan plan)
@@ -1721,7 +1767,7 @@ namespace Oxide.Plugins
                 }
             }
             Job old;
-            if (_jobs.TryGetValue(player.userID, out old)) old.Closed = true;
+            if (_jobs.TryGetValue(player.userID, out old)) { old.Closed = true; XRay(old); }
             _jobs[player.userID] = job;
 
             var s = OpenSession(player, b);
@@ -1798,6 +1844,7 @@ namespace Oxide.Plugins
             while (job.Cursor < job.Target) Step(job, true);
             job.Restore = false;
             job.Closed = true;
+            XRay(job);
             _jobs.Remove(player.userID);
             CuiHelper.DestroyUi(player, BuildUi);
             job.S.Tracking = job.WasTracking;
@@ -1991,6 +2038,7 @@ namespace Oxide.Plugins
             float now = Time.realtimeSinceStartup;
             foreach (var job in _jobs.Values.ToList())
             {
+                if (now >= job.NextXRay || job.Closed && job.Hidden.Count > 0) { job.NextXRay = now + XRayInterval; XRay(job); }
                 if (job.Closed || job.Player == null || !job.Player.IsConnected) continue;
                 if (job.Fake && job.Fresh.Count > 0)
                 {
@@ -2144,7 +2192,8 @@ namespace Oxide.Plugins
             ui.Add(new CuiPanel { Image = { Color = "0.07 0.08 0.1 0.92" }, RectTransform = { AnchorMin = "0.8 0.18", AnchorMax = "0.99 0.75" } }, "Overlay", BuildUi);   // no cursor: Tab for the buttons
             UiText(ui, BuildUi, "<b>" + b.Name + "</b>  <size=10><color=#ffd966>Tab = Maus für die Knöpfe</color></size>", 15, 0.05f, 0.92f, 0.95f, 0.98f);
             UiText(ui, BuildUi, "Phase " + (job.PhaseIndex + 1) + "/" + b.Phases.Count + ": " + b.Phases[job.PhaseIndex].Name +
-                "\n" + done + " / " + (end - start) + " Schritte" + (job.Cursor >= job.Target ? "  <color=#40ff40>fertig</color>" : job.Paused ? "  <color=#ffee20>Pause</color>" : ""), 11, 0.05f, 0.83f, 0.95f, 0.91f);
+                "\n" + done + " / " + (end - start) + " Schritte" + (job.Cursor >= job.Target ? "  <color=#40ff40>fertig</color>" : job.Paused ? "  <color=#ffee20>Pause</color>" : ""), 11, 0.05f, 0.83f, 0.6f, 0.91f);
+            UiButton(ui, BuildUi, "Roof X-Ray: " + (job.XRay ? "AN" : "aus"), "base.ui build xray", job.XRay ? "0.2 0.5 0.65 1" : Grey, 0.62f, 0.84f, 0.95f, 0.9f, 10);
             UiText(ui, BuildUi, "Tempo " + F(job.Speed) + "/s", 11, 0.05f, 0.76f, 0.42f, 0.82f);
             UiButton(ui, BuildUi, "-", "base.ui build slower", Grey, 0.44f, 0.76f, 0.68f, 0.82f);
             UiButton(ui, BuildUi, "+", "base.ui build faster", Grey, 0.71f, 0.76f, 0.95f, 0.82f);
@@ -2180,11 +2229,13 @@ namespace Oxide.Plugins
                 case "crops": job.Base.CropsGrown = !job.Base.CropsGrown; SaveData(); break;
                 case "all": CompleteBuild(player); return;
                 case "pause": job.Paused = !job.Paused; break;
+                case "xray": job.XRay = !job.XRay; XRay(job); break;
                 case "restore": if (job.Restore) RestoreBase(player, job); return;
                 case "close":
                     if (job.Restore) { RestoreBase(player, job); return; }
                     job.Closed = true;
                     job.Paused = true;
+                    XRay(job);
                     CuiHelper.DestroyUi(player, BuildUi);
                     return;
             }

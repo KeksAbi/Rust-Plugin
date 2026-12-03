@@ -84,7 +84,9 @@ Loading: `/base load <name> [phase|final] [1|2|3]` gives you the placement tool 
 snap, lock, middle-mouse menu as before). Left click builds the chosen phase animated, `/base speed` sets parts per
 second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, "Phase neu laden"
 (`/base redo`: rebuild the current phase from its start), build everything, power always on, crops grown, and real or
-fake materials. Trees, ore nodes, wood piles, collectibles and loot barrels in the footprint do not block:
+fake materials, and "Roof X-Ray" (far right, on by default): roofs and the highest floors of the base being
+built are removed on your client only, so you can watch the inside being built. They stay on the server (stability,
+other players see them) and come back when you switch it off or close the build menu. Trees, ore nodes, wood piles, collectibles and loot barrels in the footprint do not block:
 the preview marks them orange ("weg") and they are removed before the base is built (menu "Hindernisse entfernen",
 default on). Roads, no-build zones, buildings and map props still block. Foundations above low ground get stacked
 foundations underneath (blue, "+N Unterbau"). Where every edge can take a half wall (no neighbour foundation at base
