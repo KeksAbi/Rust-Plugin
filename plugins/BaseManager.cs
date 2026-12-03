@@ -1906,7 +1906,7 @@ namespace Oxide.Plugins
             foreach (var s in r.Steps)
             {
                 if (shown++ >= 9) { sb.Append("… " + (r.Steps.Count - 9) + " weitere\n"); break; }
-                sb.Append(shown + ". " + s.Label + ": " + UseText(s.Use) + "\n");
+                sb.Append(shown + ". " + s.Label + "\n");
             }
             if (ui.RaidPhases != null) sb.Append("<size=10>" + ui.RaidPhases + "</size>");
             return sb.ToString();
