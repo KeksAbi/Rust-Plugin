@@ -10,6 +10,7 @@ Carbon plugin and helper scripts for a private Rust **staging** build server (cr
 | `plugins/BaseManager.cs` | Save whole bases in phases, rebuild them animated, cost and raid calculator |
 | `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
 | `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks, fired one by one, all at once or in groups |
+| `plugins/Loadout.cs` | `/loadout`: save, load and clear your whole inventory (admins) |
 | `tools/` | Compile check and level-logic test, no server needed |
 | `StartServer.example.bat` | Start script; copy to `StartServer.bat` next to `RustDedicated.exe` and set a real `rcon.password` |
 | `rcon.ps1` | Sends one console command over WebRCON, e.g. `powershell -File rcon.ps1 "server.save"` |
@@ -123,6 +124,16 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - Whatever you do in one truck counts for all: rockets you put in or take out, the target you set from the seat.
   Firing from the seat starts the row (that truck first). Rockets belong to you, so they show on your map.
 - Targets closer than 200 m are out of the MLRS range; `/mlrs pos` warns about it.
+
+## Loadout (`plugins/Loadout.cs`, admins)
+
+- `/loadout save <name>` stores your whole inventory (main, belt, wear) with slots, skins, condition, blueprint
+  targets, weapon ammo and attachments. An existing name is overwritten.
+- `/loadout load <name>` or just `/loadout <name>` wipes your inventory and restores everything into its
+  original container and slot.
+- `/loadout clear` wipes the whole inventory. `/loadout delete <name>` deletes a loadout.
+- `/loadout` or `/loadout list` shows your loadout names. Names are case-insensitive; save, load, clear,
+  delete and list are reserved. Loadouts are kept per player in `oxide/data/Loadout.json`.
 
 ## Compile check (no server needed)
 
