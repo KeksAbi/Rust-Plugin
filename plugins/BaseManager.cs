@@ -12,6 +12,28 @@ namespace Oxide.Plugins
     [Description("Save whole bases in phases (tracked build order), load them anywhere with a preview and an animated build, raid cost calculator")]
     public class BaseManager : RustPlugin
     {
+        // Container skin colours exist only on staging (and future builds), not on main: reach them by
+        // reflection so one plugin file compiles and runs on both server branches.
+        private static readonly System.Reflection.PropertyInfo ColourProp = typeof(BuildingBlock).GetProperty("customColour");
+        private static readonly System.Reflection.MethodInfo SetColourMethod = typeof(BuildingBlock).GetMethod("SetCustomColour", new[] { typeof(uint) });
+        private static readonly System.Reflection.MethodInfo PlayerColourMethod = typeof(BuildingBlock).GetMethod("GetShippingContainerBlockColourForPlayer");
+        private static readonly System.Reflection.MethodInfo GradeColourMethod = typeof(BuildingBlock).GetMethod("ChangeGradeAndSkin",
+            new[] { typeof(BuildingGrade.Enum), typeof(ulong), typeof(bool), typeof(bool), typeof(uint?) });
+
+        private static uint ColourOf(BuildingBlock block) => ColourProp != null ? (uint)ColourProp.GetValue(block) : 0u;
+
+        private static void SetColour(BuildingBlock block, uint colour)
+        {
+            if (SetColourMethod != null) SetColourMethod.Invoke(block, new object[] { colour });
+        }
+
+        private static uint PlayerColour(BasePlayer player) => PlayerColourMethod != null ? (uint)PlayerColourMethod.Invoke(null, new object[] { player }) : 0u;
+
+        private static void ChangeGrade(BuildingBlock block, BuildingGrade.Enum grade, ulong skin, uint? colour)
+        {
+            if (GradeColourMethod != null) GradeColourMethod.Invoke(block, new object[] { grade, skin, false, true, colour });
+            else block.ChangeGradeAndSkin(grade, skin, false, true);
+        }
         // ---------- tuning knobs ----------
 
         private const int MaxBases = 10;
@@ -440,7 +462,7 @@ namespace Oxide.Plugins
         {
             var block = e as BuildingBlock;
             return block != null
-                ? new Ev { E = id, T = type, G = (int)block.grade, S = block.skinID, C = block.customColour }
+                ? new Ev { E = id, T = type, G = (int)block.grade, S = block.skinID, C = ColourOf(block) }
                 : new Ev { E = id, T = type, G = -1 };
         }
 
@@ -720,7 +742,7 @@ namespace Oxide.Plugins
                     int xid;
                     State known;
                     if (x == null || x.IsDestroyed || x.net == null || !s.Map.TryGetValue(x.net.ID.Value, out xid) || !st.TryGetValue(xid, out known) || !known.Built) continue;
-                    if ((int)x.grade != known.Grade || x.skinID != known.Skin || x.customColour != known.Colour) s.Pending.Add(EventFor(xid, x, 1));
+                    if ((int)x.grade != known.Grade || x.skinID != known.Skin || ColourOf(x) != known.Colour) s.Pending.Add(EventFor(xid, x, 1));
                 }
             });
         }
@@ -1121,7 +1143,7 @@ namespace Oxide.Plugins
                 st.TryGetValue(id, out x);
                 if (x == null || !x.Built) { var ev = EventFor(id, e, 0); events.Add(ev); Apply(st, ev); continue; }
                 var block = e as BuildingBlock;
-                if (block != null && ((int)block.grade != x.Grade || block.skinID != x.Skin || block.customColour != x.Colour))
+                if (block != null && ((int)block.grade != x.Grade || block.skinID != x.Skin || ColourOf(block) != x.Colour))
                 {
                     var ev = EventFor(id, e, 1);
                     events.Add(ev);
@@ -1766,7 +1788,7 @@ namespace Oxide.Plugins
             block.Spawn();
             if (building == 0) building = BuildingManager.server.NewBuildingID();
             block.AttachToBuilding(building);
-            block.ChangeGradeAndSkin((BuildingGrade.Enum)Mathf.Clamp(like.Grade, 0, 4), like.Skin, false, true, null);
+            ChangeGrade(block, (BuildingGrade.Enum)Mathf.Clamp(like.Grade, 0, 4), like.Skin, null);
             block.SetHealthToMax();
         }
 
@@ -1789,7 +1811,7 @@ namespace Oxide.Plugins
                         block.Spawn();
                         if (building == 0) building = BuildingManager.server.NewBuildingID();
                         block.AttachToBuilding(building);
-                        block.ChangeGradeAndSkin((BuildingGrade.Enum)Mathf.Clamp(p.Grade, 0, 4), p.Skin, false, true, null);
+                        ChangeGrade(block, (BuildingGrade.Enum)Mathf.Clamp(p.Grade, 0, 4), p.Skin, null);
                         block.SetHealthToMax();
                     }
                 SpawnSandwiches(player, fp, plan, ref building);
@@ -2045,14 +2067,14 @@ namespace Oxide.Plugins
             if (job.Fake)
             {
                 uint colour = FakeColour(job, id, Time.realtimeSinceStartup);
-                if (colour == ColourOld) block.ChangeGradeAndSkin(BuildingGrade.Enum.Metal, 0, false, true, null);
-                else if (block.grade == BuildingGrade.Enum.Metal && block.skinID == ContainerSkin) block.SetCustomColour(colour);
-                else block.ChangeGradeAndSkin(BuildingGrade.Enum.Metal, ContainerSkin, false, true, (uint?)colour);
+                if (colour == ColourOld) ChangeGrade(block, BuildingGrade.Enum.Metal, 0, null);
+                else if (block.grade == BuildingGrade.Enum.Metal && block.skinID == ContainerSkin) SetColour(block, colour);
+                else ChangeGrade(block, BuildingGrade.Enum.Metal, ContainerSkin, (uint?)colour);
             }
             else
             {
                 var grade = x.Grade < 0 ? BuildingGrade.Enum.Twigs : (BuildingGrade.Enum)x.Grade;
-                block.ChangeGradeAndSkin(grade, x.Skin, false, true, x.Colour > 0 ? (uint?)x.Colour : null);
+                ChangeGrade(block, grade, x.Skin, x.Colour > 0 ? (uint?)x.Colour : null);
             }
             block.SetHealthToMax();
             block.SendNetworkUpdate();

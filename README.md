@@ -1,6 +1,7 @@
 # Rust-Plugin
 
-Carbon plugin and helper scripts for a private Rust **staging** build server (creative building practice).
+Carbon plugins and helper scripts for two private Rust servers: a **staging** build server (creative building practice)
+and a **main** server with a PvP and build lobby.
 
 ## Contents
 
@@ -11,6 +12,11 @@ Carbon plugin and helper scripts for a private Rust **staging** build server (cr
 | `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
 | `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks, fired one by one, all at once or in groups |
 | `plugins/Loadout.cs` | `/loadout`: save, load and clear your whole inventory (admins) |
+| `plugins/MapForge.cs` | Main only, console: `forge.build <name>` turns the loaded procedural map into the lobby map (flat biome and godrock plots), saved to `maps_public/<name>.map`; `forge.lobby <new name>` then shapes the lobby plot into a four-biome landscape and saves a new map |
+| `plugins/LobbyWorld.cs` | Main only, console: `lobbyworld.build` builds the lobby platform, target stands, cover, trees and the custom arenas on that map (needed once per new map); `lobbyworld.check` verifies them |
+| `plugins/Lobby.cs` | Main only: 10 rooms (`/lobby` or middle mouse, `/room`, `/join n`, `/leave`, `/top`), full weapon inventory in the lobby, modes FFA, TDM, duel, ranked, facecheck, gungame, build; console `lobby.check` self-check |
+| `plugins/LobbyTargets.cs` | Main only: aim training in the lobby, 18 immortal armoured targets and 20 camouflaged runners with damage numbers; console `lobbytargets.check`, `lobbytargets.test` |
+| `tools/MapHost.ps1` | Serves `maps_public/*.map` read-only on `127.0.0.1:8099` so players can download the custom map through a tunnel |
 | `tools/` | Compile check and level-logic test, no server needed |
 | `StartServer.example.bat` | Start script; copy to `StartServer.bat` next to `RustDedicated.exe` and set a real `rcon.password` |
 | `rcon.ps1` | Sends one console command over WebRCON, e.g. `powershell -File rcon.ps1 "server.save"` |
@@ -29,6 +35,40 @@ Carbon plugin and helper scripts for a private Rust **staging** build server (cr
 5. Give yourself admin in the server console: `ownerid <SteamID64> "name"`, then `server.writecfg`.
 
 No map file is included. Server data, configs, logs and passwords stay out of this repository.
+
+### Two servers: staging and main
+
+The same plugins run on two servers. **Staging** (above) is for testing upcoming maps. **Main** (the live game
+version, for building and PvP) is installed the same way with `-beta public` instead of `-beta staging`, with Carbon's
+`production_build` release instead of `rustbeta_staging_build`. Write `-beta public` out: SteamCMD remembers the last
+branch of a folder and silently stays on staging without it (check `BetaKey` in `steamapps/appmanifest_258550.acf`;
+the log line `Branch: main` does not mean the public version). After each Rust update, update the server and Carbon
+too, or clients get `Wrong Connection Protocol`.
+
+#### Setting up the main lobby on your own PC
+
+The map is not in the repository, every PC builds it once. Run the console commands with `rcon.ps1`; "restart" means
+`server.save`, `quit` and the start script again.
+
+1. Folders: `<root>/RustServer/Main` (server), `<root>/RustServer/maps_public` (maps) and `<root>/RustServerTools`
+   (this repository). The helper scripts rely on these names.
+2. Install the server and Carbon as described above and copy all files from `plugins/`. In the start script set
+   `+server.seed 1337 +server.worldsize 4500`, start, then run `forge.build lobby_v1`.
+3. Replace seed and size with `+server.levelurl "file:///<root>/RustServer/maps_public/lobby_v1.map"`, restart, run
+   `forge.lobby lobby_v2`.
+4. Point `server.levelurl` to `lobby_v2.map`, restart, run `lobbyworld.build`.
+5. Check with `lobby.check`, `lobbyworld.check` and `lobbytargets.check`. Join with `client.connect 127.0.0.1:28015`.
+
+After that only plugin changes need copying, no restart. Changes in `LobbyWorld.cs` show after another
+`lobbyworld.build`; changes to the landscape (`MapForge.LobbyDelta`, `CmdLobbyLandscape`) need step 3 again from
+`lobby_v1.map` with a new map name. The lobby plugins (`MapForge`, `LobbyWorld`, `Lobby`, `LobbyTargets`) do not
+belong on the staging server.
+
+Container skin colours exist only on staging. Plugins must never use `customColour`, `SetCustomColour`,
+`GetShippingContainerBlockColourForPlayer`, `ColourLookup` or the 5-argument `ChangeGradeAndSkin` directly: use
+the reflection helpers `ColourOf`, `SetColour`, `PlayerColour`, `ChangeGrade` and `MemberOf` at the top of
+`AdminChatCommands.cs` and `BaseManager.cs`, otherwise the plugin no longer compiles on main. On main the colours
+are simply skipped.
 
 ## Features (admins)
 
@@ -62,6 +102,16 @@ Steam rejects such joins with `NetworkIdentityFailure` (the ticket names the Tai
 the plugin accepts that one error, and only for addresses in 100.64.0.0/10. With a `file:///` levelurl, clients
 cannot download the map: they need the same `.map` file in `<Rust client>\maps\`, named like the host's cached
 copy (`<mapname>_<hash>.map`).
+
+## Public join without port forwarding (main)
+
+- Game: a free [playit.gg](https://playit.gg) agent (Windows service `playitd`) with one UDP tunnel to
+  `127.0.0.1:28015`. Players connect to the tunnel's public address. TCP tunnels are premium on playit.
+- Map download: the start bat runs `tools/PublicMapUrl.ps1`, which starts `tools/MapHost.ps1` and a free Cloudflare
+  quick tunnel (`cloudflared`, no account) and passes the resulting `https://….trycloudflare.com/lobby_v2.map` as
+  `server.levelurl`. The address changes on every start; that is fine because the save file is named after the map
+  file (`lobby_v2.291.sav`), not the URL. If the tunnel does not come up, the bat falls back to the local `file:///` map.
+- Never tunnel the RCON port 28016.
 
 Menu choices are stored in `carbon/data/AdminChatCommands_Build.json` and survive reloads and restarts.
 

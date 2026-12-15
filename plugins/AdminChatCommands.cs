@@ -12,6 +12,37 @@ namespace Oxide.Plugins
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
+        // Container skin colours exist only on staging (and future builds), not on main: reach them by
+        // reflection so one plugin file compiles and runs on both server branches.
+        private static readonly System.Reflection.PropertyInfo ColourProp = typeof(BuildingBlock).GetProperty("customColour");
+        private static readonly System.Reflection.MethodInfo SetColourMethod = typeof(BuildingBlock).GetMethod("SetCustomColour", new[] { typeof(uint) });
+        private static readonly System.Reflection.MethodInfo PlayerColourMethod = typeof(BuildingBlock).GetMethod("GetShippingContainerBlockColourForPlayer");
+        private static readonly System.Reflection.MethodInfo GradeColourMethod = typeof(BuildingBlock).GetMethod("ChangeGradeAndSkin",
+            new[] { typeof(BuildingGrade.Enum), typeof(ulong), typeof(bool), typeof(bool), typeof(uint?) });
+
+        private static object MemberOf(object target, string name)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            var field = target.GetType().GetField(name, flags);
+            if (field != null) return field.GetValue(target);
+            var property = target.GetType().GetProperty(name, flags);
+            return property != null ? property.GetValue(target) : null;
+        }
+
+        private static uint ColourOf(BuildingBlock block) => ColourProp != null ? (uint)ColourProp.GetValue(block) : 0u;
+
+        private static void SetColour(BuildingBlock block, uint colour)
+        {
+            if (SetColourMethod != null) SetColourMethod.Invoke(block, new object[] { colour });
+        }
+
+        private static uint PlayerColour(BasePlayer player) => PlayerColourMethod != null ? (uint)PlayerColourMethod.Invoke(null, new object[] { player }) : 0u;
+
+        private static void ChangeGrade(BuildingBlock block, BuildingGrade.Enum grade, ulong skin, uint? colour)
+        {
+            if (GradeColourMethod != null) GradeColourMethod.Invoke(block, new object[] { grade, skin, false, true, colour });
+            else block.ChangeGradeAndSkin(grade, skin, false, true);
+        }
         private const float MarkerTeleportHeightOffset = 3f;
         private const float RaycastStartHeight = 1000f;
         private const float HammerRemoveRange = 10f;
@@ -115,12 +146,14 @@ namespace Oxide.Plugins
             _rambo.Remove(id);
         }
 
-        // Everyone gets creative mode unless they switched it off; admins in creative also get all blueprints.
+        // Admins get creative mode unless they switched it off (the Lobby plugin turns it on for build rooms);
+        // admins in creative also get all blueprints.
         private void ApplyMode(BasePlayer player)
         {
             if (player == null) return;
             ulong id = player.userID;
-            bool creative = !_legitPlayers.Contains(id);
+            bool forced;
+            bool creative = _lobbyBuffs.TryGetValue(id, out forced) ? forced : player.IsAdmin && !_legitPlayers.Contains(id);
             SetCreative(id, creative);
             if (creative && player.IsAdmin) player.blueprints.UnlockAll();
         }
@@ -132,9 +165,31 @@ namespace Oxide.Plugins
 
         // ---------- permission helpers ----------
 
+        // Set by the Lobby plugin per player: true = creative and buffs on (build rooms, admins or not),
+        // false = everything off (PvP rooms, normal players in the lobby). No entry = the rules below.
+        private readonly Dictionary<ulong, bool> _lobbyBuffs = new Dictionary<ulong, bool>();
+
+        private void SetLobbyBuffs(ulong id, object state)
+        {
+            if (state is bool) _lobbyBuffs[id] = (bool)state;
+            else _lobbyBuffs.Remove(id);
+            var player = BasePlayer.FindByID(id);
+            if (player == null) return;
+            ApplyMode(player);
+            if (state is bool && !(bool)state)
+            {
+                _godPlayers.Remove(id);
+                _rambo.Remove(id);
+                _speed.Remove(id);
+            }
+        }
+
         private bool HasBuffs(BasePlayer player)
         {
-            if (player == null || !player.IsAdmin) return false;
+            if (player == null) return false;
+            bool forced;
+            if (_lobbyBuffs.TryGetValue(player.userID, out forced)) return forced;
+            if (!player.IsAdmin) return false;
             ulong id = player.userID;
             return !_legitPlayers.Contains(id);
         }
@@ -149,6 +204,13 @@ namespace Oxide.Plugins
 
         private bool IsBuffAllowed(BasePlayer player)
         {
+            bool forced;
+            if (player != null && _lobbyBuffs.TryGetValue(player.userID, out forced))
+            {
+                if (forced) return true;
+                SendReply(player, "Hier nicht: Buffs gibt es nur in Bau-Räumen der Lobby.");
+                return false;
+            }
             if (!IsAllowed(player)) return false;
             if (HasBuffs(player)) return true;
             SendReply(player, "Du spielst legit. Mit /creative schaltest du die Admin-Buffs wieder an.");
@@ -971,7 +1033,7 @@ namespace Oxide.Plugins
                 foreach (var twin in twins)
                 {
                     if (twin == null || twin.IsDestroyed || (twin.grade == block.grade && twin.skinID == block.skinID)) continue;
-                    twin.ChangeGradeAndSkin(block.grade, block.skinID, false, true, block.customColour > 0 ? (uint?)block.customColour : null);
+                    ChangeGrade(twin, block.grade, block.skinID, ColourOf(block) > 0 ? (uint?)ColourOf(block) : null);
                     twin.SetHealthToMax();
                     twin.SendNetworkUpdate();
                 }
@@ -1216,7 +1278,9 @@ namespace Oxide.Plugins
                     if (string.IsNullOrEmpty(grade.skinObject.resourcePath)) continue;
                     var prefab = GameManager.server.FindPrefab(grade.skinObject.resourcePath);
                     var detail = prefab != null ? prefab.GetComponent<ConstructionSkin_CustomDetail>() : null;
-                    if (detail != null && detail.ColourLookup != null) palette = detail.ColourLookup.AllColours;
+                    // ColourLookup exists only on staging, so read it by reflection like the other colour members
+                    object lookup = detail != null ? MemberOf(detail, "ColourLookup") : null;
+                    if (lookup != null) palette = MemberOf(lookup, "AllColours") as Color[];
                     break;
                 }
             }
@@ -1916,17 +1980,17 @@ namespace Oxide.Plugins
                 {
                     uint wanted = ResolveColour(player, block, state, chosen.Skin);
                     // 0 lets the game roll one; that roll then becomes the locked colour for this player
-                    block.ChangeGradeAndSkin(chosen.Grade, chosen.Skin, false, true, wanted > 0 ? (uint?)wanted : null);
+                    ChangeGrade(block, chosen.Grade, chosen.Skin, wanted > 0 ? (uint?)wanted : null);
                     block.SetHealthToMax();
                     block.SendNetworkUpdate();
-                    if (block.customColour > 0 && state.ContainerColour != block.customColour)
+                    if (ColourOf(block) > 0 && state.ContainerColour != ColourOf(block))
                     {
-                        state.ContainerColour = block.customColour;
+                        state.ContainerColour = ColourOf(block);
                         SaveBuildStates();
                     }
                 }
                 // copies take the exact colour of the player's piece
-                uint colour = block.customColour;
+                uint colour = ColourOf(block);
                 var reserved = new List<Vector3> { WorldCenter(block) };
                 for (int k = 1; k < order; k++) SpawnCopy(block, center, 360f * k / order, ownerId, colour, reserved);
             });
@@ -1937,7 +2001,7 @@ namespace Oxide.Plugins
         private static uint ResolveColour(BasePlayer player, BuildingBlock block, BuildState state, ulong skin)
         {
             if (state.ContainerColour > 0) return state.ContainerColour; // picked in the menu or locked earlier
-            uint fromSettings = BuildingBlock.GetShippingContainerBlockColourForPlayer(player);
+            uint fromSettings = PlayerColour(player);
             if (fromSettings > 0) return fromSettings;
             var building = block.GetBuilding();
             if (building != null)
@@ -1945,10 +2009,10 @@ namespace Oxide.Plugins
                 var counts = new Dictionary<uint, int>();
                 foreach (var b in building.buildingBlocks)
                 {
-                    if (b == null || b == block || b.IsDestroyed || b.skinID != skin || b.customColour == 0) continue;
+                    if (b == null || b == block || b.IsDestroyed || b.skinID != skin || ColourOf(b) == 0) continue;
                     int n;
-                    counts.TryGetValue(b.customColour, out n);
-                    counts[b.customColour] = n + 1;
+                    counts.TryGetValue(ColourOf(b), out n);
+                    counts[ColourOf(b)] = n + 1;
                 }
                 uint best = 0;
                 int bestCount = 0;
@@ -1983,8 +2047,8 @@ namespace Oxide.Plugins
             int changed = 0;
             foreach (var b in building.buildingBlocks)
             {
-                if (b == null || b.IsDestroyed || b.customColour == 0 || b.customColour == colour) continue;
-                b.SetCustomColour(colour);
+                if (b == null || b.IsDestroyed || ColourOf(b) == 0 || ColourOf(b) == colour) continue;
+                SetColour(b, colour);
                 b.SendNetworkUpdate();
                 changed++;
             }
@@ -2008,7 +2072,7 @@ namespace Oxide.Plugins
             copy.Spawn();
             // only works once spawned (it checks isServer); joins the source's building so the same TC covers it
             copy.AttachToBuilding(source);
-            copy.ChangeGradeAndSkin(source.grade, source.skinID, false, true, colour);
+            ChangeGrade(copy, source.grade, source.skinID, colour);
             copy.SetHealthToMax();
             copy.SendNetworkUpdate();
             reserved.Add(copyCenter);
