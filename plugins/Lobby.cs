@@ -22,7 +22,8 @@ namespace Oxide.Plugins
         private const float ZoneSlack = 15f;        // metres past an arena's radius before a player is put back
         private const float BuildSlack = 60f;
         private const float PlotHalf = 80f;
-        private const float LobbyRadius = 73f;      // half a map grid (146 m) from the lobby spawn, measured flat; further out = back to spawn
+        private const float LobbyRadius = 73f;      // half a map grid (146 m) from the lobby spawn, measured flat
+        private const float FenceWidth = 10f;       // walking into this ring outside LobbyRadius = back to spawn; beyond it you are free
         private const int EloK = 32;
         private const string Prefix = "<color=#ff7a1a>[Lobby]</color> ";
         private const string MenuUi = "Lobby.Menu", RoomUi = "Lobby.Room", HudUi = "Lobby.Hud";
@@ -971,15 +972,19 @@ namespace Oxide.Plugins
         }
 
         // ---------- zones ----------
-        // only players in no room: who walks more than half a grid from the lobby spawn goes back to it;
-        // players in a room are in their arena and never pulled back. Admins only pass while flying (noclip).
+        // only players in no room: who walks into the ring just past half a grid from the lobby spawn goes back to it.
+        // Anyone in noclip crosses the ring; landing beyond it is fine, so you can fly out and walk around there.
+        // Players in a room are in their arena and never pulled back.
         private void LobbyFence()
         {
             if (_lobbySpawn == null) return;
             foreach (var player in BasePlayer.activePlayerList)
             {
-                if (_roomOf.ContainsKey(player.userID) || player.IsDead() || player.IsSleeping()) continue;
-                if (InLobby(player) || ((player.IsAdmin || player.IsDeveloper) && player.IsFlying)) continue;
+                if (_roomOf.ContainsKey(player.userID) || player.IsDead() || player.IsSleeping() || player.IsFlying) continue;
+                var d = player.transform.position - _lobbySpawn.Pos;
+                d.y = 0f;
+                float r = d.magnitude;
+                if (r < LobbyRadius || r >= LobbyRadius + FenceWidth) continue;
                 Reply(player, "Zurück zum Spawn: Die Lobby endet nach einem halben Grid.");
                 player.EnsureDismounted();
                 Teleport(player, _lobbySpawn);
