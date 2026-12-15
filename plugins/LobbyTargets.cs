@@ -45,15 +45,17 @@ namespace Oxide.Plugins
             DesertBeast = new Outfit("Desert Beast", "metal.facemask:3116010495 metal.plate.torso:3116009206 hoodie:3144139260 pants:3144138363 shoes.boots:2510093391"),
             DesertPatrol = new Outfit("Desert Patrol", "coffeecan.helmet:938020581 roadsign.jacket:934926427 roadsign.kilt:934937654 hoodie:889718910 pants:889714798 shoes.boots:2510093391"),
             NavalMetal = new Outfit("Naval Camo Metall", "metal.facemask:3686303538 metal.plate.torso:3686301009 roadsign.kilt:3672608559 roadsign.gloves:3706512087 hoodie:3616396073 pants:3616396704 shoes.boots:3706510652"),
-            NavalRoad = new Outfit("Naval Camo Roadsign", "coffeecan.helmet:3672554246 roadsign.jacket:3672557338 roadsign.kilt:3672608559 roadsign.gloves:3706512087 hoodie:3616396073 pants:3616396704 shoes.boots:3706510652");
+            NavalRoad = new Outfit("Naval Camo Roadsign", "coffeecan.helmet:3672554246 roadsign.jacket:3672557338 roadsign.kilt:3672608559 roadsign.gloves:3706512087 hoodie:3616396073 pants:3616396704 shoes.boots:3706510652"),
+            Hazmat = new Outfit("Hazmat", "hazmatsuit");
 
-        // by sector: 0 north forest, 1 east desert, 2 south jungle, 3 west snow (same order as MapForge.LobbySector)
+        // by sector: 0 north forest, 1 east desert, 2 south jungle, 3 west snow (same order as MapForge.LobbySector);
+        // every sector always has at least one Hazmat runner, see SpawnRunner
         private static readonly Outfit[][] RunnerOutfits =
         {
-            new[] { ForestMetal, ForestRoad, ForestCamo, Ghillie },
-            new[] { DesertMetal, DesertRoad, DesertBeast, DesertPatrol },
-            new[] { ForestRoad, Ghillie, NavalRoad, ForestCamo },
-            new[] { WhiteMetal, WhiteRoad, SnowWarrior, ArcticWolf },
+            new[] { ForestMetal, ForestRoad, ForestCamo, Ghillie, Hazmat },
+            new[] { DesertMetal, DesertRoad, DesertBeast, DesertPatrol, Hazmat },
+            new[] { ForestRoad, Ghillie, NavalRoad, ForestCamo, Hazmat },
+            new[] { WhiteMetal, WhiteRoad, SnowWarrior, ArcticWolf, Hazmat },
         };
 
         // the standing targets, in the order LobbyWorld lists them: every armour tier, then the camo sets
@@ -144,7 +146,9 @@ namespace Oxide.Plugins
                 float angle = (sector * 90f + Random.Range(-38f, 38f)) * Mathf.Deg2Rad, r = Random.Range(MinRange, MaxRange);
                 Vector3 pos;
                 if (!Ground(_center + new Vector3(Mathf.Sin(angle) * r, 0f, Mathf.Cos(angle) * r), 40f, out pos) || Physics.CheckCapsule(pos + Vector3.up * 0.7f, pos + Vector3.up * 1.6f, 0.5f, _blocking)) continue;
-                SpawnBody(pos, Random.Range(0f, 360f), RunnerOutfits[sector][Random.Range(0, RunnerOutfits[sector].Length)], true, sector);
+                bool hazmatAlive = _targets.Values.Any(t => t.Runner && t.Sector == sector && t.Body != null && !t.Body.IsDead() && t.Body.displayName == Hazmat.Name);
+                var outfit = hazmatAlive ? RunnerOutfits[sector][Random.Range(0, RunnerOutfits[sector].Length)] : Hazmat;
+                SpawnBody(pos, Random.Range(0f, 360f), outfit, true, sector);
                 return;
             }
         }

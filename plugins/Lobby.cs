@@ -182,6 +182,7 @@ namespace Oxide.Plugins
                 SetBuffs(player, null);
                 foreach (var ui in new[] { MenuUi, RoomUi, HudUi }) CuiHelper.DestroyUi(player, ui);
             }
+            foreach (var id in _solo.ToList()) { var p = BasePlayer.FindByID(id); if (p != null) SetSolo(p, false); }
             SaveStats();
         }
 
@@ -456,6 +457,59 @@ namespace Oxide.Plugins
         // middle mouse: lobby menu, inside a room the room window; hammer, building plan and named tools keep their own menus
         private readonly HashSet<ulong> _menuOpen = new HashSet<ulong>();
 
+        // ---------- solo: alone in the lobby, other players and their items are not sent to you, nor you to them ----------
+
+        private readonly HashSet<ulong> _solo = new HashSet<ulong>();
+
+        private static bool RealPlayer(BasePlayer p) => p != null && !p.IsNpc && !p.IsBot;
+
+        private bool Hidden(BasePlayer viewer, BasePlayer other) =>
+            viewer != other && RealPlayer(viewer) && RealPlayer(other) && (_solo.Contains(viewer.userID) || _solo.Contains(other.userID));
+
+        private object CanNetworkTo(BaseNetworkable entity, BasePlayer target)
+        {
+            if (_solo.Count == 0 || target == null) return null;
+            var be = entity as BaseEntity;
+            var owner = entity as BasePlayer ?? (be != null ? be.GetParentEntity() as BasePlayer : null);
+            return owner != null && Hidden(target, owner) ? (object)false : null;
+        }
+
+        private void SetSolo(BasePlayer player, bool on)
+        {
+            if (on == _solo.Contains(player.userID)) return;
+            var others = BasePlayer.activePlayerList.Where(o => o != player && RealPlayer(o)).ToList();
+            if (on)
+            {
+                _solo.Add(player.userID);
+                // take what is already on the clients away: the others from this player, this player from the others
+                var mine = new List<Network.Connection> { player.net.connection };
+                foreach (var o in others)
+                {
+                    if (o.net?.connection == null) continue;
+                    Leave(o, mine);
+                    Leave(player, new List<Network.Connection> { o.net.connection });
+                }
+            }
+            else
+            {
+                _solo.Remove(player.userID);
+                foreach (var o in others) Resend(o);
+                Resend(player);
+            }
+        }
+
+        private static void Leave(BasePlayer body, List<Network.Connection> from)
+        {
+            foreach (var child in body.children.ToList()) child.OnNetworkSubscribersLeave(from);
+            body.OnNetworkSubscribersLeave(from);
+        }
+
+        private static void Resend(BasePlayer body)
+        {
+            body.SendNetworkUpdateImmediate();
+            foreach (var child in body.children) child.SendNetworkUpdateImmediate();
+        }
+
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
             if (input == null || !input.WasJustPressed(BUTTON.FIRE_THIRD) || player.IsDead()) return;
@@ -478,6 +532,7 @@ namespace Oxide.Plugins
             if (_roomOf.ContainsKey(player.userID)) LeaveRoom(player, false);
             _greeted.Remove(player.userID);
             _menuOpen.Remove(player.userID);
+            _solo.Remove(player.userID);
         }
 
         private void SetBuffs(BasePlayer player, object state)
@@ -508,6 +563,7 @@ namespace Oxide.Plugins
                 room.ArenaKey = arena.Key;
                 ResetScores(room);
             }
+            SetSolo(player, false);
             room.Players.Add(player.userID);
             _roomOf[player.userID] = room;
             if (room.Mode.Teams) room.Team[player.userID] = room.Team.Count(t => t.Value == 0) <= room.Team.Count(t => t.Value == 1) ? 0 : 1;
@@ -516,6 +572,7 @@ namespace Oxide.Plugins
             Broadcast(room, player.displayName + " ist beigetreten.");
             CloseMenus(player);
             PutIntoArena(player, room);
+            OwnerPowers(room);
             if (room.Owner == player.userID) OpenRoom(player);
             RefreshHuds(room);
             return true;
@@ -527,6 +584,7 @@ namespace Oxide.Plugins
             if (!_roomOf.TryGetValue(player.userID, out room)) return;
             _roomOf.Remove(player.userID);
             room.Players.Remove(player.userID);
+            Fly(player, false);
             room.Team.Remove(player.userID);
             room.Level.Remove(player.userID);
             if (player.IsConnected && !player.IsDead()) player.inventory.Strip();
@@ -538,6 +596,7 @@ namespace Oxide.Plugins
                 room.Owner = room.Players[0];
                 var heir = BasePlayer.FindByID(room.Owner);
                 if (heir != null) Reply(heir, "Du bist jetzt Owner von Raum " + room.Id + ". /room zum Einstellen.");
+                OwnerPowers(room);
             }
             if (toLobby && player.IsConnected)
             {
@@ -605,6 +664,46 @@ namespace Oxide.Plugins
             Teleport(player, spot);
             Heal(player);
             if (room.Mode.Pvp) GiveKit(player, room);
+            else if (room.Mode.Key == "build") GiveBuildStock(player);
+        }
+
+        // build rooms craft for free (AdminChatCommands), but the quick craft menu only offers what the
+        // inventory could pay for: so every player there carries one full stack of each resource and part
+        private static readonly string[] BuildStock =
+        {
+            "wood", "stones", "metal.fragments", "metal.refined", "cloth", "lowgradefuel", "scrap", "leather",
+            "gunpowder", "sulfur", "charcoal", "fat.animal", "gears", "metalspring", "metalpipe", "rope",
+            "sewingkit", "tarp", "sheetmetal", "roadsigns", "techparts", "riflebody", "smgbody", "semibody",
+        };
+
+        private static void GiveBuildStock(BasePlayer player)
+        {
+            foreach (var name in BuildStock)
+            {
+                var def = ItemManager.FindItemDefinition(name);
+                if (def == null || player.inventory.GetAmount(def.itemid) > 0) continue;
+                var item = ItemManager.Create(def, def.stackable);
+                if (item != null && !item.MoveToContainer(player.inventory.containerMain)) item.Remove();
+            }
+        }
+
+        // the owner of a build room may fly (noclip) there: the developer flag, which the client and the
+        // anti-hack accept like admin; plugins and server commands still see a normal player
+        private void OwnerPowers(Room room)
+        {
+            foreach (var id in room.Players)
+            {
+                var p = BasePlayer.FindByID(id);
+                if (p != null) Fly(p, room.Mode.Key == "build" && room.Owner == id);
+            }
+        }
+
+        private static void Fly(BasePlayer player, bool on)
+        {
+            if (player.HasPlayerFlag(BasePlayer.PlayerFlags.IsDeveloper) == on) return;
+            player.SetPlayerFlag(BasePlayer.PlayerFlags.IsDeveloper, on);
+            player.SendNetworkUpdateImmediate();
+            if (on) player.ChatMessage("<color=#ff7a1a>Bau-Raum:</color> Du bist Owner, F1 und <color=#ffffff>noclip</color> zum Fliegen.");
         }
 
         private object OnPlayerRespawn(BasePlayer player)
@@ -621,6 +720,7 @@ namespace Oxide.Plugins
             Heal(player);
             if (!_roomOf.TryGetValue(player.userID, out room)) GiveLobbyKit(player);
             else if (room.Mode.Pvp) GiveKit(player, room);
+            else if (room.Mode.Key == "build") GiveBuildStock(player);
         }
 
         private static void Teleport(BasePlayer player, Spot spot)
@@ -979,6 +1079,12 @@ namespace Oxide.Plugins
                 case "join": JoinRoom(player, _rooms[Mathf.Clamp(arg.GetInt(1, 1), 1, RoomCount) - 1]); return;
                 case "build": JoinBuild(player, arg.GetString(1)); return;
                 case "leave": LeaveRoom(player, true); return;
+                case "solo":
+                    if (_roomOf.ContainsKey(player.userID)) { Reply(player, "Solo geht nur in der Lobby."); return; }
+                    SetSolo(player, !_solo.Contains(player.userID));
+                    Reply(player, _solo.Contains(player.userID) ? "Solo an: Du bist allein in der Lobby, nur die Ziele sind da." : "Solo aus: Du siehst wieder alle Spieler.");
+                    OpenMenu(player, "rooms");
+                    return;
                 case "roomtab": OpenRoom(player, arg.GetString(1, "Custom")); return;
             }
             Room room;
@@ -1003,6 +1109,7 @@ namespace Oxide.Plugins
                     foreach (var id in room.Players) { var p = BasePlayer.FindByID(id); if (p != null) { SetBuffs(p, mode.Key == "build"); if (!mode.Pvp) p.inventory.Strip(); } }
                     ResetScores(room);
                     RestartRound(room);
+                    OwnerPowers(room);
                     break;
                 }
                 case "arena":
@@ -1132,6 +1239,11 @@ namespace Oxide.Plugins
             }
             if (_roomOf.ContainsKey(player.userID))
                 Button(ui, win, "RAUM VERLASSEN", "lobby.ui leave", "0.6 0.2 0.18 0.95", 0.8f, 0.79f, 0.975f, 0.845f, 12);
+            else
+            {
+                bool solo = _solo.Contains(player.userID);
+                Button(ui, win, solo ? "SOLO AN · ALLE ZEIGEN" : "SOLO TRAINIEREN", "lobby.ui solo", solo ? "0.25 0.6 0.35 0.95" : Card, 0.76f, 0.79f, 0.975f, 0.845f, 12, solo ? "0.05 0.05 0.05 1" : Text);
+            }
         }
 
         private void DrawBuildTab(CuiElementContainer ui, string win, BasePlayer player)
@@ -1152,7 +1264,7 @@ namespace Oxide.Plugins
                     if (col == 0 && i > 0) y -= 0.075f;
                     float x0 = 0.025f + col * 0.1185f, x1 = x0 + 0.112f;
                     var claim = ClaimOf(list[i]);
-                    string label = list[i].Name + (claim != null ? "\n<size=10>Raum " + claim.Id + " · " + claim.Players.Count + " drin</size>" : "");
+                    string label = list[i].Name + (claim != null ? "\n<size=10>" + NameOf(claim.Owner) + " · " + claim.Players.Count + " drin</size>" : "");
                     Button(ui, win, label, "lobby.ui build " + list[i].Key, claim != null ? "0.18 0.36 0.5 0.95" : Card, x0, y - 0.068f, x1, y, 11);
                 }
                 y -= 0.09f;
