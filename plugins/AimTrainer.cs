@@ -94,7 +94,7 @@ namespace Oxide.Plugins
         private readonly Dictionary<ulong, State> _states = new Dictionary<ulong, State>();
         private Dictionary<string, List<float[]>> _patterns = new Dictionary<string, List<float[]>>();   // "rifle.ak|ads": measured aim per shot
         private readonly Dictionary<ItemModProjectile, float> _gravity = new Dictionary<ItemModProjectile, float>();
-        [PluginReference] private Plugin Lobby;
+        [PluginReference] private Plugin Lobby, LobbyTargets;
         private readonly Dictionary<BasePlayer, List<Step>> _trails = new Dictionary<BasePlayer, List<Step>>();   // where every body was lately
 
         // ---------- lifecycle ----------
@@ -354,6 +354,7 @@ namespace Oxide.Plugins
                 if (along <= 0f || along > MaxRange) continue;
                 float flight = to.magnitude / speed;
                 if (Vector3.Cross(dir, to).magnitude > TargetRadius + RunSpeed * flight + 0.5f * 9.81f * gravity * flight * flight) continue;
+                if (shooter != null && LobbyTargets?.Call("SeesBody", shooter, body) is false) continue;      // train solo: somebody else's target
                 near.Add(body);
                 longest = Mathf.Max(longest, flight);
             }

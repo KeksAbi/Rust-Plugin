@@ -12,7 +12,7 @@ namespace Oxide.Plugins
     [Description("Arena lobby: players create rooms, the owner picks mode, arena and kit; build rooms on flat plots")]
     public class Lobby : RustPlugin
     {
-        [PluginReference] private Plugin AdminChatCommands, BaseManager, ReactionTrainer;
+        [PluginReference] private Plugin AdminChatCommands, BaseManager, ReactionTrainer, RaidSim;
 
         // ---------- knobs ----------
 
@@ -20,7 +20,6 @@ namespace Oxide.Plugins
         private const float RoundPause = 2.5f;
         private const int MatchCountdown = 3;
         private const float LoadPatience = 12f;     // a match waits this long for somebody who is still loading
-        private const float Patience = 8f;          // seconds to wait for a new opponent before the last one comes again
         private const float WallLife = 90f;         // seconds a placed wall stays in modes without rounds
         private const float ZoneSlack = 15f;        // metres past an arena's radius before a player is put back
         private const float BuildSlack = 60f;
@@ -29,7 +28,7 @@ namespace Oxide.Plugins
         private const float FenceWidth = 10f;       // walking into this ring outside LobbyRadius = back to spawn; beyond it you are free
         // Rating of one round: an even win gives 12, an even loss takes 8. The smallest win is more than the biggest loss, so nobody sinks by playing.
         private const int WinK = 24, LossK = 16, MinWin = 10, MaxWin = 20, MinLoss = 3, MaxLoss = 8;
-        private const string HudUi = "Lobby.Hud", VersusUi = "Lobby.Versus", CountUi = "Lobby.Count";
+        private const string HudUi = "Lobby.Hud", VersusUi = "Lobby.Versus", FoesUi = "Lobby.Foes", CountUi = "Lobby.Count", ToolsUi = "Lobby.Tools";
 
         // ---------- kits ----------
 
@@ -41,27 +40,34 @@ namespace Oxide.Plugins
             public bool Extra;              // Extra: in the matchmaking pools only, the weapon grid of a room has no place left
         }
 
-        // muzzle slot left empty: silencer, boost and brake change damage or recoil, that is a matter of taste
-        private const string Full = "weapon.mod.holosight weapon.mod.lasersight weapon.mod.extendedmags", Laser = "weapon.mod.lasersight";
+        // attachments are rolled: "|" separates what can come, listed more often = more likely, an empty one = nothing on it.
+        // Muzzle slot left empty: silencer, boost and brake change damage or recoil, that is a matter of taste
+        private const string Laser = "weapon.mod.lasersight", Holo = "weapon.mod.holosight", Simple = "weapon.mod.simplesight", Overdrive = "weapon.mod.gascompressionovedrive",
+            Full = Holo + " " + Laser + " weapon.mod.extendedmags|" + Simple + " " + Laser + " weapon.mod.extendedmags|" + Holo + " weapon.mod.extendedmags|" + Simple + " " + Laser + "|" + Holo + " " + Laser,
+            Sight = Holo + " " + Laser + "|" + Simple + " " + Laser + "|" + Laser,
+            Plain = "|||" + Overdrive + "|" + Overdrive + "|" + Holo,      // Thompson and SAR: mostly iron sights
+            Bare = "|||" + Overdrive;                                     // small guns; nothing fits on the MP5 besides sights
 
         private static readonly Weapon[] Weapons =
         {
             W("ak", "AK", "rifle.ak", "ammo.rifle", 128, Full, "metal"), W("lr", "LR-300", "rifle.lr300", "ammo.rifle", 128, Full, "metal"),
-            W("m39", "M39", "rifle.m39", "ammo.rifle", 128, Full, "metal"), W("sar", "SAR", "rifle.semiauto", "ammo.rifle", 128, Full, "roadsign"),
+            W("m39", "M39", "rifle.m39", "ammo.rifle", 128, Full, "metal"), W("sar", "SAR", "rifle.semiauto", "ammo.rifle", 128, Plain, "roadsign"),
             W("bolt", "Bolt", "rifle.bolt", "ammo.rifle", 64, Scoped, "metal"), W("l96", "L96", "rifle.l96", "ammo.rifle", 64, Scoped + " weapon.mod.extendedmags", "metal"),
-            W("m249", "M249", "lmg.m249", "ammo.rifle", 256, Auto, "metal"), W("hmlmg", "HMLMG", "hmlmg", "ammo.rifle", 256, Auto, "metal"),
-            W("mp5", "MP5", "smg.mp5", "ammo.pistol", 128, Full, "metal"), W("thompson", "Thompson", "smg.thompson", "ammo.pistol", 128, Full, "roadsign"),
-            W("csmg", "Custom SMG", "smg.2", "ammo.pistol", 128, Full, "roadsign"), W("python", "Python", "pistol.python", "ammo.pistol", 64, Auto, "roadsign"),
-            W("revolver", "Revolver", "pistol.revolver", "ammo.pistol", 64, "", "wood"), W("p2", "Semi pistol", "pistol.semiauto", "ammo.pistol", 128, Full, "roadsign"),
-            W("m92", "M92", "pistol.m92", "ammo.pistol", 128, Full, "roadsign"), W("pump", "Pump", "shotgun.pump", "ammo.shotgun", 64, Auto, "roadsign"),
-            W("spas", "Spas-12", "shotgun.spas12", "ammo.shotgun", 64, Auto, "metal"), W("db", "Double barrel", "shotgun.double", "ammo.shotgun", 64, Laser, "roadsign"),
+            W("m249", "M249", "lmg.m249", "ammo.rifle", 256, Sight, "metal"), W("hmlmg", "HMLMG", "hmlmg", "ammo.rifle", 256, Sight, "metal"),
+            W("mp5", "MP5", "smg.mp5", "ammo.pistol", 128, "", "metal"), W("thompson", "Thompson", "smg.thompson", "ammo.pistol", 128, Plain, "roadsign"),
+            W("csmg", "Custom SMG", "smg.2", "ammo.pistol", 128, Bare, "roadsign"), W("python", "Python", "pistol.python", "ammo.pistol", 64, Sight, "roadsign"),
+            W("revolver", "Revolver", "pistol.revolver", "ammo.pistol", 64, "", "wood"), W("p2", "Semi pistol", "pistol.semiauto", "ammo.pistol", 128, Bare, "roadsign"),
+            W("m92", "M92", "pistol.m92", "ammo.pistol", 128, Bare, "roadsign"), W("pump", "Pump", "shotgun.pump", "ammo.shotgun", 64, Sight, "roadsign"),
+            W("spas", "Spas-12", "shotgun.spas12", "ammo.shotgun", 64, Sight, "metal"), W("db", "Double barrel", "shotgun.double", "ammo.shotgun", 64, Laser, "roadsign"),
             W("crossbow", "Crossbow", "crossbow", "arrow.wooden", 64, "weapon.mod.simplesight", "wood"), W("bow", "Bow", "bow.hunting", "arrow.wooden", 64, "", "wood"),
             W("sks", "SKS", "rifle.sks", "ammo.rifle", 128, Full, "metal"), W("m16", "M16A2", "m16a2", "ammo.rifle", 128, Full, "metal"),
-            W("uzi", "Uzi", "smg.uzi", "ammo.pistol", 128, Full, "roadsign"), W("p17", "Prototype 17", "pistol.prototype17", "ammo.pistol", 128, Full, "roadsign"),
-            W("hc", "HC revolver", "revolver.hc", "ammo.pistol", 64, Auto, "roadsign"), W("m4", "M4 Shotgun", "shotgun.m4", "ammo.shotgun", 64, Full, "metal"),
+            W("uzi", "Uzi", "smg.uzi", "ammo.pistol", 128, Bare, "roadsign"), W("p17", "Prototype 17", "pistol.prototype17", "ammo.pistol", 128, "", "roadsign"),
+            W("hc", "HC revolver", "revolver.hc", "ammo.pistol", 64, Sight, "roadsign"), W("m4", "M4 Shotgun", "shotgun.m4", "ammo.shotgun", 64, Full, "metal"),
             W("compound", "Compound", "bow.compound", "arrow.wooden", 64, "", "wood"),
             W("nailgun", "Nailgun", "pistol.nailgun", "ammo.nailgun.nails", 128, "", "wood", true), W("waterpipe", "Waterpipe", "shotgun.waterpipe", "ammo.handmade.shell", 64, Laser, "wood", true),
         };
+
+        private const string Shield = "metal.shield";
 
         private static readonly Weapon[] RoomWeapons = Weapons.Where(w => !w.Extra).ToArray();
 
@@ -162,7 +168,13 @@ namespace Oxide.Plugins
             new Mode { Key = "facecheck", Name = "Facecheck", Desc = "1v1 in a tiny box: fights at arm's length", Pvp = true, Duel = true, Max = 2, Limit = 7 },
             new Mode { Key = "gungame", Name = "Gungame", Desc = "Every kill gives the next weapon, the knife wins", Pvp = true, Max = 10, Limit = 0 },
             new Mode { Key = "build", Name = "Build", Desc = "Creative building on flat ground, no damage", Max = 8, Limit = 0 },
+            new Mode { Key = "raid", Name = "Raid", Desc = "Two teams, two bases: prepare, then raid", Teams = true, Max = 16, Limit = 0 },
         };
+
+        private static bool Raids(Room room) => room.ModeKey == "raid";
+
+        // free building, flying and items: build rooms, and raid rooms while they prepare
+        private static bool Builds(Room room) => room.ModeKey == "build" || Raids(room) && room.Phase == "prep";
 
         private static Mode ModeOf(string key) => Modes.FirstOrDefault(m => m.Key == key) ?? Modes[0];
 
@@ -219,6 +231,9 @@ namespace Oxide.Plugins
             public readonly HashSet<ulong> Out = new HashSet<ulong>();      // died in this round
             public readonly Dictionary<ulong, int[]> Seats = new Dictionary<ulong, int[]>();     // a match: side and rating of everybody who started, also of who left
             public readonly Dictionary<ulong, Spot> Spots = new Dictionary<ulong, Spot>();       // a match: where everybody starts
+            public readonly Dictionary<ulong, int> Left = new Dictionary<ulong, int>();          // health everybody had when the round ended
+            public readonly Dictionary<string, string> Rolled = new Dictionary<string, string>();   // weapon -> attachments of this round
+            public string Phase = "prep", Code = "";                                              // raid: prep, raid or over; a code = private
             public readonly List<BaseEntity> Placed = new List<BaseEntity>();                    // walls the players put up
             public Mode Mode => ModeOf(ModeKey);
         }
@@ -236,6 +251,7 @@ namespace Oxide.Plugins
         private void JoinNumber(BasePlayer player, int n)
         {
             if (n < 1 || n > _rooms.Count || _rooms[n - 1].Players.Count == 0 || _rooms[n - 1].Match != null) Refuse(player, "There is no room " + n + ".");
+            else if (_rooms[n - 1].Code != "" && !_rooms[n - 1].Players.Contains(player.userID)) Refuse(player, "Room " + n + " is private, you need its code.");
             else JoinRoom(player, _rooms[n - 1]);
         }
         private readonly Dictionary<ulong, Room> _roomOf = new Dictionary<ulong, Room>();
@@ -270,19 +286,20 @@ namespace Oxide.Plugins
 
         private class Playlist { public string Key, Name, Desc, Icon, Item; public string[] Pool; public bool SoloOnly; }
 
-        // what people really play: "a+b" = both weapons, the first one in hand
-        private static readonly string[] Primitive = { "crossbow+nailgun", "bow+nailgun", "compound+nailgun", "crossbow+revolver", "crossbow+waterpipe", "crossbow", "bow", "revolver" };
-        private static readonly string[] Tier2 = { "thompson", "csmg", "sar", "python", "p2", "sar+python", "pump+python" };          // workbench level 2
-        private static readonly string[] Tier3 = { "ak", "lr", "m16", "m39", "sks", "m249", "hmlmg", "mp5", "bolt+thompson", "l96+mp5", "spas+thompson", "m4+mp5" };
+        // one main weapon each; only the bolt action rifles come with a second one for close range ("a+b", the first one in hand)
+        private static readonly string[] Primitive = { "crossbow", "bow", "compound", "nailgun", "waterpipe", "revolver" };
+        // workbench level 2; listed twice = drawn twice as often. "shield" is worn, the gun stays the only weapon
+        private static readonly string[] Tier2 = { "thompson", "thompson", "sar", "sar", "csmg", "pump", "python", "p2", "uzi+shield", "p2+shield", "python+shield", "hc+shield" };
+        private static readonly string[] Tier3 = { "ak", "lr", "m16", "m39", "sks", "m249", "hmlmg", "mp5", "spas", "m4", "bolt+mp5", "l96+ak" };
         private static readonly string[] Close = { "ak", "lr", "mp5", "thompson", "csmg", "python", "p2", "pump", "spas", "m4", "db" };
 
         private static readonly Playlist[] Playlists =
         {
-            new Playlist { Key = "any", Name = "Any weapon", Desc = "One random kit out of everything", Icon = "dices", Item = "rifle.lr300", Pool = Primitive.Concat(Tier2).Concat(Tier3).ToArray() },
+            new Playlist { Key = "any", Name = "Any weapon", Desc = "One random kit out of everything", Icon = "dices", Item = "rifle.lr300", Pool = Primitive.Concat(Tier2).Concat(Tier2).Concat(Tier3).ToArray() },
             new Playlist { Key = "ak", Name = "AK only", Desc = "Assault rifle and full metal", Icon = "crosshair", Item = "rifle.ak", Pool = new[] { "ak" } },
             new Playlist { Key = "t3", Name = "Tier 3", Desc = "Guns from workbench level 3", Icon = "crown", Item = "rifle.bolt", Pool = Tier3 },
             new Playlist { Key = "t2", Name = "Tier 2", Desc = "Guns from workbench level 2", Icon = "target", Item = "smg.thompson", Pool = Tier2 },
-            new Playlist { Key = "prim", Name = "Primitive", Desc = "Crossbow and nailgun, bow, revolver", Icon = "leaf", Item = "bow.hunting", Pool = Primitive },
+            new Playlist { Key = "prim", Name = "Primitive", Desc = "Crossbow, bow, nailgun, revolver", Icon = "leaf", Item = "bow.hunting", Pool = Primitive },
             new Playlist { Key = "facecheck", Name = "Facecheck", Desc = "Tiny box, shortest fights", Icon = "shield", Item = "shotgun.pump", Pool = Close, SoloOnly = true },
         };
 
@@ -292,7 +309,6 @@ namespace Oxide.Plugins
         private readonly Dictionary<ulong, int> _teamSize = new Dictionary<ulong, int>();
 
         private readonly Dictionary<ulong, int[]> _run = new Dictionary<ulong, int[]>();        // won and lost rounds since the search began
-        private readonly Dictionary<ulong, Room> _last = new Dictionary<ulong, Room>();          // the match before
         private readonly Dictionary<ulong, BasePlayer> _bots = new Dictionary<ulong, BasePlayer>();   // filled by the self-check only
 
         private BasePlayer Find(ulong id) { BasePlayer bot; return _bots.TryGetValue(id, out bot) ? bot : BasePlayer.FindByID(id); }
@@ -331,21 +347,12 @@ namespace Oxide.Plugins
                 int need = group.Key.Size * 2;
                 while (waiting.Count >= need)
                 {
-                    // whoever waits longest is in, the others are drawn
-                    var drawn = waiting.Skip(1).OrderBy(_ => UnityEngine.Random.value).Take(need - 1).Concat(waiting.Take(1)).ToList();
-                    // nobody else is free but others are about to be: give them a moment instead of the same fight again
-                    if (waiting.Count == need && Time.realtimeSinceStartup - drawn.Min(t => t.Since) < Patience && SameFight(drawn) &&
-                        _rooms.Any(x => x.Match == group.Key.List && x.Max == need && x.Players.Count > 0 && !x.Over)) break;
+                    // in the order of the queue: the winners of the last round stand in front, then whoever waits longest
+                    var drawn = waiting.Take(need).ToList();
                     if (!StartMatch(group.Key.List, group.Key.Size, drawn.Select(t => Find(t.Id)).ToList())) break;       // no arena free: keep waiting
                     waiting.RemoveAll(drawn.Contains);
                 }
             }
-        }
-
-        private bool SameFight(List<Ticket> tickets)
-        {
-            Room last;
-            return _last.TryGetValue(tickets[0].Id, out last) && tickets.All(t => _last.ContainsKey(t.Id) && _last[t.Id] == last);
         }
 
         private bool StartMatch(Playlist list, int size, List<BasePlayer> players)
@@ -378,7 +385,6 @@ namespace Oxide.Plugins
                 _roomOf[players[i].userID] = room;
                 room.Team[players[i].userID] = i / size;
                 room.Seats[players[i].userID] = new[] { i / size, StatsOf(players[i]).Elo };
-                _last[players[i].userID] = room;
                 SetBuffs(players[i], false);
                 ClearLobbyKit(players[i]);
                 UiKit.Close(players[i]);
@@ -434,6 +440,7 @@ namespace Oxide.Plugins
                 t.Destroy();
                 room.Paused = false;
                 foreach (var p in players) KeepLayout(p);
+                foreach (var p in players) DrawTools(p, room);       // too late to change the loadout
                 timer.Once(0.8f, () => { foreach (var p in players) if (p != null) UiKit.Hide(p, CountUi); });
             });
         }
@@ -476,16 +483,23 @@ namespace Oxide.Plugins
                     if (p != null && p.IsConnected) Reply(p, own == null ? "Draw. Next match is coming." : (winners.Contains(id) ? "You won" : "You lost") + own[id] + ". Next match is coming.", "trophy", winners.Contains(id) ? UiKit.Success : UiKit.Pvp);
                 }
                 room.Over = room.Paused = true;
+                KeepHealth(room);
                 timer.Once(RoundPause, () => NextMatch(room, winners));
                 return;
             }
         }
 
-        // straight on: everybody is in the queue again, behind whoever waited longer, the winner before the loser
+        // straight on: the winner stays and is first in the queue, the loser goes to its end. With three players
+        // the winner so meets the two others in turn until somebody beats them
         private void NextMatch(Room room, List<ulong> winners)
         {
+            int front = 0;
             foreach (var id in room.Players.OrderBy(id => winners.Contains(id) ? 0 : 1).ToList())
-                if (Find(id) != null && _queue.All(t => t.Id != id)) _queue.Add(new Ticket { Id = id, List = room.Match, Size = room.Max / 2 });
+            {
+                if (Find(id) == null || _queue.Any(t => t.Id == id)) continue;
+                var ticket = new Ticket { Id = id, List = room.Match, Size = room.Max / 2 };
+                if (winners.Contains(id)) _queue.Insert(front++, ticket); else _queue.Add(ticket);
+            }
             MakeMatches();
             // no opponent yet: wait in the lobby, the search goes on
             foreach (var id in room.Players.ToList()) { var p = Find(id); if (p != null) LeaveRoom(p, true); }
@@ -524,8 +538,7 @@ namespace Oxide.Plugins
         {
             _stats = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Stats>>("Lobby_Stats") ?? new Dictionary<ulong, Stats>();
             _layouts = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Dictionary<string, List<Slot>>>>("Lobby_Layouts") ?? _layouts;
-            // CanNetworkTo runs for every entity sent to every player (a teleport sends thousands): only hook it while someone is solo
-            Unsubscribe(nameof(CanNetworkTo));
+            _kits = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, List<KitItem>>>("Lobby_Kits") ?? _kits;
         }
 
         private void OnServerInitialized()
@@ -560,6 +573,8 @@ namespace Oxide.Plugins
                 UiKit.Close(player);
                 UiKit.Hide(player, HudUi);
                 UiKit.Hide(player, VersusUi);
+                UiKit.Hide(player, FoesUi);
+                UiKit.Hide(player, ToolsUi);
             }
             foreach (var id in _solo.ToList()) { var p = BasePlayer.FindByID(id); if (p != null) SetSolo(p, false); }
             UiKit.Navigation = new UiKit.NavItem[0];
@@ -720,6 +735,7 @@ namespace Oxide.Plugins
         private static bool Fits(Mode mode, Arena a)
         {
             if (mode.Key == "build") return a.Build;
+            if (mode.Key == "raid") return a.Build && !a.Lazy && a.Category == "Biome";      // the flat islands
             if (a.Build) return false;
             if (mode.Key == "facecheck") return a.Group == "facecheck";
             if (a.Group == "facecheck") return false;
@@ -768,7 +784,11 @@ namespace Oxide.Plugins
         {
             // the body still lies where the player logged out, maybe in an arena: move it before the world loads around it
             if (_lobbySpawn != null && player.IsSleeping() && !player.IsDead()) Teleport(player, _lobbySpawn);
-            NextTick(() => Welcome(player));
+            NextTick(() =>
+            {
+                if (player != null && player.IsConnected && player.IsDead()) player.Respawn();      // the old body is gone: no death screen
+                Welcome(player);
+            });
         }
 
         // whoever joins starts on the platform with the full lobby inventory; rooms end when their players disconnect
@@ -840,8 +860,9 @@ namespace Oxide.Plugins
 
         private const int MainSlots = 24;   // what the client shows; ammo sits in the slots after these
 
-        private static void GiveLobbyKit(BasePlayer player)
+        private void GiveLobbyKit(BasePlayer player)
         {
+            StopEditing(player);
             var inv = player.inventory;
             inv.Strip();
             inv.containerMain.capacity = MainSlots + LobbyAmmo.Length;
@@ -856,8 +877,9 @@ namespace Oxide.Plugins
             player.SendNetworkUpdate();
         }
 
-        private static void ClearLobbyKit(BasePlayer player)
+        private void ClearLobbyKit(BasePlayer player)
         {
+            StopEditing(player);
             player.inventory.Strip();
             player.inventory.containerMain.capacity = MainSlots;
         }
@@ -893,60 +915,22 @@ namespace Oxide.Plugins
         }
 
         // middle mouse: lobby menu, inside a room the room window; hammer, building plan and named tools keep their own menus
-        // ---------- solo: alone in the lobby, other players and their items are not sent to you, nor you to them ----------
+        // ---------- solo: alone in the lobby. LobbyTargets does it: own targets, nothing seen or heard of the others ----------
 
+        [PluginReference] private Plugin LobbyTargets;
         private readonly HashSet<ulong> _solo = new HashSet<ulong>();
 
         private static bool RealPlayer(BasePlayer p) => p != null && !p.IsNpc && !p.IsBot;
 
-        private bool Hidden(BasePlayer viewer, BasePlayer other) =>
-            viewer != other && RealPlayer(viewer) && RealPlayer(other) && (_solo.Contains(viewer.userID) || _solo.Contains(other.userID));
-
-        private object CanNetworkTo(BaseNetworkable entity, BasePlayer target)
-        {
-            if (_solo.Count == 0 || target == null) return null;
-            var be = entity as BaseEntity;
-            var owner = entity as BasePlayer ?? (be != null ? be.GetParentEntity() as BasePlayer : null);
-            return owner != null && Hidden(target, owner) ? (object)false : null;
-        }
 
         private void SetSolo(BasePlayer player, bool on)
         {
             if (on == _solo.Contains(player.userID)) return;
-            var others = BasePlayer.activePlayerList.Where(o => o != player && RealPlayer(o)).ToList();
-            if (on)
-            {
-                _solo.Add(player.userID);
-                if (_solo.Count == 1) Subscribe(nameof(CanNetworkTo));
-                // take what is already on the clients away: the others from this player, this player from the others
-                var mine = new List<Network.Connection> { player.net.connection };
-                foreach (var o in others)
-                {
-                    if (o.net?.connection == null) continue;
-                    Leave(o, mine);
-                    Leave(player, new List<Network.Connection> { o.net.connection });
-                }
-            }
-            else
-            {
-                _solo.Remove(player.userID);
-                if (_solo.Count == 0) Unsubscribe(nameof(CanNetworkTo));
-                foreach (var o in others) Resend(o);
-                Resend(player);
-            }
+            if (!on) { _solo.Remove(player.userID); LobbyTargets?.Call("SoloEnd", (ulong)player.userID); }
+            else if (LobbyTargets?.Call("SoloStart", player) != null) _solo.Add(player.userID);
         }
 
-        private static void Leave(BasePlayer body, List<Network.Connection> from)
-        {
-            foreach (var child in body.children.ToList()) child.OnNetworkSubscribersLeave(from);
-            body.OnNetworkSubscribersLeave(from);
-        }
-
-        private static void Resend(BasePlayer body)
-        {
-            body.SendNetworkUpdateImmediate();
-            foreach (var child in body.children) child.SendNetworkUpdateImmediate();
-        }
+        private List<ulong> SoloPlayers() => _solo.ToList();      // LobbyTargets asks after a reload
 
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
@@ -960,14 +944,26 @@ namespace Oxide.Plugins
 
         private void OnPlayerDisconnected(BasePlayer player, string reason)
         {
+            NextTick(() => RemoveBody(player));      // first: an error in the tidying below must not leave the body lying
+            SetSolo(player, false);
             if (_roomOf.ContainsKey(player.userID)) LeaveRoom(player, false);
             _greeted.Remove(player.userID);
-            if (_solo.Remove(player.userID) && _solo.Count == 0) Unsubscribe(nameof(CanNetworkTo));
             _queue.RemoveAll(t => t.Id == player.userID);
             _run.Remove(player.userID);
             _kitOf.Remove(player.userID);
             RefreshPages();
-            NextTick(() => RemoveBody(player));      // the game lays it down right after this hook
+        }
+
+        // everything that lays a body down comes through here, whatever the reason: offline it goes away, online it gets up by itself
+        private void OnPlayerSleep(BasePlayer player)
+        {
+            if (!RealPlayer(player)) return;
+            NextTick(() =>
+            {
+                if (player == null || player.IsDestroyed) return;
+                if (player.IsConnected) StandUp(player);
+                else RemoveBody(player);
+            });
         }
 
         // who is offline leaves no sleeping body behind: coming back means a new body on the lobby platform anyway
@@ -1003,15 +999,17 @@ namespace Oxide.Plugins
                 if (arena == null) { Refuse(player, "No matching arena is free right now."); return false; }
                 room.ArenaKey = arena.Key;
                 ResetScores(room);
+                if (Raids(room)) RaidSim?.Call("RaidOpen", room.Id, arena.Center, PlotHalf);
             }
             SetSolo(player, false);
             _queue.RemoveAll(t => t.Id == player.userID);
             room.Players.Add(player.userID);
             _roomOf[player.userID] = room;
             if (room.Mode.Teams) room.Team[player.userID] = room.Team.Count(t => t.Value == 0) <= room.Team.Count(t => t.Value == 1) ? 0 : 1;
-            SetBuffs(player, room.Mode.Key == "build");
+            SetBuffs(player, Builds(room));
             ClearLobbyKit(player);
             Broadcast(room, UiKit.Plain(player.displayName) + " joined room " + room.Id, "circle-check", UiKit.Success);
+            if (Raids(room)) RaidSim?.Call("RaidJoined", room.Id, player);
             PutIntoArena(player, room);
             FlyRights(room);
             if (room.Owner == player.userID) OpenRoom(player);
@@ -1037,6 +1035,11 @@ namespace Oxide.Plugins
             SetBuffs(player, player.IsAdmin ? (object)null : false);
             UiKit.Close(player);
             UiKit.Hide(player, CountUi);
+            if (Raids(room))
+            {
+                RaidSim?.Call("RaidLeft", room.Id, player);
+                if (room.Players.Count == 0) RaidSim?.Call("RaidClose", room.Id);
+            }
             if (room.Players.Count == 0) { ClearWalls(room); room.Owner = 0; room.ArenaKey = null; ResetScores(room); }
             else if (room.Match != null) CheckRound(room, player, null);
             else if (room.Owner == player.userID)
@@ -1076,6 +1079,8 @@ namespace Oxide.Plugins
         {
             var arena = ArenaOf(room);
             if (arena == null) return _lobbySpawn;
+            var at = Raids(room) ? RaidSim?.Call("RaidSpawn", room.Id, player) as object[] : null;
+            if (at != null) return new Spot { Pos = (Vector3)at[0], Yaw = (float)at[1] };
             EnsureSpawns(arena);
             var mode = room.Mode;
             LookAround(arena);
@@ -1188,7 +1193,7 @@ namespace Oxide.Plugins
             Teleport(player, spot);
             Heal(player);
             if (room.Mode.Pvp) GiveKit(player, room);
-            else if (room.Mode.Key == "build") GiveBuildStock(player);
+            else if (Builds(room)) GiveBuildStock(player);
         }
 
         // build rooms craft for free (AdminChatCommands), but the quick craft menu only offers what the
@@ -1217,7 +1222,7 @@ namespace Oxide.Plugins
             if (arg?.cmd == null || arg.cmd.FullName != "vehicle.swapseats") return null;
             var player = arg.Player();
             Room room;
-            if (player == null || player.IsDead() || player.isMounted || !_roomOf.TryGetValue(player.userID, out room) || room.ModeKey != "build") return null;
+            if (player == null || player.IsDead() || player.isMounted || !_roomOf.TryGetValue(player.userID, out room) || !Builds(room)) return null;
             player.SendConsoleCommand("noclip");
             return true;
         }
@@ -1233,7 +1238,7 @@ namespace Oxide.Plugins
             if (name != "inventory.giveid" && name != "inventory.give" && name != "inventory.givearm") return null;
             var player = arg.Player();
             Room room;
-            if (player == null || player.IsAdmin || player.IsDead() || !_roomOf.TryGetValue(player.userID, out room) || room.ModeKey != "build") return null;
+            if (player == null || player.IsAdmin || player.IsDead() || !_roomOf.TryGetValue(player.userID, out room) || !Builds(room)) return null;
             var def = name == "inventory.give" ? ItemManager.FindItemDefinition(arg.GetString(0)) : ItemManager.FindItemDefinition(arg.GetInt(0));
             if (def == null) return true;
             if (def.shortname == "supply.signal") { Refuse(player, "No supply signals in a build room."); return true; }
@@ -1251,7 +1256,7 @@ namespace Oxide.Plugins
             foreach (var id in room.Players)
             {
                 var p = BasePlayer.FindByID(id);
-                if (p != null) Fly(p, room.Mode.Key == "build");
+                if (p != null) Fly(p, Builds(room));
             }
         }
 
@@ -1261,7 +1266,7 @@ namespace Oxide.Plugins
             if (!on && player.IsFlying) player.SendConsoleCommand("noclip");      // nobody takes it along into a fight
             player.SetPlayerFlag(BasePlayer.PlayerFlags.IsDeveloper, on);
             player.SendNetworkUpdateImmediate();
-            if (on) Reply(player, "Build room: press X to fly, F1 for items.", "crown", UiKit.Warn);
+            if (on) Reply(player, "Press X to fly, F1 for items.", "crown", UiKit.Warn);
         }
 
         private object OnPlayerRespawn(BasePlayer player)
@@ -1279,7 +1284,8 @@ namespace Oxide.Plugins
             StandUp(player);
             if (!_roomOf.TryGetValue(player.userID, out room) || room.Out.Contains(player.userID)) GiveLobbyKit(player);     // out of the round: train until it ends
             else if (room.Mode.Pvp) GiveKit(player, room);
-            else if (room.Mode.Key == "build") GiveBuildStock(player);
+            else if (Builds(room)) GiveBuildStock(player);
+            else player.inventory.Strip();      // a raid: only what is in the base
         }
 
         // the game lets everybody sleep after a respawn until they press a key; here they get up as soon as the world is there
@@ -1289,7 +1295,7 @@ namespace Oxide.Plugins
             Timer t = null;
             t = timer.Every(0.1f, () =>
             {
-                if (player == null || !player.IsConnected || player.IsDead() || !player.IsSleeping() || ++tries > 100) { t.Destroy(); return; }
+                if (player == null || !player.IsConnected || player.IsDead() || !player.IsSleeping() || ++tries > 600) { t.Destroy(); return; }
                 if (!player.IsReceivingSnapshot) player.EndSleeping();
             });
         }
@@ -1315,11 +1321,24 @@ namespace Oxide.Plugins
             player.SendNetworkUpdate();
         }
 
+        // a duel or match: the same attachments for everybody until the next round; otherwise new ones at every spawn
+        private static string Roll(Room room, Weapon w)
+        {
+            string mods;
+            if (room.Rolled.TryGetValue(w.Key, out mods)) return mods;
+            var all = w.Mods.Split('|');
+            mods = all[UnityEngine.Random.Range(0, all.Length)];
+            if (room.Mode.Duel || room.Match != null) room.Rolled[w.Key] = mods;
+            return mods;
+        }
+
         private void GiveKit(BasePlayer player, Room room)
         {
             player.inventory.Strip();
             var kit = KitOf(room, player.userID);
             string key = kit.Guns[UnityEngine.Random.Range(0, kit.Guns.Count)];
+            List<KitItem> edited;
+            if (room.Match != null && _kits.TryGetValue(key, out edited)) { GiveEdited(player, room, key, edited); return; }
             string wears = kit.Armor != "auto" ? kit.Armor : room.ModeKey == "gungame" ? "roadsign" : ArmorFor(key);
             if (room.ModeKey == "gungame")
             {
@@ -1330,9 +1349,10 @@ namespace Oxide.Plugins
             if (key == "knife") Give(player, "knife.combat", 1, player.inventory.containerBelt);
             else foreach (var part in key.Split('+'))
             {
+                if (part == "shield") { Wear(player, Shield); continue; }
                 var w = Weapons.FirstOrDefault(x => x.Key == part) ?? Weapons[0];
                 string ammo = AmmoFor(w.Ammo, kit.Ammo);
-                var gun = Gun(new[] { w.Item, kit.Mods ? w.Mods : "" });
+                var gun = Gun(new[] { w.Item, kit.Mods ? Roll(room, w) : "" });
                 var magazine = (gun?.GetHeldEntity() as BaseProjectile)?.primaryMagazine;
                 if (magazine != null) magazine.ammoType = ItemManager.FindItemDefinition(ammo) ?? magazine.ammoType;
                 if (gun != null && !gun.MoveToContainer(player.inventory.containerBelt)) gun.Remove();
@@ -1382,6 +1402,163 @@ namespace Oxide.Plugins
             Dictionary<string, List<Slot>> own;
             if (!_layouts.TryGetValue(player.userID, out own)) _layouts[player.userID] = own = new Dictionary<string, List<Slot>>();
             own[kit] = Carried(player).Select(i => new Slot { Item = (i.info.isRedirectOf ?? i.info).shortname, Amount = i.amount, Pos = i.position, Belt = i.parent == player.inventory.containerBelt }).ToList();
+        }
+
+        // ---------- loadouts: every kit of the matchmaking can be arranged in the lobby, admins change what is in it ----------
+
+        private class KitItem { public string Item, Mods, Ammo; public int Amount, Box, Pos; }      // Box: 0 belt, 1 inventory, 2 worn. Mods null: rolled as usual
+
+        private Dictionary<string, List<KitItem>> _kits = new Dictionary<string, List<KitItem>>();           // changed by an admin: kit -> everything in it
+        private readonly Dictionary<ulong, Room> _loadout = new Dictionary<ulong, Room>();                    // who arranges a kit in the lobby, with a room that stands for the match
+
+        private static ItemContainer BoxOf(BasePlayer player, int box) => box == 0 ? player.inventory.containerBelt : box == 1 ? player.inventory.containerMain : player.inventory.containerWear;
+
+        private static string ModsOf(Item item) => item.contents == null ? "" : string.Join(" ", item.contents.itemList.Select(i => i.info.shortname));
+
+        private void GiveEdited(BasePlayer player, Room room, string key, List<KitItem> edited)
+        {
+            var arena = ArenaOf(room);
+            foreach (var k in edited)
+            {
+                if (arena?.Group == "facecheck" && (k.Item.StartsWith("wall.external") || k.Item.StartsWith("barricade."))) continue;
+                var w = Weapons.FirstOrDefault(x => x.Item == k.Item);
+                string name = k.Box == 2 ? Clothes(new Armor { Items = new[] { k.Item } }, arena)[0] : k.Item;
+                var item = Gun(new[] { name, k.Mods ?? (w != null ? Roll(room, w) : "") });
+                if (item == null) continue;
+                var magazine = (item.GetHeldEntity() as BaseProjectile)?.primaryMagazine;
+                if (magazine != null && k.Ammo != null) magazine.ammoType = ItemManager.FindItemDefinition(k.Ammo) ?? magazine.ammoType;
+                item.amount = Mathf.Max(1, k.Amount);
+                if (!item.MoveToContainer(BoxOf(player, k.Box), k.Pos, false) && !item.MoveToContainer(player.inventory.containerMain)) item.Remove();
+            }
+            if (room.Mode.Teams) Wear(player, TeamOf(room, player.userID) == 1 ? "hat.cap" : "hat.beenie");
+            Arrange(player);
+        }
+
+        private static List<KitItem> KitFrom(BasePlayer player, Room room)
+        {
+            var list = new List<KitItem>();
+            for (int box = 0; box < 3; box++)
+                foreach (var item in BoxOf(player, box).itemList.OrderBy(i => i.position))
+                {
+                    var w = Weapons.FirstOrDefault(x => x.Item == item.info.shortname);
+                    string mods = ModsOf(item), rolled;
+                    // attachments nobody touched stay a matter of luck
+                    bool same = w != null && room.Rolled.TryGetValue(w.Key, out rolled) && new HashSet<string>(rolled.Split(' ')).SetEquals(mods.Split(' '));
+                    list.Add(new KitItem { Item = (item.info.isRedirectOf ?? item.info).shortname, Amount = item.amount, Box = box, Pos = item.position, Mods = same ? null : mods,
+                        Ammo = (item.GetHeldEntity() as BaseProjectile)?.primaryMagazine?.ammoType?.shortname });
+                }
+            return list;
+        }
+
+        private void StopEditing(BasePlayer player)
+        {
+            if (_loadout.Remove(player.userID)) UiKit.Hide(player, ToolsUi);
+        }
+
+        private void EditLoadout(BasePlayer player, string key)
+        {
+            if (_roomOf.ContainsKey(player.userID)) { Refuse(player, "Leave the room first."); return; }
+            if (Playlists.All(p => !p.Pool.Contains(key)) || player.IsDead()) return;
+            ClearLobbyKit(player);
+            var room = _loadout[player.userID] = new Room { ModeKey = "ranked", WeaponKey = key, Match = Playlists[0] };
+            GiveKit(player, room);
+            UiKit.Close(player);
+            DrawTools(player, null);
+            Reply(player, "Open the inventory and put everything where you want it, then save.", "info", UiKit.Build);
+        }
+
+        // save, reset, all (everybody gets it like this), normal (back to the built-in kit), done
+        private void LoadoutAction(BasePlayer player, string action)
+        {
+            Room room, edit;
+            _roomOf.TryGetValue(player.userID, out room);
+            bool editing = _loadout.TryGetValue(player.userID, out edit), start = room?.Match != null && room.Paused && !room.Over;
+            if (player.IsDead() || !editing && !start) { Refuse(player, "Only before the fight starts, or in the lobby."); return; }
+            string kit;
+            switch (action)
+            {
+                case "save":
+                    if (editing && _kitOf.TryGetValue(player.userID, out kit) && Sorted(kit) != KitText(player)) { Refuse(player, player.IsAdmin ? "The content is different. Use \"Save for everyone\"." : "Something is missing or split. Press reset and try again."); return; }
+                    KeepLayout(player);
+                    SaveStats();
+                    Reply(player, "Loadout saved, you get it like this from now on.", "check", UiKit.Success);
+                    return;
+                case "reset":
+                    Dictionary<string, List<Slot>> own;
+                    if (_layouts.TryGetValue(player.userID, out own) && _kitOf.TryGetValue(player.userID, out kit)) own.Remove(kit);
+                    GiveKit(player, editing ? edit : room);
+                    SaveStats();
+                    Reply(player, "Loadout reset.", "repeat");
+                    return;
+                case "all":
+                    if (!editing || !player.IsAdmin) return;
+                    _kits[edit.WeaponKey] = KitFrom(player, edit);
+                    break;
+                case "normal":
+                    if (!editing || !player.IsAdmin) return;
+                    _kits.Remove(edit.WeaponKey);
+                    GiveKit(player, edit);
+                    break;
+                case "done":
+                    if (editing) GiveLobbyKit(player);
+                    OpenMenu(player, "loadouts");
+                    return;
+                default: return;
+            }
+            Interface.Oxide.DataFileSystem.WriteObject("Lobby_Kits", _kits);
+            Reply(player, WeaponName(edit.WeaponKey) + (action == "all" ? ": everybody gets this kit from the next round on." : ": back to the built-in kit."), "check", UiKit.Success);
+        }
+
+        // what is in belt and inventory, however it is split and ordered
+        private static string KitText(BasePlayer player) => Sorted(string.Join(" ", Carried(player).Select(i => i.info.shortname + "*" + i.amount)));
+
+        private static string Sorted(string kit) => string.Join(" ", kit.Split(new[] { ' ' }, System.StringSplitOptions.RemoveEmptyEntries).Select(x => x.Split('*')).GroupBy(x => x[0]).OrderBy(g => g.Key)
+            .Select(g => g.Key + "*" + g.Sum(x => int.Parse(x[1]))));
+
+        // bottom left, usable while the inventory is open: leave, and before a fight or in the lobby the loadout
+        private void DrawTools(BasePlayer player, Room room)
+        {
+            Room edit;
+            bool editing = _loadout.TryGetValue(player.userID, out edit), start = room?.Match != null && room.Paused && !room.Over;
+            if (room == null && !editing) { UiKit.Hide(player, ToolsUi); return; }
+            bool admin = editing && player.IsAdmin;
+            float w = editing ? 396 : start ? 352 : 124, h = editing ? (admin ? 118 : 80) : 44;
+            UiKit.Panel(player, ToolsUi, "Overlay", 0f, 0f, 18, 18, w, h, false, ui =>
+            {
+                if (!editing)
+                {
+                    if (start)
+                    {
+                        ui.Primary(ui.Root, 8, 7, 130, 30, "Save loadout", "lobby.ui kit save", UiKit.Success, "check", 12);
+                        ui.Secondary(ui.Root, 144, 7, 92, 30, "Reset", "lobby.ui kit reset", "repeat", 12);
+                    }
+                    ui.Danger(ui.Root, w - 108, 7, 100, 30, "Leave", "lobby.ui leave");
+                    return;
+                }
+                ui.Text(ui.Root, 14, 8, 370, 22, "Loadout: " + WeaponName(edit.WeaponKey), 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Primary(ui.Root, 10, 40, 140, 30, "Save for me", "lobby.ui kit save", UiKit.Success, "check", 12);
+                ui.Secondary(ui.Root, 158, 40, 110, 30, "Reset", "lobby.ui kit reset", "repeat", 12);
+                ui.Secondary(ui.Root, 276, 40, 110, 30, "Done", "lobby.ui kit done", null, 12);
+                if (!admin) return;
+                ui.Primary(ui.Root, 10, 78, 200, 30, "Save for everyone", "lobby.ui kit all", UiKit.Warn, "users", 12);
+                ui.Secondary(ui.Root, 218, 78, 168, 30, "Built-in kit", "lobby.ui kit normal", null, 12);
+            });
+        }
+
+        private void DrawLoadouts(UiKit.Ui ui, BasePlayer player)
+        {
+            ui.Header("Loadouts", player.IsAdmin ? "Pick a kit and arrange it. As admin you also change what is in it, for everyone: drag items in from F1." : "Pick a kit, put everything where you want it and save. You get it like this in every match.", "lobby.ui tab match");
+            var keys = Playlists.SelectMany(p => p.Pool).Distinct().ToList();
+            const float w = 177, h = 112, gap = 14.75f;
+            string list = ui.Scroll(28, 80, 960, 432, (keys.Count + 4) / 5 * (h + gap) - gap);
+            for (int i = 0; i < keys.Count; i++)
+            {
+                var parts = keys[i].Split('+').Select(k => k == "shield" ? Shield : Weapons.First(x => x.Key == k).Item).ToList();
+                string card = ui.CardTap(list, i % 5 * (w + gap), i / 5 * (h + gap), w, h, "lobby.ui loadout " + keys[i]);
+                for (int n = 0; n < parts.Count; n++) ui.Item(card, parts[n], parts.Count == 1 ? 54 : 22 + n * 70, 8, 66);
+                ui.Text(card, 8, 76, w - 16, 18, WeaponName(keys[i]), 13, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+                if (_kits.ContainsKey(keys[i])) ui.Text(card, 8, 93, w - 16, 14, "Changed by an admin", 10, UiKit.Ink(UiKit.Warn), TextAnchor.MiddleCenter);
+            }
         }
 
         private void Arrange(BasePlayer player)
@@ -1457,6 +1634,7 @@ namespace Oxide.Plugins
                 Room room;
                 bool inRoom = _roomOf.TryGetValue(victim.userID, out room);
                 if (!inRoom) return true;   // the lobby is safe
+                if (Raids(room)) return RaidDamage(room, entity, info);
                 if (!room.Mode.Pvp || room.Paused) return true;
                 var attacker = info?.InitiatorPlayer;
                 if (attacker == null || attacker == victim) return null;   // falling, bleeding, own grenade
@@ -1467,6 +1645,8 @@ namespace Oxide.Plugins
                     room.Team[attacker.userID] == room.Team[victim.userID]) return true;
                 return null;
             }
+            foreach (var x in _rooms)
+                if (Raids(x) && x.Players.Count > 0 && Covers(ArenaOf(x), entity.transform.position)) return RaidDamage(x, entity, info);
             // buildings, barricades, doors, barrels: only builders may break things on their own plot, and fighters the walls they put up
             if (entity is DecayEntity)
             {
@@ -1480,6 +1660,15 @@ namespace Oxide.Plugins
                 return arena != null && Covers(arena, pos) ? null : (object)true;
             }
             return null;
+        }
+
+        // null = allowed. Nobody from outside takes part, the rest is up to RaidSim
+        private object RaidDamage(Room room, BaseCombatEntity victim, HitInfo info)
+        {
+            var attacker = info?.InitiatorPlayer;
+            Room other;
+            if (attacker != null && RealPlayer(attacker) && (!_roomOf.TryGetValue(attacker.userID, out other) || other != room)) return true;
+            return RaidSim == null ? true : RaidSim.Call("RaidDamage", room.Id, victim, info);
         }
 
         private static bool Covers(Arena a, Vector3 p) => a.Build && !a.Lazy ? InSquare(a, p, PlotHalf + 5f) : Vector3.Distance(p, a.Center) <= a.Radius + 5f;
@@ -1526,8 +1715,10 @@ namespace Oxide.Plugins
             if (!_roomOf.TryGetValue(player.userID, out room)) return player.IsAdmin ? null : (object)false;
             var arena = ArenaOf(room);
             var pos = target.entity != null ? target.entity.transform.position : target.position;
-            if (room.ModeKey != "build") return CanWall(room, prefab, pos) ? null : (object)false;
+            if (room.ModeKey != "build" && !Raids(room)) return CanWall(room, prefab, pos) ? null : (object)false;
             if (arena == null) return false;
+            // in the raid nobody builds, but ladders, barricades and bags from the boxes may be placed
+            if (Raids(room) && !Builds(room) && (room.Phase != "raid" || prefab.fullName.Contains("/building core/"))) { Refuse(player, "No building during the raid."); return false; }
             bool inside = arena.Lazy ? Vector3.Distance(arena.Center, pos) <= arena.Radius : InSquare(arena, pos, PlotHalf);
             if (inside) return null;
             Refuse(player, "You can only build on your own plot.");
@@ -1538,7 +1729,16 @@ namespace Oxide.Plugins
         {
             if (victim == null || victim.IsNpc || victim.IsBot) return;
             Room room;
-            if (!_roomOf.TryGetValue(victim.userID, out room) || !room.Mode.Pvp) return;
+            if (!_roomOf.TryGetValue(victim.userID, out room)) return;
+            if (Raids(room))
+            {
+                if (room.Phase != "raid") victim.inventory.Strip();      // in the raid the dead can be looted
+                var by = info?.InitiatorPlayer;
+                RaidSim?.Call("RaidDeath", room.Id, victim, by != null && by != victim && room.Players.Contains(by.userID) ? by : null);
+                timer.Once(RespawnDelay, () => { if (victim != null && victim.IsConnected && victim.IsDead() && _roomOf.ContainsKey(victim.userID)) victim.Respawn(); });
+                return;
+            }
+            if (!room.Mode.Pvp) return;
             victim.inventory.Strip();   // nothing to loot, nothing dropped
             var attacker = info?.InitiatorPlayer;
             Room other;
@@ -1549,6 +1749,8 @@ namespace Oxide.Plugins
             {
                 Count(room.Kills, attacker.userID);
                 StatsOf(attacker).Kills++;
+                // the chat stays readable on the death screen
+                victim.ChatMessage(UiKit.Plain(attacker.displayName) + " had " + Mathf.CeilToInt(attacker.health) + " HP left.");
                 if (room.Match == null) OnKill(room, attacker, victim);
             }
             else if (room.Mode.Duel && room.Match == null) OnKill(room, OpponentOf(room, victim), victim);
@@ -1575,6 +1777,8 @@ namespace Oxide.Plugins
             if (info.isHeadshot) s.Heads++;
         }
 
+        private static string Kd(Stats s) => (s.Kills / (float)Mathf.Max(1, s.Deaths)).ToString("0.00", CultureInfo.InvariantCulture);
+
         private static string HeadRate(Stats s) => s.Hits > 0 ? Mathf.RoundToInt(s.Heads * 100f / s.Hits) + "%" : "-";
 
         private static void Count(Dictionary<ulong, int> dict, ulong id)
@@ -1594,6 +1798,7 @@ namespace Oxide.Plugins
                 if (room.Players.IndexOf(killer.userID) % 2 == 0) room.ScoreA++; else room.ScoreB++;
                 int best = Mathf.Max(room.ScoreA, room.ScoreB);
                 room.Paused = true;
+                KeepHealth(room);
                 if (best >= room.Limit)
                 {
                     var own = Settle(new List<ulong> { killer.userID }, new List<ulong> { victim.userID }, room.ModeKey == "ranked");
@@ -1628,7 +1833,20 @@ namespace Oxide.Plugins
             if (room.Limit > 0 && kills >= room.Limit) EndMatch(room, UiKit.Plain(killer.displayName) + " wins with " + kills + " kills");
         }
 
-        private static string WeaponName(string key) => key == "knife" ? "Knife" : string.Join(" + ", key.Split('+').Select(k => Weapons.FirstOrDefault(w => w.Key == k)?.Name ?? k));
+        // what the others had left is only told when the round is over
+        private void KeepHealth(Room room)
+        {
+            room.Left.Clear();
+            foreach (var id in room.Seats.Count > 0 ? room.Seats.Keys.ToList() : room.Players)
+            {
+                var p = room.Out.Contains(id) || !room.Players.Contains(id) ? null : Find(id);
+                room.Left[id] = p == null || p.IsDead() ? 0 : Mathf.CeilToInt(p.health);
+            }
+        }
+
+        private static string HealthText(int hp) => hp > 0 ? hp + " HP left" : "Dead";
+
+        private static string WeaponName(string key) => key == "knife" ? "Knife" : string.Join(" + ", key.Split('+').Select(k => Weapons.FirstOrDefault(w => w.Key == k)?.Name ?? (k == "shield" ? "Shield" : k)));
 
         // counts the win and the loss; a rated fight also moves the rating, for teams by their average.
         // Returns what each of them reads, the own rating only
@@ -1661,6 +1879,8 @@ namespace Oxide.Plugins
         {
             if (room.Over) return;
             room.Paused = false;
+            room.Left.Clear();
+            room.Rolled.Clear();
             ClearWalls(room);
             room.Fresh = true;
             foreach (var id in room.Players.ToList())
@@ -1744,7 +1964,7 @@ namespace Oxide.Plugins
             foreach (var key in GungameOrder) if (key != "knife" && Weapons.All(w => w.Key != key)) problems.Add("gungame weapon " + key);
             foreach (var list in Playlists)
             {
-                foreach (var key in list.Pool.SelectMany(k => k.Split('+'))) if (Weapons.All(w => w.Key != key)) problems.Add("matchmaking weapon " + key);
+                foreach (var key in list.Pool.SelectMany(k => k.Split('+'))) if (key != "shield" && Weapons.All(w => w.Key != key)) problems.Add("matchmaking weapon " + key);
                 foreach (var size in list.SoloOnly ? new[] { 1 } : new[] { 1, 2 })
                 {
                     var mode = ModeOf(size > 1 ? "tdm" : list.Key == "facecheck" ? "facecheck" : "ranked");
@@ -1803,22 +2023,30 @@ namespace Oxide.Plugins
         // one kit on a bot: every attachment on the gun, magazine full, every piece of armour worn, belt in the right order
         private void TestKit(BasePlayer bot, string key, List<string> problems)
         {
-            GiveKit(bot, new Room { ModeKey = "ranked", WeaponKey = key });
+            int sets = key.Split('+').Max(k => Weapons.FirstOrDefault(w => w.Key == k)?.Mods.Split('|').Length ?? 1);
+            for (int i = 0; i < sets; i++) TestKit(bot, key, i, problems);
+        }
+
+        private void TestKit(BasePlayer bot, string key, int set, List<string> problems)
+        {
+            var room = new Room { ModeKey = "ranked", WeaponKey = key };
+            foreach (var w in Weapons) { var all = w.Mods.Split('|'); room.Rolled[w.Key] = all[set % all.Length]; }
+            GiveKit(bot, room);
             var inv = bot.inventory;
             var belt = inv.containerBelt.itemList.OrderBy(i => i.position).ToList();
-            var parts = key.Split('+').Select(k => Weapons.First(w => w.Key == k)).ToList();
+            var parts = key.Split('+').Where(k => k != "shield").Select(k => Weapons.First(w => w.Key == k)).ToList();
             var armor = Armors.First(a => a.Key == ArmorFor(key));
             for (int i = 0; i < parts.Count; i++)
             {
                 var gun = belt.Count > i && belt[i].info.shortname == parts[i].Item ? belt[i] : null;
-                var mods = parts[i].Mods.Split(new[] { ' ' }, System.StringSplitOptions.RemoveEmptyEntries);
+                var mods = room.Rolled[parts[i].Key].Split(new[] { ' ' }, System.StringSplitOptions.RemoveEmptyEntries);
                 if (gun == null) { problems.Add("kit " + key + ": " + parts[i].Name + " is not in slot " + (i + 1)); continue; }
                 foreach (var mod in mods) if (gun.contents == null || gun.contents.itemList.All(m => m.info.shortname != mod)) problems.Add("kit " + key + ": " + mod + " does not fit");
                 var magazine = (gun.GetHeldEntity() as BaseProjectile)?.primaryMagazine;
                 if (magazine != null && (magazine.contents != magazine.capacity || (mods.Contains("weapon.mod.extendedmags") && magazine.capacity <= magazine.definition.builtInSize))) problems.Add("kit " + key + ": magazine " + magazine.contents + " of " + magazine.capacity);
                 if (magazine != null && !inv.containerMain.itemList.Concat(belt).Any(a => a.info.shortname == parts[i].Ammo)) problems.Add("kit " + key + ": no ammo");
             }
-            foreach (var item in armor.Items) if (inv.containerWear.itemList.All(w => w.info.shortname != item)) problems.Add("kit " + key + ": " + item + " is not worn");
+            foreach (var item in key.EndsWith("+shield") ? armor.Items.Concat(new[] { Shield }) : armor.Items) if (inv.containerWear.itemList.All(w => w.info.shortname != item)) problems.Add("kit " + key + ": " + item + " is not worn");
             var pack = (armor.Supplies + " " + armor.Walls).Trim().Split(' ');
             for (int i = 0; i < pack.Length; i += 2)
             {
@@ -1853,6 +2081,20 @@ namespace Oxide.Plugins
             give("lr");
             if (order() != other) problems.Add("the order of one kit changes another one: " + order() + " instead of " + other);
             _layouts.Remove(bot.userID);
+            List<KitItem> before;
+            _kits.TryGetValue("ak", out before);
+            _kits.Remove("ak");
+            var edit = new Room { ModeKey = "ranked", WeaponKey = "ak", Match = Playlists[0] };
+            GiveKit(bot, edit);
+            belt.GetSlot(0).MoveToContainer(belt, 5, false);
+            Give(bot, "grenade.f1", 3, main);
+            string changed = order();
+            _kits["ak"] = KitFrom(bot, edit);
+            if (_kits["ak"].First(k => k.Item == "rifle.ak").Mods != null) problems.Add("changed kit: untouched attachments are not rolled any more");
+            int worn = bot.inventory.containerWear.itemList.Count;
+            GiveKit(bot, new Room { ModeKey = "ranked", WeaponKey = "ak", Match = Playlists[0] });
+            if (order() != changed || bot.inventory.containerWear.itemList.Count != worn) problems.Add("changed kit: " + order() + " instead of " + changed);
+            if (before == null) _kits.Remove("ak"); else _kits["ak"] = before;
             _kitOf.Remove(bot.userID);
             bot.inventory.Strip();
         }
@@ -1911,7 +2153,7 @@ namespace Oxide.Plugins
                     {
                         if (room.WeaponKey == kit) problems.Add(label + "same kit twice");
                         kit = room.WeaponKey;
-                        var items = kit.Split('+').Select(k => Weapons.First(w => w.Key == k).Item).ToList();
+                        var items = kit.Split('+').Where(k => k != "shield").Select(k => Weapons.First(w => w.Key == k).Item).ToList();
                         foreach (var bot in bots)
                         {
                             if (!bot.inventory.containerBelt.itemList.OrderBy(i => i.position).Select(i => i.info.shortname).Take(items.Count).SequenceEqual(items)) problems.Add(label + "player without " + WeaponName(kit));
@@ -1999,28 +2241,28 @@ namespace Oxide.Plugins
             }
         }
 
-        // four people, two fights: when the first one is over nobody gets the same opponent at once, when both are over everybody fights again
+        // three people: the winner plays on at once and meets the two others in turn
         private void TestDraw(List<BasePlayer> bots, List<string> problems)
         {
             var list = new Playlist { Key = "test", Name = "Test", Pool = new[] { Primitive[0], Primitive[1] } };
-            foreach (var bot in bots) { _last.Remove(bot.userID); _queue.Add(new Ticket { Id = bot.userID, List = list, Size = 1 }); }
+            foreach (var bot in bots.Take(3)) _queue.Add(new Ticket { Id = bot.userID, List = list, Size = 1 });
             MakeMatches();
-            var fights = _rooms.Where(x => x.Match == list && x.Players.Count > 0).ToList();
-            if (fights.Count != 2) problems.Add("draw: " + fights.Count + " fights for four players");
-            else
-                for (int i = 0; i < 2; i++)
-                {
-                    var both = fights[i].Players.ToList();
-                    foreach (var id in both)
-                        if (Vector3.Distance(Find(id).transform.position, fights[i].Spots[id].Pos) > 3f) problems.Add("draw: player is not at the start");
-                    fights[i].Paused = false;
-                    fights[i].Out.Add(both[1]);
-                    CheckRound(fights[i], Find(both[1]), Find(both[0]));
-                    NextMatch(fights[i], new List<ulong> { both[0] });
-                    int fighting = bots.Count(b => _roomOf.ContainsKey(b.userID));
-                    if (i == 0 ? fighting != 2 : fighting < 2) problems.Add("draw: " + fighting + " players in a fight after round " + (i + 1));
-                }
-            foreach (var bot in bots) { LeaveRoom(bot, false); _last.Remove(bot.userID); }
+            ulong king = bots[0].userID, before = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                Room fight;
+                if (!_roomOf.TryGetValue(king, out fight) || fight.Match != list) { problems.Add("queue: the winner waits before round " + (i + 1)); break; }
+                ulong foe = fight.Players.First(id => id != king);
+                if (foe == before) problems.Add("queue: the same opponent twice although another one waits");
+                before = foe;
+                foreach (var id in fight.Players)
+                    if (Vector3.Distance(Find(id).transform.position, fight.Spots[id].Pos) > 3f) problems.Add("queue: player is not at the start");
+                fight.Paused = false;
+                fight.Out.Add(foe);
+                CheckRound(fight, Find(foe), Find(king));
+                NextMatch(fight, new List<ulong> { king });
+            }
+            foreach (var bot in bots) LeaveRoom(bot, false);
             _queue.RemoveAll(t => t.List == list);
         }
 
@@ -2130,8 +2372,8 @@ namespace Oxide.Plugins
         private void CmdJoin(BasePlayer player, string command, string[] args)
         {
             int n;
-            if (args.Length == 0 || !int.TryParse(args[0], out n) || n < 1) { Refuse(player, "/join and the number of the room"); return; }
-            JoinNumber(player, n);
+            if (args.Length == 0 || !int.TryParse(args[0], out n) || n < 1) { Refuse(player, "/join and the number or the code of the room"); return; }
+            if (n >= 1000) JoinCode(player, args[0]); else JoinNumber(player, n);
         }
 
         [ChatCommand("top")]
@@ -2152,6 +2394,10 @@ namespace Oxide.Plugins
                 case "plots": _plotTab[player.userID] = arg.GetString(1, "Biome"); OpenMenu(player, "build"); return;
                 case "set": ChangeSetting(player, arg.GetString(1)); return;
                 case "create": JoinRoom(player, NewRoom()); return;
+                case "raid": CreateRaid(player, arg.GetString(1) == "private"); return;
+                case "loadout": EditLoadout(player, arg.GetString(1)); return;
+                case "kit": LoadoutAction(player, arg.GetString(1)); return;
+                case "code": JoinCode(player, arg.GetString(1)); return;
                 case "search": Enqueue(player, arg.GetString(1)); return;
                 case "size": _teamSize[player.userID] = Mathf.Clamp(arg.GetInt(1, 1), 1, 2); OpenMenu(player, "match"); return;
                 case "join": JoinNumber(player, arg.GetInt(1)); return;
@@ -2176,6 +2422,7 @@ namespace Oxide.Plugins
             {
                 ulong id = arg.GetULong(1);
                 if (room.Match != null || !room.Mode.Teams || !room.Team.ContainsKey(id) || (id != player.userID && room.Owner != player.userID)) return;
+                if (Raids(room) && room.Phase == "raid") { Refuse(player, "The teams stay as they are during the raid."); return; }
                 room.Team[id] = 1 - room.Team[id];
                 var moved = BasePlayer.FindByID(id);
                 if (moved != null && !moved.IsDead()) PutIntoArena(moved, room);
@@ -2189,7 +2436,7 @@ namespace Oxide.Plugins
                 case "mode":
                 {
                     var mode = ModeOf(arg.GetString(1));
-                    if (mode.Key == "ranked") break;       // the rating moves in matchmaking only
+                    if (mode.Key == "ranked" || mode.Key == "raid" || Raids(room)) break;       // the rating moves in matchmaking only
                     if (mode.Duel && room.Players.Count > 2) { Refuse(player, mode.Name + " allows only 2 players in the room."); break; }
                     bool wasBuild = room.ModeKey == "build";
                     room.ModeKey = mode.Key;
@@ -2210,7 +2457,7 @@ namespace Oxide.Plugins
                 case "arena":
                 {
                     var arena = _arenas.FirstOrDefault(a => a.Key == arg.GetString(1));
-                    if (arena == null || !Fits(room.Mode, arena)) break;
+                    if (arena == null || !Fits(room.Mode, arena) || Raids(room)) break;
                     var claim = ClaimOf(arena);
                     if (claim != null && claim != room) { Refuse(player, arena.Name + " is in use by room " + claim.Id + "."); break; }
                     room.ArenaKey = arena.Key;
@@ -2218,6 +2465,7 @@ namespace Oxide.Plugins
                     RestartRound(room);
                     break;
                 }
+                case "privacy": room.Code = room.Code == "" ? NewCode() : ""; break;
                 case "edit": _editing[player.userID] = arg.GetString(1, "0"); break;
                 case "ownkit":
                 {
@@ -2266,6 +2514,81 @@ namespace Oxide.Plugins
             RefreshPages();
         }
 
+        private static string NewCode() => UnityEngine.Random.Range(1000, 10000).ToString();
+
+        private void CreateRaid(BasePlayer player, bool hidden)
+        {
+            if (RaidSim == null) { Refuse(player, "The raid simulator is not loaded."); return; }
+            LeaveRoom(player, false);
+            var room = NewRoom();
+            if (hidden) room.Code = NewCode();
+            JoinRoom(player, room, null, "raid");
+        }
+
+        private void JoinCode(BasePlayer player, string code)
+        {
+            var room = string.IsNullOrEmpty(code) ? null : _rooms.FirstOrDefault(x => x.Players.Count > 0 && x.Code == code.Trim());
+            if (room == null) Refuse(player, "No room has this code."); else JoinRoom(player, room);
+        }
+
+        // ---------- called by RaidSim and BaseManager ----------
+
+        private Room RaidRoom(int id) => _rooms.FirstOrDefault(x => x.Id == id && x.Players.Count > 0 && Raids(x));
+
+        private int RaidRoomOf(ulong id) { Room room; return _roomOf.TryGetValue(id, out room) && Raids(room) ? room.Id : 0; }
+
+        private Dictionary<string, object> RaidInfo(int id)
+        {
+            var room = RaidRoom(id);
+            if (room == null) return null;
+            return new Dictionary<string, object>
+            {
+                ["owner"] = room.Owner, ["max"] = room.Max, ["code"] = room.Code, ["arena"] = ArenaOf(room)?.Name ?? "-",
+                ["players"] = room.Players.ToList(), ["team"] = new Dictionary<ulong, int>(room.Team),
+            };
+        }
+
+        private void RaidPhaseChanged(int id, string phase)
+        {
+            var room = RaidRoom(id);
+            if (room == null) return;
+            room.Phase = phase;
+            foreach (var p in room.Players.Select(BasePlayer.FindByID).Where(p => p != null))
+            {
+                SetBuffs(p, Builds(room));
+                if (Builds(room) && !p.IsDead()) GiveBuildStock(p);
+            }
+            FlyRights(room);
+            RefreshHuds(room);
+            RefreshPages();
+        }
+
+        private bool IsRaidRoom(BasePlayer player) => player != null && RaidRoomOf(player.userID) != 0;
+
+        private bool CanUseBases(BasePlayer player)
+        {
+            Room room;
+            return player != null && _roomOf.TryGetValue(player.userID, out room) && Builds(room);
+        }
+
+        private string BasePlaceError(BasePlayer player, List<Vector3> foundations)
+        {
+            Room room;
+            if (player == null || foundations == null) return null;
+            if (!_roomOf.TryGetValue(player.userID, out room)) return player.IsAdmin ? null : "Only in a build or raid room";
+            if (!Builds(room)) return "Not now";
+            var arena = ArenaOf(room);
+            return arena != null && foundations.All(p => arena.Lazy ? Vector3.Distance(arena.Center, p) <= arena.Radius : InSquare(arena, p, PlotHalf)) ? null : "Outside your plot";
+        }
+
+        // without its rules a raid room is nothing
+        private void OnPluginUnloaded(Plugin plugin)
+        {
+            if (plugin == null || plugin.Name != "RaidSim") return;
+            foreach (var room in _rooms.Where(Raids).ToList())
+                foreach (var id in room.Players.ToList()) { var p = BasePlayer.FindByID(id); if (p != null) LeaveRoom(p, true); }
+        }
+
         // build tiles: join the room that already builds there, or open a new build room on it
         private void JoinBuild(BasePlayer player, string arenaKey)
         {
@@ -2287,7 +2610,7 @@ namespace Oxide.Plugins
             new UiKit.NavItem { Key = "settings", Label = "Settings", Icon = "settings", Command = "lobby.ui tab settings" },
         };
 
-        private static string ColorOf(Mode mode) => mode.Pvp ? UiKit.Pvp : UiKit.Build;
+        private static string ColorOf(Mode mode) => mode.Pvp ? UiKit.Pvp : mode.Key == "raid" ? UiKit.Purple : UiKit.Build;
 
         private readonly Dictionary<ulong, string> _plotTab = new Dictionary<ulong, string>(), _arenaTab = new Dictionary<ulong, string>();
 
@@ -2298,6 +2621,8 @@ namespace Oxide.Plugins
                 case "match": UiKit.Show(player, "match", "play", ui => DrawMatchmaking(ui, player)); break;
                 case "rooms": UiKit.Show(player, "rooms", "rooms", ui => DrawRooms(ui, player)); break;
                 case "build": UiKit.Show(player, "build", "play", ui => DrawBuild(ui, player)); break;
+                case "loadouts": UiKit.Show(player, "loadouts", "play", ui => DrawLoadouts(ui, player)); break;
+                case "raid": UiKit.Show(player, "raid", "play", ui => DrawRaids(ui, player)); break;
                 case "top": UiKit.Show(player, "top", "top", ui => DrawTop(ui, player)); break;
                 case "settings": UiKit.Show(player, "settings", "settings", ui => DrawSettings(ui, player)); break;
                 default: UiKit.Show(player, "play", "play", ui => DrawPlay(ui, player)); break;
@@ -2307,49 +2632,96 @@ namespace Oxide.Plugins
         private void DrawPlay(UiKit.Ui ui, BasePlayer player)
         {
             ui.Text(ui.Root, 0, 26, UiKit.WindowW, 40, "Choose your mode.", 32, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
-            ui.Text(ui.Root, 0, 68, UiKit.WindowW, 22, "Build creative bases, or fight your friends.", 14, ui.T.Muted, TextAnchor.MiddleCenter);
-            ModeCard(ui, 0, 28, "Build", "hammer", UiKit.Build, "hammer", "Start building", "lobby.ui tab build", "Creative building", "Your own building plot", player.IsAdmin && BaseManager != null ? "Saved bases" : "Godrocks and caves", "Building tools");
-            ModeCard(ui, 1, 508, "PvP", "swords", UiKit.Pvp, "rifle.ak", "Find a match", "lobby.ui tab match", "1v1 with rating, 2v2", "Same weapon for everyone", "Primitive to tier 3", "Private matches with friends");
+            ui.Text(ui.Root, 0, 68, UiKit.WindowW, 22, "Build creative bases, fight your friends, or raid each other.", 14, ui.T.Muted, TextAnchor.MiddleCenter);
+            ModeCard(ui, 0, 28, "Build", "hammer", UiKit.Build, "hammer", "Start building", "lobby.ui tab build", "Creative building", "Your own building plot", BaseManager != null ? "Save and load bases" : "Godrocks and caves", "Building tools");
+            ModeCard(ui, 1, 348, "PvP", "swords", UiKit.Pvp, "rifle.ak", "Find a match", "lobby.ui tab match", "1v1 with rating, 2v2", "Same weapon for everyone", "Primitive to tier 3", "Private matches with friends");
+            ModeCard(ui, 2, 668, "Raid", "shield", UiKit.Purple, "rocket.launcher", "Raid simulator", "lobby.ui tab raid", "Two teams, two bases", "Place your saved bases", "Rockets, C4 and MLRS", "Public or private");
 
-            int build = _rooms.Count(r => r.Players.Count > 0 && !r.Mode.Pvp), pvp = _rooms.Count(r => r.Players.Count > 0 && r.Mode.Pvp);
-            string[] facts = { BasePlayer.activePlayerList.Count + " online", build + (build == 1 ? " build room" : " build rooms"), pvp + (pvp == 1 ? " PvP room" : " PvP rooms") };
-            for (int i = 0; i < 3; i++)
+            System.Func<System.Func<Room, bool>, string, string> count = (fits, name) => { int n = _rooms.Count(x => x.Players.Count > 0 && fits(x)); return n + " " + name + (n == 1 ? " room" : " rooms"); };
+            string[] facts = { BasePlayer.activePlayerList.Count + " online", count(x => x.ModeKey == "build", "build"), count(x => x.Mode.Pvp, "PvP"), count(Raids, "raid") };
+            for (int i = 0; i < facts.Length; i++)
             {
-                float x = 290 + i * 150;
+                float x = 236 + i * 140;
                 if (i == 0)
                 {
                     if (ReactionTrainer != null) ui.Secondary(ui.Root, 28, 484, 150, 34, "Reaction range", "reaction.ui", "target");
                     if (AdminLevel(player.userID) > 0 && player.IsAdmin) ui.Primary(ui.Root, 832, 18, 140, 36, "Admin: on", "lobby.ui admin", UiKit.Success, "shield", 13);
                     else if (AdminLevel(player.userID) > 0) ui.Secondary(ui.Root, 832, 18, 140, 36, "Admin: off", "lobby.ui admin", "shield");
                 }
-                ui.Panel(ui.Root, x + 8, 497, 8, 8, i == 0 ? UiKit.Success : i == 1 ? UiKit.Build : UiKit.Pvp, 4);
+                ui.Panel(ui.Root, x + 8, 497, 8, 8, i == 0 ? UiKit.Success : i == 1 ? UiKit.Build : i == 2 ? UiKit.Pvp : UiKit.Purple, 4);
                 ui.Text(ui.Root, x + 24, 490, 120, 22, facts[i], 13, ui.T.Muted);
             }
         }
 
         private static void ModeCard(UiKit.Ui ui, int index, float x, string title, string icon, string color, string item, string action, string command, params string[] points)
         {
-            const float w = 464, h = 350;
+            const float w = 304, h = 350;
             string box = ui.Box(ui.Root, x, 116, w, h, ui.Step(index * 2));
             string card = ui.Tap(box, 0, 0, w, h, command, UiKit.Alpha(color, 0.26f), UiKit.Alpha(color, 0.36f), UiKit.Alpha(color, 0.44f), 20);
             ui.Outline(card, 0, 0, w, h, UiKit.Alpha(color, 0.8f), 20);
-            ui.Item(card, item, 236, 72, 206);
+            ui.Item(card, item, 142, 10, 142);
             string tile = ui.Panel(card, 28, 28, 52, 52, color, 14);
             ui.Icon(tile, icon, 13, 13, 26, UiKit.White);
-            ui.Text(card, 28, 94, 220, 36, title, 28, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
+            ui.Text(card, 28, 94, 120, 36, title, 28, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
             for (int i = 0; i < points.Length; i++)
             {
-                ui.Icon(card, "check", 28, 143 + i * 28, 14, UiKit.White);
-                ui.Text(card, 52, 138 + i * 28, 190, 24, points[i], 14, ui.T.Muted);
+                ui.Icon(card, "check", 28, 157 + i * 28, 14, UiKit.White);
+                ui.Text(card, 52, 152 + i * 28, 236, 24, points[i], 14, ui.T.Muted);
             }
             ui.Primary(card, 28, h - 68, 180, 40, action, command, color, null, 15);
+        }
+
+        // open raids on the left, a new one or the code of a private one on the right
+        private void DrawRaids(UiKit.Ui ui, BasePlayer player)
+        {
+            ui.Header("Raid simulator", "Both teams place a base. When the preparation is over, only what lies in the boxes counts.", "lobby.ui tab play");
+            var open = _rooms.Where(x => x.Players.Count > 0 && Raids(x) && (x.Code == "" || x.Players.Contains(player.userID))).ToList();
+            string card = ui.Card(ui.Root, 28, 80, 560, 432);
+            ui.Text(card, 20, 12, 300, 24, "Open raids", 13, ui.T.Muted);
+            if (open.Count == 0)
+            {
+                ui.Icon(card, "shield", 260, 150, 40, ui.T.Faint);
+                ui.Text(card, 0, 200, 560, 30, "No raid yet.", 22, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
+                ui.Text(card, 0, 230, 560, 20, "Open the first one, others can join it here.", 13, ui.T.Muted, TextAnchor.MiddleCenter);
+            }
+            else
+            {
+                string list = ui.Scroll(40, 122, 544, 378, open.Count * 64 - 8);
+                for (int i = 0; i < open.Count; i++)
+                {
+                    var room = open[i];
+                    bool full = room.Players.Count >= room.Max, inside = room.Players.Contains(player.userID);
+                    string row = ui.Panel(list, 0, i * 64, 530, 56, ui.T.Fill, 12);
+                    ui.Text(row, 16, 0, 40, 56, room.Id.ToString(), 22, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
+                    ui.Text(row, 60, 9, 230, 20, Short(NameOf(room.Owner), 24), 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                    ui.Text(row, 60, 29, 230, 18, KitText(room) + " · " + (ArenaOf(room)?.Name ?? "-"), 12, ui.T.Muted);
+                    ui.Text(row, 300, 0, 100, 56, room.Players.Count + " / " + room.Max, 14, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+                    ui.Primary(row, 418, 11, 100, 34, inside ? "Open" : full ? "Full" : "Join", full && !inside ? null : "lobby.ui join " + room.Id, UiKit.Purple, null, 13);
+                }
+            }
+            string side = ui.Card(ui.Root, 604, 80, 368, 432);
+            ui.Item(side, "explosive.timed", 40, 34, 76);
+            ui.Item(side, "rocket.launcher", 118, 6, 132);
+            ui.Item(side, "ammo.rocket.mlrs", 252, 34, 76);
+            string[] steps = { "Place a saved base or build one", "Fill boxes and lockers, then /build register", "The owner starts with /skip or the timer does", "Destroy the main tool cupboard to win" };
+            for (int i = 0; i < steps.Length; i++)
+            {
+                string dot = ui.Panel(side, 24, 150 + i * 32, 22, 22, UiKit.Purple, 11);
+                ui.Text(dot, 0, 0, 22, 22, (i + 1).ToString(), 12, UiKit.White, TextAnchor.MiddleCenter, UiKit.Strong);
+                ui.Text(side, 58, 149 + i * 32, 296, 24, steps[i], 13, ui.T.Text);
+            }
+            bool can = RaidSim != null;
+            ui.Primary(side, 24, 296, 320, 42, can ? "Open a public raid" : "Not available right now", can ? "lobby.ui raid public" : null, UiKit.Purple, "users", 15);
+            ui.Secondary(side, 24, 346, 320, 34, "Open a private raid", can ? "lobby.ui raid private" : null, "lock");
+            ui.Text(side, 24, 388, 170, 32, "Code of a private raid", 13, ui.T.Muted);
+            ui.Field(side, 204, 388, 140, 32, "", "lobby.ui code", 4);
         }
 
         private void DrawRooms(UiKit.Ui ui, BasePlayer player)
         {
             Room mine;
             _roomOf.TryGetValue(player.userID, out mine);
-            var open = _rooms.Where(r => r.Players.Count > 0 && r.Match == null).ToList();
+            var open = _rooms.Where(r => r.Players.Count > 0 && r.Match == null && (r.Code == "" || r == mine)).ToList();
             ui.Header("Private matches", "Join a room, or create one and pick mode, arena and kit yourself.");
             if (open.Count == 0)
             {
@@ -2414,7 +2786,8 @@ namespace Oxide.Plugins
                 ui.Text(card, 18, 146, w - 36, 28, !open ? "1v1 only" : on ? "Searching, click to stop" : waiting > 0 ? waiting + " searching, join them" : "Click to search", 13,
                     !open ? ui.T.Faint : on ? UiKit.Ink(UiKit.Pvp) : waiting > 0 ? UiKit.Ink(UiKit.Success) : ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
             }
-            ui.Text(ui.Root, 28, 490, 620, 32, ticket != null ? "Searching for " + ticket.List.Name + " " + ticket.Size + "v" + ticket.Size + ". You can keep training in the lobby." : "Want to fight friends only? Open a private match.", 13, ui.T.Muted);
+            ui.Text(ui.Root, 28, 490, 590, 32, ticket != null ? "Searching for " + ticket.List.Name + " " + ticket.Size + "v" + ticket.Size + ". You can keep training in the lobby." : "Want to fight friends only? Open a private match.", 13, ui.T.Muted);
+            ui.Secondary(ui.Root, 660, 488, 140, 36, "Loadouts", "lobby.ui tab loadouts", "layers");
             ui.Secondary(ui.Root, 812, 488, 160, 36, "Private matches", "lobby.ui tab rooms", "lock");
         }
 
@@ -2456,6 +2829,7 @@ namespace Oxide.Plugins
 
         private static string KitText(Room room)
         {
+            if (Raids(room)) return room.Phase == "prep" ? "Preparing" : room.Phase == "raid" ? "Raid is running" : "Finished";
             if (!room.Mode.Pvp) return "Creative";
             var kit = room.Kits[0];
             string key = kit.Armor != "auto" ? kit.Armor : room.ModeKey == "gungame" ? "roadsign" : ArmorFor(kit.Guns[0]);
@@ -2488,7 +2862,7 @@ namespace Oxide.Plugins
             }
 
             Room room;
-            bool tools = player.IsAdmin || _roomOf.TryGetValue(player.userID, out room) && room.ModeKey == "build", bases = player.IsAdmin && BaseManager != null;
+            bool tools = player.IsAdmin || _roomOf.TryGetValue(player.userID, out room) && Builds(room), bases = tools && BaseManager != null;
             ToolCard(ui, 28, bases ? 466 : 944, "wrench", "Building tools", tools ? "Grades, skins, colors and symmetry" : "Available as soon as you are in a build room", tools ? "menu.open" : null);
             if (bases) ToolCard(ui, 506, 466, "folder-open", "Saved bases", "Load, record and plan your bases", "base.ui open");
         }
@@ -2507,7 +2881,7 @@ namespace Oxide.Plugins
             ui.Header("Leaderboard", "Ranked 1v1 decides the rating.");
             string table = ui.Card(ui.Root, 28, 80, 640, 432);
             float[] at = { 20, 64, 330, 420, 520 };
-            string[] heads = { "#", "Player", "Rating", "Won / lost", "Kills / deaths" };
+            string[] heads = { "#", "Player", "Rating", "Won / lost", "K/D" };
             for (int i = 0; i < heads.Length; i++) ui.Text(table, at[i], 12, 120, 24, heads[i], 12, ui.T.Muted);
             var top = _stats.OrderByDescending(s => s.Value.Elo).Take(10).ToList();
             for (int i = 0; i < top.Count; i++)
@@ -2520,7 +2894,7 @@ namespace Oxide.Plugins
                 ui.Text(row, at[1] - 8, 0, 260, 36, Short(UiKit.Plain(s.Name ?? top[i].Key.ToString()), 28), 14, ui.T.Text);
                 ui.Text(row, at[2] - 8, 0, 80, 36, s.Elo.ToString(), 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
                 ui.Text(row, at[3] - 8, 0, 90, 36, s.Wins + " / " + s.Losses, 14, ui.T.Muted);
-                ui.Text(row, at[4] - 8, 0, 100, 36, s.Kills + " / " + s.Deaths, 14, ui.T.Muted);
+                ui.Text(row, at[4] - 8, 0, 100, 36, Kd(s), 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
             }
             if (top.Count == 0) ui.Text(table, 0, 180, 640, 30, "Nobody has played yet. Be the first.", 14, ui.T.Muted, TextAnchor.MiddleCenter);
 
@@ -2531,7 +2905,7 @@ namespace Oxide.Plugins
             string[][] facts =
             {
                 new[] { "Duels won", mine.Wins.ToString() }, new[] { "Duels lost", mine.Losses.ToString() }, new[] { "Kills", mine.Kills.ToString() }, new[] { "Deaths", mine.Deaths.ToString() },
-                new[] { "Kills per death", mine.Deaths == 0 ? mine.Kills.ToString() : (mine.Kills / (float)mine.Deaths).ToString("0.00", CultureInfo.InvariantCulture) },
+                new[] { "K/D", Kd(mine) },
                 new[] { "Headshots", HeadRate(mine) },
             };
             for (int i = 0; i < facts.Length; i++)
@@ -2590,6 +2964,7 @@ namespace Oxide.Plugins
                 case "facecheck": return "shield";
                 case "gungame": return "repeat";
                 case "build": return "hammer";
+                case "raid": return "shield";
                 default: return "swords";
             }
         }
@@ -2598,6 +2973,7 @@ namespace Oxide.Plugins
         {
             Room room;
             if (!_roomOf.TryGetValue(player.userID, out room)) return;
+            if (Raids(room)) { RaidSim?.Call("RaidPage", player); return; }
             if (arenaTab != null) _arenaTab[player.userID] = arenaTab;
             UiKit.Show(player, "room", "rooms", ui => DrawRoom(ui, player, room));
         }
@@ -2608,7 +2984,7 @@ namespace Oxide.Plugins
             var mode = room.Mode;
             bool owner = room.Owner == player.userID;
             string color = ColorOf(mode);
-            var choices = Modes.Where(m => m.Key != "ranked").ToList();      // the rating moves in matchmaking only
+            var choices = Modes.Where(m => m.Key != "ranked" && m.Key != "raid").ToList();      // the rating moves in matchmaking only
             ui.Header("Room " + room.Id + " · " + mode.Name, mode.Desc + (owner ? ". You are the owner." : ". Owner: " + NameOf(room.Owner)), "lobby.ui tab rooms");
             ui.Danger(ui.Root, 720, 18, 120, 36, "Leave room", "lobby.ui leave");
             ui.Primary(ui.Root, 852, 18, 120, 36, "Play", "lobby.ui close", color, "play");
@@ -2733,7 +3109,7 @@ namespace Oxide.Plugins
             {
                 if (p == except) continue;       // has just got a fresh page
                 string page = UiKit.PageOf(p);
-                if (page == "rooms" || page == "build" || page == "play" || page == "match") OpenMenu(p, page);
+                if (page == "rooms" || page == "build" || page == "play" || page == "match" || page == "raid") OpenMenu(p, page);
                 else if (page == "room") OpenRoom(p);
             }
         }
@@ -2746,6 +3122,7 @@ namespace Oxide.Plugins
             Room room;
             _roomOf.TryGetValue(player.userID, out room);
             DrawVersus(player, room);
+            DrawTools(player, room);
             if (room == null)
             {
                 var ticket = TicketOf(player);
@@ -2769,6 +3146,7 @@ namespace Oxide.Plugins
             }
             var mode = room.Mode;
             if (mode.Duel) { DrawDuel(player, room); return; }
+            if (Raids(room)) { RaidSim?.Call("RaidHud", player); return; }
             string score = null, detail;
             int kills, deaths;
             room.Kills.TryGetValue(player.userID, out kills);
@@ -2794,7 +3172,6 @@ namespace Oxide.Plugins
             else detail = "Middle mouse: room · /menu: building tools · /leave";
             if (room.Match != null)
             {
-                score = RunText(player);
                 int side;
                 room.Team.TryGetValue(player.userID, out side);
                 detail = room.Out.Contains(player.userID) ? "You are out, the round goes on" : side == 1 ? "You are blue" : "You are red";
@@ -2804,30 +3181,45 @@ namespace Oxide.Plugins
                 string tile = ui.Panel(ui.Root, 8, 8, 30, 30, ColorOf(mode), 10);
                 ui.Icon(tile, IconOf(mode.Key), 7, 7, 16, UiKit.White);
                 ui.Text(ui.Root, 48, 5, 230, 18, (room.Match != null ? room.Match.Name + " · " + WeaponName(room.WeaponKey) : mode.Name + " · " + Short(ArenaOf(room)?.Name ?? "-", 20)), 13, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-                ui.Text(ui.Root, 48, 23, score == null ? 316 : 240, 18, detail, 12, ui.T.Muted);
-                if (score != null) ui.Text(ui.Root, 272, 0, 86, 46, score, 20, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+                ui.Text(ui.Root, 48, 23, score == null || room.Match != null ? 316 : 240, 18, detail, 12, ui.T.Muted);
+                if (score != null && room.Match == null) ui.Text(ui.Root, 272, 0, 86, 46, score, 20, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
             });
         }
 
-        // a team fight from matchmaking, top right: everybody in this arena with the rating they came with, the own side first
+        // a team fight: the own team on the left edge of the screen, the enemies on the right edge, each with Steam picture and record
         private void DrawVersus(BasePlayer player, Room room)
         {
-            int[] me;
-            if (room?.Match == null || room.Mode.Duel || !room.Seats.TryGetValue(player.userID, out me)) { UiKit.Hide(player, VersusUi); return; }
-            var seats = room.Seats.OrderBy(x => x.Value[0] == me[0] ? 0 : 1).ThenBy(x => x.Key == player.userID ? 0 : 1).ToList();
-            UiKit.Panel(player, VersusUi, "Hud", 1f, 1f, -18, -18, 248, 14 + seats.Count * 30, false, ui =>
+            bool show = room != null && room.Mode.Teams && room.Mode.Pvp && (room.Match != null || room.Team.ContainsKey(player.userID));
+            for (int col = 0; col < 2; col++)
             {
-                for (int i = 0; i < seats.Count; i++)
+                string panel = col == 0 ? VersusUi : FoesUi;
+                int mine = !show ? 0 : room.Match != null ? room.Seats[player.userID][0] : TeamOf(room, player.userID), side = col == 0 ? mine : 1 - mine;
+                var ids = !show ? null : (room.Match != null ? room.Seats.Where(x => x.Value[0] == side).Select(x => x.Key) : room.Players.Where(id => TeamOf(room, id) == side))
+                    .OrderBy(id => id == player.userID ? 0 : 1).Take(8).ToList();
+                if (ids == null || ids.Count == 0) { UiKit.Hide(player, panel); continue; }
+                bool left = col == 0, small = ids.Count > 4;      // more than four: one line less each
+                float row = small ? 42 : 60, pic = small ? 30 : 44, w = 224;
+                var align = left ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
+                string color = side == 0 ? UiKit.Pvp : UiKit.Build;
+                UiKit.Panel(player, panel, "Hud", left ? 0f : 1f, 1f, left ? 18 : -18, -96, w, 12 + ids.Count * row, false, ui =>
                 {
-                    ulong id = seats[i].Key;
-                    int y = 7 + i * 30, side = seats[i].Value[0];
-                    bool gone = room.Out.Contains(id) || !room.Players.Contains(id);
-                    ui.Panel(ui.Root, 14, y + 11, 8, 8, room.Mode.Teams ? (side == 0 ? UiKit.Pvp : UiKit.Build) : side == me[0] ? UiKit.Success : UiKit.Pvp, 4);
-                    ui.Text(ui.Root, 32, y, 146, 30, Short(NameOf(id), 18), 13, gone ? ui.T.Faint : ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-                    ui.Text(ui.Root, 178, y, 56, 30, seats[i].Value[1].ToString(), 13, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
-                    if (i == seats.Count / 2) ui.Panel(ui.Root, 14, y, 220, 1, ui.T.Line);
-                }
-            });
+                    for (int i = 0; i < ids.Count; i++)
+                    {
+                        ulong id = ids[i];
+                        float y = 6 + i * row, x = left ? 20 + pic : 10, tw = w - pic - 30;
+                        bool gone = room.Out.Contains(id) || !room.Players.Contains(id);
+                        Stats s;
+                        if (!_stats.TryGetValue(id, out s)) s = new Stats();
+                        int hp;
+                        ui.Avatar(ui.Root, id, left ? 10 : w - pic - 10, y + (row - pic) / 2, pic, 10);
+                        ui.Panel(ui.Root, left ? 3 : w - 6, y + (row - pic) / 2, 3, pic, gone ? ui.T.Faint : color, 1);
+                        ui.Text(ui.Root, x, y + 4, tw, 18, Short(NameOf(id), 18), 13, gone ? ui.T.Faint : ui.T.Text, align, UiKit.Strong);
+                        string state = room.Left.TryGetValue(id, out hp) ? HealthText(hp) : gone ? "Out" : "ELO " + s.Elo;
+                        ui.Text(ui.Root, x, y + 21, tw, 16, state, 12, gone ? ui.T.Faint : UiKit.Ink(color), align, UiKit.Strong);
+                        if (!small) ui.Text(ui.Root, x, y + 37, tw, 16, "K/D " + Kd(s) + " · HS " + HeadRate(s), 11, ui.T.Muted, align);
+                    }
+                });
+            }
         }
 
         // 1v1: yourself on the left, the opponent on the right, with Steam picture and record; weapon, score and arena between them
@@ -2835,7 +3227,7 @@ namespace Oxide.Plugins
         {
             ulong me = player.userID, foe = (room.Match != null ? room.Seats.Keys : (IEnumerable<ulong>)room.Players).FirstOrDefault(id => id != me);
             bool first = room.Players.IndexOf(me) % 2 == 0;
-            string score = room.Match != null ? RunText(player) : (first ? room.ScoreA : room.ScoreB) + " : " + (first ? room.ScoreB : room.ScoreA);
+            string score = room.Match != null ? "VS" : (first ? room.ScoreA : room.ScoreB) + " : " + (first ? room.ScoreB : room.ScoreA);
             var guns = KitOf(room, me).Guns;
             string arena = ArenaOf(room)?.Name ?? "-";
             UiKit.Panel(player, HudUi, "Hud", 0.5f, 1f, 0, -36, 600, 84, false, ui =>
@@ -2851,8 +3243,10 @@ namespace Oxide.Plugins
                     ui.Avatar(ui.Root, id, i == 0 ? 12 : 528, 12, 60, 12);
                     ui.Text(ui.Root, x, 8, 150, 20, Short(NameOf(id), 18), 14, ui.T.Text, align, UiKit.Strong);
                     ui.Text(ui.Root, x, 27, 150, 18, "ELO " + s.Elo, 13, UiKit.Ink(i == 0 ? UiKit.Success : UiKit.Pvp), align, UiKit.Strong);
-                    ui.Text(ui.Root, x, 44, 150, 16, s.Wins + " W · " + s.Losses + " L · K/D " + (s.Kills / (float)Mathf.Max(1, s.Deaths)).ToString("0.00", CultureInfo.InvariantCulture), 11, ui.T.Muted, align);
-                    ui.Text(ui.Root, x, 59, 150, 16, "Headshots " + (s.Hits == 0 ? "-" : Mathf.RoundToInt(100f * s.Heads / s.Hits) + "%"), 11, ui.T.Muted, align);
+                    ui.Text(ui.Root, x, 44, 150, 16, s.Wins + " W · " + s.Losses + " L · K/D " + Kd(s), 11, ui.T.Muted, align);
+                    int hp;
+                    if (room.Left.TryGetValue(id, out hp)) ui.Text(ui.Root, x, 59, 150, 16, HealthText(hp), 12, hp > 0 ? UiKit.Ink(UiKit.Success) : UiKit.Ink(UiKit.Pvp), align, UiKit.Strong);
+                    else ui.Text(ui.Root, x, 59, 150, 16, "Headshots " + (s.Hits == 0 ? "-" : Mathf.RoundToInt(100f * s.Heads / s.Hits) + "%"), 11, ui.T.Muted, align);
                 }
                 ui.Text(ui.Root, 232, 7, 136, 16, Short(guns.Count > 1 ? "Random out of " + guns.Count : WeaponName(guns[0]), 26), 10, ui.T.Muted, TextAnchor.MiddleCenter);
                 ui.Text(ui.Root, 232, 23, 136, 36, score, 28, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
@@ -2893,6 +3287,10 @@ namespace Oxide.Plugins
                 _queue.Clear();
                 fill("ffa", "ak", new ulong[] { 998, 101, 102, 103, 104, 105, 106, 107 });
                 var plot = fill("build", "ak", new ulong[] { 201, 202 });
+                fill("raid", "ak", new ulong[] { 601, 602, 603 }); fill("raid", "ak", new ulong[] { 604 }).Phase = "raid";
+                OpenMenu(bot, "raid"); snap("lobby-raid");
+                OpenMenu(bot, "loadouts"); snap("lobby-loadouts"); UiKit.Close(bot);
+                _loadout[bot.userID] = new Room { WeaponKey = "bolt+mp5" }; DrawTools(bot, null); snap("hud-loadout"); StopEditing(bot);
                 fill("ranked", "bolt", new ulong[] { 301, 302 });
                 fill("tdm", "lr", new ulong[] { 401, 402, 403 });
                 foreach (var tab in pages) { OpenMenu(bot, tab); snap("lobby-" + tab); }
@@ -2914,11 +3312,14 @@ namespace Oxide.Plugins
                 _roomOf[bot.userID] = _rooms[0];
                 foreach (int size in new[] { 1, 2 })
                 {
-                    var match = fill(size == 1 ? "ranked" : "tdm", "bolt+thompson", size == 1 ? new[] { (ulong)bot.userID, 101ul } : new[] { (ulong)bot.userID, 102ul, 101ul, 103ul });
+                    var match = fill(size == 1 ? "ranked" : "tdm", "bolt+mp5", size == 1 ? new[] { (ulong)bot.userID, 101ul } : new[] { (ulong)bot.userID, 102ul, 101ul, 103ul });
                     match.Match = Playlists[2];
+                    match.Paused = true;
                     for (int i = 0; i < match.Players.Count; i++) { match.Team[match.Players[i]] = i / size; match.Seats[match.Players[i]] = new[] { i / size, 1016 - i * 13 }; }
                     _roomOf[bot.userID] = match;
                     ShowHud(bot); ShowCount(bot, size == 1 ? "3" : "FIGHT"); snap("hud-match-" + size + "v" + size);
+                    match.Left[bot.userID] = 37; match.Left[101] = 0; match.Left[102] = 81; match.Left[103] = 12;
+                    ShowHud(bot); snap("hud-match-" + size + "v" + size + "-end");
                 }
                 _roomOf[bot.userID] = _rooms[0];
                 foreach (var mode in new[] { "ffa", "tdm", "duel", "gungame", "build" }) { _rooms[0].ModeKey = mode; ShowHud(bot); snap("hud-" + mode); }
@@ -2953,12 +3354,14 @@ namespace Oxide.Plugins
         // kill corpses, backpacks and dropped guns from arena fights; in the lobby nobody leaves loot, neither players nor targets
         private void OnEntitySpawned(PlayerCorpse corpse)
         {
-            if (corpse != null && _roomOf.ContainsKey(corpse.playerSteamID)) NextTick(() => { if (corpse != null && !corpse.IsDestroyed) corpse.Kill(); });
+            Room room;
+            if (corpse != null && _roomOf.TryGetValue(corpse.playerSteamID, out room) && !(Raids(room) && room.Phase == "raid")) NextTick(() => { if (corpse != null && !corpse.IsDestroyed) corpse.Kill(); });
         }
 
         private void OnEntitySpawned(DroppedItemContainer pack)
         {
-            if (pack != null && (_roomOf.ContainsKey(pack.playerSteamID) || InLobby(pack, LobbyRadius + FenceWidth))) NextTick(() => { if (pack != null && !pack.IsDestroyed) pack.Kill(); });
+            Room room;
+            if (pack != null && (_roomOf.TryGetValue(pack.playerSteamID, out room) && !(Raids(room) && room.Phase == "raid") || InLobby(pack, LobbyRadius + FenceWidth))) NextTick(() => { if (pack != null && !pack.IsDestroyed) pack.Kill(); });
         }
 
         private void OnEntitySpawned(DroppedItem dropped)

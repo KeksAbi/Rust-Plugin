@@ -1,13 +1,16 @@
 // Requires: UiKit
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
+using Network;
 using Oxide.Core;
+using Oxide.Core.Plugins;
 using UnityEngine;
 using Random = UnityEngine.Random;
 
 namespace Oxide.Plugins
 {
-    [Info("Lobby Targets", "Alex", "1.2.0")]
+    [Info("Lobby Targets", "Alex", "1.3.0")]
     [Description("Aim training in the lobby: armoured targets that never die and camouflaged runners that do")]
     public class LobbyTargets : RustPlugin
     {
@@ -18,6 +21,7 @@ namespace Oxide.Plugins
         private static readonly string[] CoverPrefabs = { "barricade.cover.wood", "barricade.stone", "wall.external.high.wood" };
         private const float MinRange = 26f, MaxRange = 78f;     // runners stay between platform and ridge
         private const float StepTime = 0.1f;
+        private const int SpawnsPerStep = 2;                    // a new solo set appears over about 2 seconds
         private const float RespawnDelay = 3f;
         private const float CorpseTime = 4f;
         private const float WakeRange = 150f;                   // nobody this close: the runners rest
@@ -84,6 +88,7 @@ namespace Oxide.Plugins
         private class Target
         {
             public BasePlayer Body;
+            public Instance In;
             public bool Runner;
             public int Sector;
             public Vector3 Dir;
@@ -97,7 +102,21 @@ namespace Oxide.Plugins
             public float PhaseStart;
         }
 
-        private readonly Dictionary<BasePlayer, Target> _targets = new Dictionary<BasePlayer, Target>();
+        // one full set of targets: the shared one (owner 0) and one for every solo player
+        private class Instance
+        {
+            public ulong Owner;
+            public readonly List<Target> Targets = new List<Target>();
+            public readonly List<BaseEntity> Dead = new List<BaseEntity>();                 // bodies and corpses on their way out
+            public readonly Queue<System.Action> Spawns = new Queue<System.Action>();       // still to come, a few per step
+        }
+
+        [PluginReference] private Plugin Lobby;
+
+        private readonly Dictionary<ulong, Instance> _instances = new Dictionary<ulong, Instance>();
+        private readonly Dictionary<BasePlayer, Target> _targets = new Dictionary<BasePlayer, Target>();   // of all instances
+        private List<float[]> _spots = new List<float[]>();      // standing targets: x, y, z, yaw
+        private List<BaseEntity> _covers = new List<BaseEntity>();
         private Vector3 _center;
         private bool _ready;
         private uint _nextId = 1000;
@@ -106,11 +125,15 @@ namespace Oxide.Plugins
 
         // ---------- lifecycle ----------
 
+        private void Init() => Unsubscribe(nameof(CanNetworkTo));     // runs for every entity sent to every player: only while somebody is solo
+
         private void OnServerInitialized()
         {
             _ground = LayerMask.GetMask("Terrain", "World", "Construction");
             _blocking = LayerMask.GetMask("World", "Construction", "Deployed", "Tree", "Default");
             SpawnAll();
+            var solo = Lobby?.Call("SoloPlayers") as List<ulong>;      // this plugin was reloaded under them
+            if (solo != null) foreach (var id in solo) { var p = BasePlayer.FindByID(id); if (p != null) SoloStart(p); }
             timer.Every(StepTime, Step);
             timer.Every(0.5f, StatsTick);
         }
@@ -119,14 +142,24 @@ namespace Oxide.Plugins
 
         private void Unload()
         {
+            foreach (var id in _solo.ToList()) SoloEnd(id);
             KillAll();
             foreach (var p in BasePlayer.activePlayerList) UiKit.Hide(p, StatsUi);
         }
 
         private void KillAll()
         {
-            foreach (var body in _targets.Keys.ToList()) if (body != null && !body.IsDestroyed) body.Kill();
-            _targets.Clear();
+            foreach (var owner in _instances.Keys.ToList()) KillInstance(owner);
+        }
+
+        private void KillInstance(ulong owner)
+        {
+            Instance inst;
+            if (!_instances.TryGetValue(owner, out inst)) return;
+            _instances.Remove(owner);
+            foreach (var t in inst.Targets) { _targets.Remove(t.Body); inst.Dead.Add(t.Body); }
+            foreach (var e in inst.Dead) if (e != null && !e.IsDestroyed) e.Kill();
+            foreach (var id in _botOwner.Where(x => x.Value == owner).Select(x => x.Key).ToList()) _botOwner.Remove(id);
         }
 
         private void SpawnAll()
@@ -136,45 +169,56 @@ namespace Oxide.Plugins
             var world = Interface.Oxide.DataFileSystem.ReadObject<WorldFile>("LobbyWorld_Arenas");
             if (world == null || world.LobbyCenter == null || world.Dummies == null) { Puts("No lobby yet: run lobbyworld.build."); return; }
             _center = new Vector3(world.LobbyCenter[0], world.LobbyCenter[1], world.LobbyCenter[2]);
-            for (int i = 0; i < world.Dummies.Count; i++)
-            {
-                var d = world.Dummies[i];
-                SpawnBody(new Vector3(d[0], d[1] - 0.1f, d[2]), d[3], DummyOutfits[i % DummyOutfits.Length], false, 0);
-            }
-            for (int s = 0; s < RunnerOutfits.Length; s++)
-            for (int n = 0; n < RunnersPerSector; n++) SpawnRunner(s);
-            SpawnPeekers();
+            _spots = world.Dummies;
+            var found = new List<BaseEntity>();
+            Vis.Entities(_center, MaxRange + 10f, found);
+            _covers = found.Where(e => e != null && !e.IsDestroyed && CoverPrefabs.Contains(e.ShortPrefabName)).Distinct().ToList();
             _ready = true;
-            Puts(_targets.Count(t => !t.Value.Runner) + " standing targets, " + _targets.Count(t => t.Value.Runner) + " runners.");
+            var shared = AddInstance(0);
+            while (shared.Spawns.Count > 0) shared.Spawns.Dequeue()();
+            foreach (var id in _solo) AddInstance(id);
+            Puts(shared.Targets.Count(t => !t.Runner) + " standing targets, " + shared.Targets.Count(t => t.Runner) + " runners.");
         }
 
-        private void SpawnRunner(int sector)
+        private Instance AddInstance(ulong owner)
+        {
+            var inst = _instances[owner] = new Instance { Owner = owner };
+            for (int i = 0; i < _spots.Count; i++)
+            {
+                var d = _spots[i];
+                var outfit = DummyOutfits[i % DummyOutfits.Length];
+                inst.Spawns.Enqueue(() => SpawnBody(inst, new Vector3(d[0], d[1] - 0.1f, d[2]), d[3], outfit, false, 0));
+            }
+            for (int s = 0; s < RunnerOutfits.Length; s++)
+            {
+                int sector = s;
+                for (int n = 0; n < RunnersPerSector; n++) inst.Spawns.Enqueue(() => SpawnRunner(inst, sector));
+                // two bots per sector behind the covers LobbyWorld put around the platform; the covers belong to everybody
+                foreach (var cover in _covers.Where(c => c != null && !c.IsDestroyed && InSector(c.transform.position, sector)).OrderBy(c => Random.value).Take(PeekersPerSector))
+                {
+                    var at = cover.transform.position;
+                    inst.Spawns.Enqueue(() => SpawnPeeker(inst, sector, at));
+                }
+            }
+            return inst;
+        }
+
+        private void SpawnRunner(Instance inst, int sector)
         {
             for (int tries = 0; tries < 60; tries++)
             {
                 float angle = (sector * 90f + Random.Range(-38f, 38f)) * Mathf.Deg2Rad, r = Random.Range(MinRange, MaxRange);
                 Vector3 pos;
                 if (!Ground(_center + new Vector3(Mathf.Sin(angle) * r, 0f, Mathf.Cos(angle) * r), 40f, out pos) || Physics.CheckCapsule(pos + Vector3.up * 0.7f, pos + Vector3.up * 1.6f, 0.5f, _blocking)) continue;
-                SpawnBody(pos, Random.Range(0f, 360f), PickOutfit(sector), true, sector);
+                SpawnBody(inst, pos, Random.Range(0f, 360f), PickOutfit(inst, sector), true, sector);
                 return;
             }
         }
 
-        private Outfit PickOutfit(int sector)
+        private static Outfit PickOutfit(Instance inst, int sector)
         {
-            bool hazmatAlive = _targets.Values.Any(t => t.Runner && t.Sector == sector && t.Body != null && !t.Body.IsDead() && t.Body.displayName == Hazmat.Name);
+            bool hazmatAlive = inst.Targets.Any(t => t.Runner && t.Sector == sector && t.Body != null && !t.Body.IsDead() && t.Body.displayName == Hazmat.Name);
             return hazmatAlive ? RunnerOutfits[sector][Random.Range(0, RunnerOutfits[sector].Length)] : Hazmat;
-        }
-
-        // two bots per sector behind the covers LobbyWorld put around the platform
-        private void SpawnPeekers()
-        {
-            var found = new List<BaseEntity>();
-            Vis.Entities(_center, MaxRange + 10f, found);
-            var covers = found.Where(e => e != null && !e.IsDestroyed && CoverPrefabs.Contains(e.ShortPrefabName)).Distinct().ToList();
-            for (int s = 0; s < RunnerOutfits.Length; s++)
-                foreach (var cover in covers.Where(c => InSector(c.transform.position, s)).OrderBy(c => Random.value).Take(PeekersPerSector).ToList())
-                    SpawnPeeker(s, cover.transform.position);
         }
 
         private bool InSector(Vector3 pos, int sector)
@@ -183,14 +227,14 @@ namespace Oxide.Plugins
             return Mathf.Abs(Mathf.DeltaAngle(Mathf.Atan2(dx, dz) * Mathf.Rad2Deg, sector * 90f)) < 44f;
         }
 
-        private void SpawnPeeker(int sector, Vector3 cover)
+        private void SpawnPeeker(Instance inst, int sector, Vector3 cover)
         {
             var away = cover - _center;
             away.y = 0f;
             away.Normalize();
             Vector3 home;
             if (!Ground(cover + away * 1.2f, 6f, out home)) return;
-            var t = SpawnBody(home, Mathf.Atan2(-away.x, -away.z) * Mathf.Rad2Deg, PickOutfit(sector), true, sector);
+            var t = SpawnBody(inst, home, Mathf.Atan2(-away.x, -away.z) * Mathf.Rad2Deg, PickOutfit(inst, sector), true, sector);
             if (t == null) return;
             t.Peek = true;
             t.Home = home;
@@ -199,7 +243,7 @@ namespace Oxide.Plugins
             t.Until = Time.realtimeSinceStartup + Random.Range(0.5f, 3f);
         }
 
-        private Target SpawnBody(Vector3 pos, float yaw, Outfit outfit, bool runner, int sector)
+        private Target SpawnBody(Instance inst, Vector3 pos, float yaw, Outfit outfit, bool runner, int sector)
         {
             var body = GameManager.server.CreateEntity(PlayerPrefab, pos, Quaternion.identity) as BasePlayer;
             if (body == null) return null;
@@ -208,6 +252,7 @@ namespace Oxide.Plugins
             body.UserIDString = _nextId.ToString();
             body.displayName = outfit.Name;
             body.viewAngles = new Vector3(0f, yaw, 0f);
+            _botOwner[_nextId] = inst.Owner;         // before the spawn: that already sends it
             body.Spawn();
             body.inventory.Strip();
             foreach (var entry in outfit.Items.Split(' '))
@@ -226,8 +271,9 @@ namespace Oxide.Plugins
             body.InitializeHealth(health, health);
             body.modelState.onground = true;
             body.SendNetworkUpdateImmediate();
-            var target = new Target { Body = body, Runner = runner, Sector = sector };
+            var target = new Target { Body = body, In = inst, Runner = runner, Sector = sector };
             _targets[body] = target;
+            inst.Targets.Add(target);
             return target;
         }
 
@@ -245,16 +291,22 @@ namespace Oxide.Plugins
         {
             float now = Time.realtimeSinceStartup;
             if (!_ready) return;
-            if (now > _testUntil && !BasePlayer.activePlayerList.Any(p => Vector3.Distance(p.transform.position, _center) < WakeRange))
+            foreach (var inst in _instances.Values.ToList()) StepInstance(inst, now);
+        }
+
+        private void StepInstance(Instance inst, float now)
+        {
+            if (now > _testUntil && !BasePlayer.activePlayerList.Any(p => ViewOf(p) == inst.Owner && Vector3.Distance(p.transform.position, _center) < WakeRange))
             {
-                foreach (var t in _targets.Values) if (t.Body != null && !t.Body.IsDestroyed && !t.Body.limitNetworking) t.Body.limitNetworking = true;
+                foreach (var t in inst.Targets) if (t.Body != null && !t.Body.IsDestroyed && !t.Body.limitNetworking) t.Body.limitNetworking = true;
                 return;
             }
+            for (int i = 0; i < SpawnsPerStep && inst.Spawns.Count > 0; i++) inst.Spawns.Dequeue()();
             // whoever comes back gets the bots one by one: all of them with their skins in one go freezes the game
             // ponytail: for the first arrival only, the bots are already out while someone else is in the lobby
-            var hidden = _targets.Values.FirstOrDefault(t => t.Body != null && !t.Body.IsDestroyed && t.Body.limitNetworking);
+            var hidden = inst.Targets.FirstOrDefault(t => t.Body != null && !t.Body.IsDestroyed && t.Body.limitNetworking);
             if (hidden != null) hidden.Body.limitNetworking = false;
-            foreach (var t in _targets.Values)
+            foreach (var t in inst.Targets)
             {
                 if (!t.Runner || t.Body == null || t.Body.IsDestroyed || t.Body.IsDead()) continue;
                 if (t.Peek) { PeekStep(t, now); continue; }
@@ -394,6 +446,7 @@ namespace Oxide.Plugins
             if (body == null || !_targets.TryGetValue(body, out t)) return null;
             var shooter = info?.InitiatorPlayer;
             if (shooter == null || shooter.IsBot) return true;       // only players hurt targets: no falls, no fire
+            if (ViewOf(shooter) != t.In.Owner) return true;          // splash, melee or a trap from outside his own set
             StatsOf(shooter).Hit(info.ProjectileID, info.isHeadshot);
             if (!t.Runner && !t.Pending)
             {
@@ -422,21 +475,260 @@ namespace Oxide.Plugins
             Target t;
             if (body == null || !_targets.TryGetValue(body, out t)) return;
             _targets.Remove(body);
+            t.In.Targets.Remove(t);
+            t.In.Dead.RemoveAll(e => e == null || e.IsDestroyed);
+            t.In.Dead.Add(body);
             body.inventory.containerBelt.Clear();       // the gun would drop
+            ulong id = body.userID;
             timer.Once(0.5f, () => { if (body != null && !body.IsDestroyed) body.Kill(); });
-            timer.Once(RespawnDelay, () => { if (!_ready) return; if (t.Peek) SpawnPeeker(t.Sector, t.Home - t.Out * 1.2f); else SpawnRunner(t.Sector); });
+            timer.Once(CorpseTime + 2f, () => _botOwner.Remove(id));       // the corpse needs it longer than the body
+            timer.Once(RespawnDelay, () => { if (!Exists(t.In)) return; if (t.Peek) SpawnPeeker(t.In, t.Sector, t.Home - t.Out * 1.2f); else SpawnRunner(t.In, t.Sector); });
+        }
+
+        private bool Exists(Instance inst)
+        {
+            Instance now;
+            return _instances.TryGetValue(inst.Owner, out now) && now == inst;
         }
 
         private void OnEntitySpawned(PlayerCorpse corpse)
         {
+            ulong owner = 0;
+            bool target = corpse != null && _botOwner.TryGetValue(corpse.playerSteamID, out owner);
             NextTick(() =>
             {
                 if (corpse == null || corpse.IsDestroyed || corpse.playerSteamID == 0 || corpse.playerSteamID >= 10000000) return;
+                Instance inst = null;
+                if (target && !_instances.TryGetValue(owner, out inst)) { corpse.Kill(); return; }       // its set is gone already
+                if (inst != null) inst.Dead.Add(corpse);
                 timer.Once(CorpseTime, () => { if (corpse != null && !corpse.IsDestroyed) corpse.Kill(); });
             });
         }
 
         private object CanLootEntity(BasePlayer player, LootableCorpse corpse) => corpse != null && corpse.playerSteamID != 0 && corpse.playerSteamID < 10000000 ? (object)false : null;
+
+        // ---------- solo: a private line ----------
+        // Everything a player is or causes has an owner: 0 for the shared lobby, the player's id while he is solo. A viewer gets what
+        // has no owner (the world) and what has the owner of his own view. No entity moves to a network group of its own: the game
+        // derives the group from the position at every step, and platform and covers have to stay visible. Instead the two places
+        // everything passes are filtered: CanNetworkTo (snapshots) and NetWrite.Send (positions, flags, RPCs, signals, sync vars,
+        // voice, effects), both only while somebody is solo. So nothing has to be put back into a group afterwards.
+        // Bodies of different sets do not block each other: neither the bullet nor the movement checks look at the layer of players.
+
+        private const string SoloPatches = "alex.lobbytargets.solo";
+        private Harmony _harmony;
+        private static readonly HashSet<ulong> _solo = new HashSet<ulong>();
+        private static readonly Dictionary<ulong, ulong> _botOwner = new Dictionary<ulong, ulong>();   // bot id, owner; corpses carry the id too
+        private static readonly Dictionary<ulong, ulong> _loose = new Dictionary<ulong, ulong>();      // net id, solo player who dropped, lit or threw it
+        private static ulong? _actor;       // whose message is being worked on: effects often do not say who caused them
+        private static ulong? _effect;      // owner of the effect being sent
+        private static int _filtered;       // for the self-check: does the game really call the patch
+        [System.ThreadStatic] private static List<Connection> _allowed;
+
+        private static ulong ViewOf(BasePlayer p) => p != null && _solo.Contains(p.userID) ? (ulong)p.userID : 0;
+
+        // null: belongs to nobody, everybody gets it (world, and bots of other plugins)
+        private static ulong? OwnerOf(BaseNetworkable e)
+        {
+            if (e == null || e is DecayEntity) return null;
+            ulong owner;
+            var p = e as BasePlayer;
+            if (p != null)
+            {
+                if (p.IsBot) return _botOwner.TryGetValue(p.userID, out owner) ? owner : (ulong?)null;
+                return p.IsNpc ? (ulong?)null : ViewOf(p);
+            }
+            var corpse = e as LootableCorpse;
+            if (corpse != null) return OwnerOfId(corpse.playerSteamID);
+            var bag = e as DroppedItemContainer;
+            if (bag != null) return OwnerOfId(bag.playerSteamID);
+            if (e is DroppedItem || e is FireBall || e is TimedExplosive)
+            {
+                if (e.net != null && _loose.TryGetValue(e.net.ID.Value, out owner)) return owner;
+                return ViewOf(((BaseEntity)e).creatorEntity as BasePlayer);
+            }
+            return e.parentEntity.uid.IsValid ? OwnerOf(e.GetParentEntity()) : null;      // held weapons and what hangs on them
+        }
+
+        private static ulong? OwnerOfId(ulong id)
+        {
+            ulong owner;
+            if (id == 0) return null;
+            if (id < 10000000) return _botOwner.TryGetValue(id, out owner) ? owner : (ulong?)null;
+            return _solo.Contains(id) ? id : 0;
+        }
+
+        private static bool May(BasePlayer viewer, ulong? owner) => owner == null || owner.Value == ViewOf(viewer);
+
+        private object CanNetworkTo(BaseNetworkable entity, BasePlayer target) => target == null || May(target, OwnerOf(entity)) ? null : (object)false;
+
+        // for AimTrainer: a miss is placed on the body next to the bullet, never on one the shooter does not have
+        private bool SeesBody(BasePlayer viewer, BasePlayer body) => May(viewer, OwnerOf(body));
+
+        private static void SendPrefix(NetWrite __instance, ref SendInfo info)
+        {
+            if (info.connections == null) return;
+            ulong? owner;
+            switch ((Message.Type)(__instance.PeekPacketID() - 140))
+            {
+                case Message.Type.Effect:
+                    _filtered++;
+                    owner = _effect;
+                    break;
+                // all of these start with the id of the entity; EntityDestroy is missing on purpose, it takes hidden things away
+                case Message.Type.RPCMessage:
+                case Message.Type.EntityPosition:
+                case Message.Type.EntityFlags:
+                case Message.Type.GroupChange:
+                case Message.Type.SyncVar:
+                case Message.Type.PackedSyncVar:
+                case Message.Type.VoiceData:
+                    var data = __instance.GetBuffer();
+                    if (data.Length < 9) return;
+                    owner = OwnerOf(BaseNetworkable.serverEntities.Find(new NetworkableId(System.BitConverter.ToUInt64(data.Buffer, 1))));
+                    break;
+                default: return;
+            }
+            if (owner == null) return;
+            var allowed = _allowed ?? (_allowed = new List<Connection>());
+            allowed.Clear();
+            foreach (var c in info.connections) if (May(c.player as BasePlayer, owner)) allowed.Add(c);
+            info.connections = allowed;       // Send copies it
+        }
+
+        private static ulong? OwnerOf(Effect effect)
+        {
+            if (effect.source != 0) return OwnerOfId(effect.source);
+            return OwnerOf(BaseNetworkable.serverEntities.Find(effect.sourceEntity)) ?? OwnerOf(BaseNetworkable.serverEntities.Find(effect.entity)) ?? _actor;
+        }
+
+        private static void EffectPrefix(Effect effect) => _effect = OwnerOf(effect);
+        private static void EffectFinalizer() => _effect = null;
+
+        // impacts of explosive and burning ammo and whatever else the message of a player sets off
+        private static void RpcPrefix(Message packet)
+        {
+            var p = packet.connection?.player as BasePlayer;
+            _actor = p == null ? (ulong?)null : ViewOf(p);
+        }
+
+        private static void RpcFinalizer() => _actor = null;
+
+        private static void ExplodePrefix(TimedExplosive __instance, out ulong? __state)
+        {
+            __state = _actor;
+            _actor = OwnerOf(__instance);
+        }
+
+        private static void ExplodeFinalizer(ulong? __state) => _actor = __state;
+
+        private static readonly System.Reflection.MethodInfo[] Patched =
+        {
+            AccessTools.Method(typeof(NetWrite), "Send", new[] { typeof(SendInfo) }),
+            AccessTools.Method(typeof(EffectNetwork), "Send", new[] { typeof(Effect), typeof(EntityNetworkRange) }),
+            AccessTools.Method(typeof(ServerMgr), "OnRPCMessage", new[] { typeof(Message) }),
+            AccessTools.Method(typeof(TimedExplosive), "Explode", new[] { typeof(Vector3) }),
+        };
+
+        private static bool IsPatched(System.Reflection.MethodInfo m) => m != null && (Harmony.GetPatchInfo(m)?.Owners.Contains(SoloPatches) ?? false);
+
+        private void Filter(bool on)
+        {
+            if (on == (_harmony != null)) return;
+            if (!on)
+            {
+                _harmony.UnpatchAll(SoloPatches);
+                _harmony = null;
+                _actor = _effect = null;
+                Unsubscribe(nameof(CanNetworkTo));
+                return;
+            }
+            _harmony = new Harmony(SoloPatches);
+            Subscribe(nameof(CanNetworkTo));
+            _harmony.Patch(Patched[0], prefix: Own(nameof(SendPrefix)));
+            _harmony.Patch(Patched[1], prefix: Own(nameof(EffectPrefix)), finalizer: Own(nameof(EffectFinalizer)));
+            _harmony.Patch(Patched[2], prefix: Own(nameof(RpcPrefix)), finalizer: Own(nameof(RpcFinalizer)));
+            _harmony.Patch(Patched[3], prefix: Own(nameof(ExplodePrefix)), finalizer: Own(nameof(ExplodeFinalizer)));
+        }
+
+        private static HarmonyMethod Own(string name) => new HarmonyMethod(typeof(LobbyTargets), name);
+
+        // called by Lobby; null means it did not work
+        private object SoloStart(BasePlayer player)
+        {
+            if (player == null) return null;
+            if (_solo.Contains(player.userID)) return true;
+            try { Filter(true); }
+            catch (System.Exception e)
+            {
+                PrintError("solo is not possible, a game method changed: " + e);
+                if (_solo.Count == 0) Filter(false);
+                return null;
+            }
+            ChangeView(player, () => _solo.Add(player.userID));
+            if (_ready) AddInstance(player.userID);
+            return true;
+        }
+
+        private void SoloEnd(ulong id)
+        {
+            if (!_solo.Contains(id)) return;
+            KillInstance(id);
+            foreach (var x in _loose.Where(x => x.Value == id).ToList())
+            {
+                var e = BaseNetworkable.serverEntities.Find(new NetworkableId(x.Key));
+                if (e != null && !e.IsDestroyed) e.Kill();
+                _loose.Remove(x.Key);
+            }
+            var player = BasePlayer.FindByID(id);
+            if (player != null) ChangeView(player, () => _solo.Remove(id));
+            else _solo.Remove(id);
+            if (_solo.Count == 0) Filter(false);
+        }
+
+        // changes who sees what and brings the clients up to date at once, for the player and for everybody around him
+        private static void ChangeView(BasePlayer player, System.Action change)
+        {
+            var around = new Dictionary<BaseEntity, HashSet<Connection>>();
+            if (player.net?.subscriber != null)
+                foreach (var group in player.net.subscriber.subscribed)
+                {
+                    if (group.networkables == null || group.subscribers == null) continue;
+                    foreach (var n in group.networkables)
+                    {
+                        var e = n.handler as BaseEntity;
+                        if (e == null || e.IsDestroyed) continue;
+                        var owner = OwnerOf(e);
+                        if (owner != null) around[e] = new HashSet<Connection>(group.subscribers.Where(c => May(c.player as BasePlayer, owner)));
+                    }
+                }
+            change();
+            foreach (var x in around.OrderBy(x => x.Key.HasParent())) Update(x.Key, x.Value);      // bodies before what they hold
+        }
+
+        // had: who got the entity until now
+        private static void Update(BaseEntity e, HashSet<Connection> had)
+        {
+            var owner = OwnerOf(e);
+            var all = e.net?.group?.subscribers;
+            if (all == null) return;
+            e.OnNetworkSubscribersLeave(all.Where(c => had.Contains(c) && !May(c.player as BasePlayer, owner)).ToList());
+            e.OnNetworkSubscribersEnter(all.Where(c => !had.Contains(c) && May(c.player as BasePlayer, owner)).ToList());
+        }
+
+        // what a solo player drops, throws or sets on fire is his; the spawn itself went to the others, so it is taken back here
+        private void OnEntitySpawned(DroppedItem item) => Loose(item);
+        private void OnEntitySpawned(FireBall fire) => Loose(fire);
+        private void OnEntitySpawned(TimedExplosive bomb) => Loose(bomb);
+
+        private static void Loose(BaseEntity e)
+        {
+            if (_actor == null || _actor.Value == 0 || e == null || e.net == null) return;
+            var before = OwnerOf(e);
+            var had = new HashSet<Connection>((e.net.group?.subscribers ?? new List<Connection>()).Where(c => May(c.player as BasePlayer, before)));
+            _loose[e.net.ID.Value] = _actor.Value;
+            Update(e, had);
+        }
 
         // ---------- statistics of the last 5 minutes, top right ----------
 
@@ -497,7 +789,11 @@ namespace Oxide.Plugins
             StatsOf(player).Fire(shoot.projectiles.Select(x => x.projectileID).ToList(), Time.realtimeSinceStartup);
         }
 
-        private void OnPlayerDisconnected(BasePlayer player, string reason) => _stats.Remove(player.userID);
+        private void OnPlayerDisconnected(BasePlayer player, string reason)
+        {
+            SoloEnd(player.userID);
+            _stats.Remove(player.userID);
+        }
 
         private void StatsTick()
         {
@@ -570,8 +866,9 @@ namespace Oxide.Plugins
         [ConsoleCommand("lobbytargets.test")]
         private void CmdTest(ConsoleSystem.Arg arg)
         {
-            if (arg.Connection != null) return;
-            foreach (var t in _targets.Values.Where(x => !x.Runner).ToList())
+            if (arg.Connection != null || !_instances.ContainsKey(0)) return;
+            var shared = _instances[0].Targets;
+            foreach (var t in shared.Where(x => !x.Runner).ToList())
             {
                 float before = t.Body.health;
                 var hit = new HitInfo(null, t.Body, Rust.DamageType.Bullet, 50f, t.Body.transform.position + Vector3.up) { HitBone = StringPool.Get("spine3") };
@@ -579,13 +876,168 @@ namespace Oxide.Plugins
                 Puts(t.Body.displayName + ": 50 bullet damage becomes " + hit.damageTypes.Total().ToString("0.0") + ", health " + before);
             }
             _testUntil = Time.realtimeSinceStartup + 10f;
-            var start = _targets.Values.Where(x => x.Runner).ToDictionary(x => x, x => x.Body.transform.position);
+            var start = shared.Where(x => x.Runner).ToDictionary(x => x, x => x.Body.transform.position);
             var far = new Dictionary<Target, float>();
             timer.Repeat(0.5f, 19, () => { foreach (var s in start) if (s.Key.Body != null && !s.Key.Body.IsDestroyed) { float m, now = Vector3.Distance(s.Value, s.Key.Body.transform.position); far.TryGetValue(s.Key, out m); far[s.Key] = Mathf.Max(m, now); } });
             timer.Once(10.5f, () => Puts("runners moved, farthest from start in 10 s: " + string.Join(" ", far.Values.Select(v => v.ToString("0")))));
-            var runner = _targets.Values.FirstOrDefault(x => x.Runner);
-            if (runner != null) { int count = _targets.Count; runner.Body.Die(); timer.Once(RespawnDelay + 1f, () => Puts("runner killed and replaced: " + (_targets.Count == count) + ", old body gone " + (runner.Body == null || runner.Body.IsDestroyed)));
+            var runner = shared.FirstOrDefault(x => x.Runner);
+            if (runner != null) { int count = shared.Count; runner.Body.Die(); timer.Once(RespawnDelay + 1f, () => Puts("runner killed and replaced: " + (shared.Count == count) + ", old body gone " + (runner.Body == null || runner.Body.IsDestroyed)));
                 timer.Once(CorpseTime + 2f, () => Puts("loot left on the ground: " + BaseNetworkable.serverEntities.OfType<BaseEntity>().Count(e => (e is DroppedItem || e is DroppedItemContainer || e is PlayerCorpse) && Vector3.Distance(e.transform.position, _center) < 100f))); }
+        }
+
+        // RCON self-check of solo with three fake players: A and B solo, C in the shared lobby.
+        // lobbytargets.solotest [x y z]: where to build the sets when there is no lobby
+        [ConsoleCommand("lobbytargets.solotest")]
+        private void CmdSoloTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            var people = new List<BasePlayer>();
+            var bodies = new List<BasePlayer>();
+            BaseEntity drop = null;
+            bool bare = !_ready, others = _solo.Count > 0;
+            var oldCenter = _center;
+            var oldSpots = _spots;
+            System.Action<bool, string> check = (ok, what) => { if (!ok) problems.Add(what); };
+            try
+            {
+                if (bare)
+                {
+                    _center = arg.HasArgs(3) ? new Vector3(arg.GetFloat(0), arg.GetFloat(1), arg.GetFloat(2)) : new Vector3(0f, TerrainMeta.HeightMap.GetHeight(Vector3.zero), 0f);
+                    _spots = Enumerable.Range(0, 5).Select(i => new[] { _center.x + i * 2f, _center.y, _center.z + 20f, 180f }).ToList();
+                    _covers.Clear();
+                    _ready = true;
+                    var set = AddInstance(0);
+                    while (set.Spawns.Count > 0) set.Spawns.Dequeue()();
+                }
+                for (ulong id = 20000001; id <= 20000003; id++)
+                {
+                    var p = GameManager.server.CreateEntity(PlayerPrefab, _center + Vector3.up * 3f, Quaternion.identity) as BasePlayer;
+                    people.Add(p);
+                    p.enableSaving = false;
+                    p.userID = id;
+                    p.UserIDString = id.ToString();
+                    p.displayName = "ABC".Substring(people.Count - 1, 1);
+                    p.Spawn();
+                }
+                BasePlayer a = people[0], b = people[1], c = people[2];
+
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                check(SoloStart(a) != null, "solo did not start");
+                double start = watch.Elapsed.TotalMilliseconds, sum = 0, worst = 0;
+                check(SoloStart(b) != null, "second solo did not start");
+                if (problems.Count > 0) return;
+                foreach (var p in new[] { a, b })
+                {
+                    var spawns = _instances[p.userID].Spawns;
+                    while (spawns.Count > 0)
+                    {
+                        watch.Restart();
+                        spawns.Dequeue()();
+                        double ms = watch.Elapsed.TotalMilliseconds;
+                        worst = System.Math.Max(worst, ms);
+                        if (p == a) sum += ms;
+                    }
+                }
+                Instance shared = _instances[0], setA = _instances[a.userID], setB = _instances[b.userID];
+                var sets = new[] { shared, setA, setB };
+                foreach (var set in sets)
+                {
+                    bodies.AddRange(set.Targets.Select(t => t.Body));
+                    int standing = set.Targets.Count(t => !t.Runner);
+                    check(standing == _spots.Count, "set " + set.Owner + " has " + standing + " of " + _spots.Count + " standing targets");
+                    check(set.Targets.Any(t => t.Runner), "set " + set.Owner + " has no runners");
+                }
+                if (problems.Count > 0) return;
+
+                // who gets what: every viewer against every body with its weapon and every player, through the hook the network asks
+                foreach (var viewer in people)
+                {
+                    foreach (var set in sets)
+                        foreach (var t in set.Targets)
+                        {
+                            bool own = set.Owner == (viewer == c ? 0 : (ulong)viewer.userID);
+                            check((CanNetworkTo(t.Body, viewer) == null) == own, viewer.displayName + " and a target of set " + set.Owner);
+                            foreach (var child in t.Body.children) check((CanNetworkTo(child, viewer) == null) == own, viewer.displayName + " and a weapon of set " + set.Owner);
+                        }
+                    foreach (var other in people) check((CanNetworkTo(other, viewer) == null) == (viewer == other), viewer.displayName + " and player " + other.displayName);
+                }
+
+                // the packet filter on real packets with made-up connections, never sent
+                var lines = people.ToDictionary(p => p, p => new Connection { userid = p.userID, player = p });
+                System.Func<Message.Type, BaseEntity, string> reaches = (type, e) =>
+                {
+                    var write = Net.sv.StartWrite();
+                    write.PacketID(type);
+                    if (e != null) write.EntityID(e.net.ID);
+                    var info = new SendInfo(lines.Values.ToList());
+                    SendPrefix(write, ref info);
+                    write.RemoveReference();
+                    return string.Concat(people.Where(p => info.connections.Contains(lines[p])).Select(p => p.displayName));
+                };
+                System.Action<string, string, string> expect = (what, got, want) => check(got == want, what + " reaches '" + got + "' instead of '" + want + "'");
+                foreach (var type in new[] { Message.Type.RPCMessage, Message.Type.EntityPosition, Message.Type.EntityFlags, Message.Type.GroupChange, Message.Type.SyncVar, Message.Type.PackedSyncVar, Message.Type.VoiceData })
+                {
+                    expect(type + " of A", reaches(type, a), "A");
+                    expect(type + " of C", reaches(type, c), "C");
+                    expect(type + " of a target of B", reaches(type, setB.Targets[0].Body), "B");
+                    expect(type + " of a shared target", reaches(type, shared.Targets[0].Body), "C");
+                }
+                expect("EntityDestroy of A", reaches(Message.Type.EntityDestroy, a), "ABC");
+
+                const string sound = "assets/bundled/prefabs/fx/impacts/additive/fire.prefab";
+                System.Func<Effect, string> heard = fx => { EffectPrefix(fx); var got = reaches(Message.Type.Effect, null); EffectFinalizer(); return got; };
+                expect("a shot of A", heard(new Effect(sound, _center, Vector3.up, lines[a])), "A");
+                expect("a shot of C", heard(new Effect(sound, _center, Vector3.up, lines[c])), "C");
+                expect("an effect on a target of B", heard(new Effect(sound, setB.Targets[0].Body, 0, Vector3.zero, Vector3.up)), "B");
+                expect("an effect of the world", heard(new Effect(sound, _center, Vector3.up)), "ABC");
+                _actor = ViewOf(a);
+                expect("an impact of A without a name", heard(new Effect(sound, _center, Vector3.up)), "A");
+                drop = ItemManager.CreateByName("wood", 1).Drop(_center + Vector3.up * 3f, Vector3.zero);
+                _actor = null;
+                check(drop != null && OwnerOf(drop) == (ulong)a.userID, "what A drops is not his");
+
+                // the patches are in and the game really runs through them: one effect to nobody
+                foreach (var m in Patched) check(IsPatched(m), "not patched: " + m);
+                int before = _filtered;
+                EffectNetwork.Send(new Effect(sound, _center, Vector3.up) { targets = new List<Connection>() });
+                check(_filtered == before + 1, "the game does not call the packet filter");
+
+                // damage only inside the own set
+                foreach (var shooter in people)
+                    foreach (var set in sets)
+                    {
+                        var body = set.Targets[0].Body;
+                        bool refused = Interface.CallHook("OnEntityTakeDamage", body, new HitInfo(shooter, body, Rust.DamageType.Bullet, 50f, body.transform.position + Vector3.up)) != null;
+                        check(refused == (set.Owner != ViewOf(shooter)), shooter.displayName + " hits set " + set.Owner + ": " + (refused ? "refused" : "counted"));
+                    }
+
+                SoloEnd(a.userID);
+                check(setA.Targets.All(t => t.Body == null || t.Body.IsDestroyed), "targets of A are left");
+                check(drop == null || drop.IsDestroyed, "the dropped item of A is left");
+                check(CanNetworkTo(a, c) == null && CanNetworkTo(c, a) == null && CanNetworkTo(shared.Targets[0].Body, a) == null, "A is not back in the shared lobby");
+                check(CanNetworkTo(b, a) != null && setB.Targets.All(t => !t.Body.IsDestroyed), "the end of A changed B");
+                Puts("solo start " + start.ToString("0.0") + " ms, then " + setA.Targets.Count + " bodies in " + sum.ToString("0.0") + " ms, slowest " + worst.ToString("0.0") + " ms, " + SpawnsPerStep + " per step");
+            }
+            catch (System.Exception e) { problems.Add(e.ToString()); }
+            finally
+            {
+                _actor = _effect = null;
+                foreach (var p in people)
+                {
+                    if (p == null) continue;
+                    SoloEnd(p.userID);
+                    _stats.Remove(p.userID);
+                    if (!p.IsDestroyed) p.Kill();
+                }
+                if (drop != null && !drop.IsDestroyed) drop.Kill();
+                if (bare) { KillInstance(0); _ready = false; _center = oldCenter; _spots = oldSpots; }
+                check(_instances.Keys.All(id => id == 0 || _solo.Contains(id)), "a set is left");
+                check(_botOwner.Values.Concat(_loose.Values).All(id => id == 0 || _solo.Contains(id)), "owners are left");
+                check(bodies.All(x => x == null || x.IsDestroyed || _targets.ContainsKey(x)), "bodies are left");
+                check(others || (_harmony == null && !Patched.Any(IsPatched)), "the patches are left");
+                Puts("solotest: " + (problems.Count == 0 ? "PASS" : problems.Count + " problems\n  " + string.Join("\n  ", problems.Distinct().Take(30))));
+            }
         }
     }
 }
