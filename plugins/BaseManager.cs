@@ -3,7 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using Newtonsoft.Json;
 using Oxide.Core;
+using Oxide.Core.Plugins;
 using UnityEngine;
 
 namespace Oxide.Plugins
@@ -36,7 +38,6 @@ namespace Oxide.Plugins
         }
         // ---------- tuning knobs ----------
 
-        private const int MaxBases = 10;
         private const float AimRange = 80f;
         private const float StandOut = 0.75f;         // lowest foundation top above the aimed point
         private const float RaiseStep = 0.25f;
@@ -58,12 +59,16 @@ namespace Oxide.Plugins
         private const float NoBuildRange = 60f;
         private const float JobTick = 0.1f;           // the animated build runs in steps of this many seconds
         private const float DefaultSpeed = 8f;        // building parts per second
+        private const float RaidSpeed = 50f;          // in a raid room the base has to stand before the raid
+        private const float TcRange = 16f;            // the game's building privilege: metres from any block of the building
         private const float MaxSpeed = 200f;
         private const float FreshTime = 1.5f;         // fake materials: a new part stays green this long
         private const float AskTimeout = 30f;         // "overwrite earlier phases?" counts as no after this
         private const ulong ContainerSkin = 10221;    // shipping container metal skin, it takes colours
         private const uint ColourNew = 2, ColourPhase = 13, ColourUp = 1, ColourWarn = 11, ColourOld = 0; // palette: green, yellow, blue, red; 0 = plain grey sheet metal
         private const float MatchDistance = 0.2f;     // a world entity is the saved one when it stands this close
+
+        [PluginReference] private Plugin Lobby;
 
         private int _groundMask;
         private int _constructionMask;
@@ -95,6 +100,21 @@ namespace Oxide.Plugins
             public float Top;                         // foundations: top above the pivot
             public List<float> Corners;               // foundations: x,z corner pairs in piece space
             public float SoftX, SoftZ;                // walls: soft side direction in the base frame
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public List<Stored> Items; // containers: what is in it, null = never recorded
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool On;       // switches
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public int Num;       // electrical branch: power for the branch
+        }
+
+        // one item in a container; short names and no empty fields, a base has hundreds of them
+        private class Stored
+        {
+            public string N;                          // short name
+            public int A = 1;                         // amount
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public int P, Ammo, Data, Bp, Cap, Cell, Turn; // slot; loaded rounds + 1; instance data; blueprint; slots inside; weapon rack cell + 1 and rotation
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public ulong S;       // skin
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public float C, M;    // condition, max. condition
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string Name, Text, AmmoType;
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public List<Stored> In;     // attachments, backpack, liquid
         }
 
         // timeline: T 0 = built (G = grade), 1 = grade changed to G, 2 = removed
@@ -128,6 +148,7 @@ namespace Oxide.Plugins
             public string Desc = "";
             public bool Finished, PowerOn, CropsGrown;
             public bool Timeline = true;              // false: no tracked order (old footprints), built bottom to top
+            public bool Quick;                        // made by /build quicksave: the next one of the same name replaces it
             public int NextId;
             public bool HasAnchor;                    // where the base stands in this world (for later phases)
             public float AX, AY, AZ, AYaw;
@@ -155,6 +176,7 @@ namespace Oxide.Plugins
             public Vector3? P1, P2;
             public float AreaUp = 4f, AreaDown = 2f;
             public Ask Ask;
+            public HashSet<BaseEntity> Only;                                    // quick save: exactly these parts, contents included
         }
 
         private class Ask
@@ -199,7 +221,7 @@ namespace Oxide.Plugins
         private void Unload()
         {
             SaveData();
-            foreach (var job in _jobs.Values) { job.XRay = false; XRay(job); }
+            foreach (var job in _jobs.Values.ToList()) if (job.Room != 0 && !job.Closed) FinishJob(job); else { job.XRay = false; XRay(job); }
             foreach (var player in BasePlayer.activePlayerList)
             {
                 UiKit.Hide(player, HudUi);
@@ -221,7 +243,7 @@ namespace Oxide.Plugins
         private void OnPlayerDisconnected(BasePlayer player, string reason)
         {
             Job job;
-            if (_jobs.TryGetValue(player.userID, out job)) { job.XRay = false; XRay(job); } // nothing stays left out
+            if (_jobs.TryGetValue(player.userID, out job) && job.Room == 0) { job.XRay = false; XRay(job); } // nothing stays left out; raid rooms: JobTickAll
             _previews.Remove(player.userID);
             _ui.Remove(player.userID);
         }
@@ -243,7 +265,6 @@ namespace Oxide.Plugins
                 var list = new List<BaseSave>();
                 foreach (var fp in pair.Value)
                 {
-                    if (list.Count >= MaxBases) break;
                     var b = new BaseSave { Name = fp.Name, Timeline = false, Desc = "imported from Footprint Tester" };
                     foreach (var p in fp.Foundations)
                     {
@@ -316,7 +337,7 @@ namespace Oxide.Plugins
         private void CmdBase(BasePlayer player, string command, string[] args)
         {
             if (player == null) return;
-            if (!player.IsAdmin) { SendReply(player, "Admins only."); return; }
+            if (!CanUse(player)) { SendReply(player, "Only in a build room, or in a raid room before the raid starts."); return; }
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             string a1 = args.Length > 1 ? args[1] : null;
             string rest = args.Length > 1 ? string.Join(" ", args, 1, args.Length - 1) : null;
@@ -346,6 +367,8 @@ namespace Oxide.Plugins
                 case "tol": SetTolerance(player, a1); break;
                 case "lock": ToggleLock(player); break;
                 case "desc": SetDesc(player, rest); break;
+                case "quicksave": case "qs": QuickSaveCommand(player, a1); break;
+                case "register": RegisterCommand(player); break;
                 default: Usage(player); break;
             }
         }
@@ -355,6 +378,8 @@ namespace Oxide.Plugins
             SendReply(player,
                 "<color=#ffb400>Base Manager</color>  (/base = menu)\n" +
                 "A base is made of phases. " + PhaseHelp + "\n" +
+                "<color=#ffd966>/base quicksave [Name]</color>  save the whole base of this tool cupboard at once, with everything in its boxes\n" +
+                "<color=#ffd966>/base register</color>  remember what is in every container here (for /refill and for loading)\n" +
                 "<color=#ffd966>/base start Name</color>  from now on, record what you build, upgrade and tear down\n" +
                 "<color=#ffd966>/base save [Name] [Phase]</color>  finish the running phase, the next one starts\n" +
                 "<color=#ffd966>/base save finish</color>  last phase, base done  ·  <color=#ffd966>/base stop</color>  stop recording\n" +
@@ -362,7 +387,7 @@ namespace Oxide.Plugins
                 "<color=#ffd966>/base load Name [Phase] [1|2|3]</color>  tool: preview, left click = build\n" +
                 "<color=#ffd966>/base nextphase | previousphase | complete</color>  while building: phase forward/back, finish all\n" +
                 "<color=#ffd966>/base speed 1-" + MaxSpeed + "</color>  parts per second  ·  <color=#ffd966>/base fake | real</color>  color mode or real materials\n" +
-                "<color=#ffd966>/base delete Name</color>  ·  <color=#ffd966>/base list</color>  ·  max. " + MaxBases + " bases\n" +
+                "<color=#ffd966>/base delete Name</color>  ·  <color=#ffd966>/base list</color>\n" +
                 "<color=#ffd966>/base snap [metres] | lock | tol 0-100</color>  preview: snap menu (find a spot), lock, allowed underground");
         }
 
@@ -370,7 +395,7 @@ namespace Oxide.Plugins
         {
             var list = BasesOf(player);
             if (list.Count == 0) { SendReply(player, "No bases yet. /base start Name"); return; }
-            var sb = new StringBuilder("<color=#ffb400>Your bases</color> (" + list.Count + "/" + MaxBases + ")");
+            var sb = new StringBuilder("<color=#ffb400>Your bases</color> (" + list.Count + ")");
             foreach (var b in list)
                 sb.Append("\n<color=#ffd966>" + b.Name + "</color>  " + b.Phases.Count + " phases" + (b.Finished ? ", done" : "") +
                     (b.Phases.Count > 0 ? ", " + b.Phases[b.Phases.Count - 1].Blocks + " parts" : ""));
@@ -382,13 +407,20 @@ namespace Oxide.Plugins
             var b = FindBase(player, name);
             if (b == null) { SendReply(player, "No base '" + name + "'. /base list"); return; }
             BasesOf(player).Remove(b);
-            var s = SessionOf(player);
-            if (s != null && s.Base == b) _sessions.Remove(player.userID);
-            foreach (var key in _photos.Keys.Where(k => k.StartsWith(player.userID + "|" + b.Name + "|")).ToList()) _photos.Remove(key);
+            Forget(player, b);
             InvalidateCaches(b);
             SaveData();
-            SavePhotos();
             SendReply(player, "Base '" + b.Name + "' deleted.");
+        }
+
+        // what hangs on a saved base that is gone: its recording and its photos
+        private void Forget(BasePlayer player, BaseSave b)
+        {
+            var s = SessionOf(player);
+            if (s != null && s.Base == b) _sessions.Remove(player.userID);
+            var photos = _photos.Keys.Where(k => k.StartsWith(player.userID + "|" + b.Name + "|")).ToList();
+            foreach (var key in photos) _photos.Remove(key);
+            if (photos.Count > 0) SavePhotos();
         }
 
         private void SetDesc(BasePlayer player, string text)
@@ -536,6 +568,13 @@ namespace Oxide.Plugins
                 ent.SoftX = soft.x;
                 ent.SoftZ = soft.z;
             }
+            if (s.Only != null)
+            {
+                ent.Items = ReadAll(e);
+                ent.On = (e is ElectricSwitch || e is SmartSwitch) && e.IsOn();
+                var branch = e as ElectricalBranch;
+                if (branch != null) ent.Num = branch.branchAmount;
+            }
             s.Base.Ents.Add(ent);
             s.Map[e.net.ID.Value] = ent.Id;
             return ent;
@@ -606,6 +645,7 @@ namespace Oxide.Plugins
             {
                 var e = n as BaseEntity;
                 if (!Savable(e) || e.GetParentEntity() != null || (e.transform.position - me).sqrMagnitude > CopyRange * CopyRange) continue;
+                if (!player.IsAdmin && e.OwnerID != player.userID) continue; // a load replaces the copy: never someone else's base
                 List<BaseEntity> list;
                 if (!live.TryGetValue(e.PrefabName, out list)) live[e.PrefabName] = list = new List<BaseEntity>();
                 list.Add(e);
@@ -649,7 +689,6 @@ namespace Oxide.Plugins
         {
             if (!ValidName(name)) { SendReply(player, "Name: 1-24 characters, letters, numbers, _ and - only."); return null; }
             var list = BasesOf(player);
-            if (list.Count >= MaxBases) { SendReply(player, "Already " + MaxBases + " bases saved. Delete one first (/base delete Name)."); return null; }
             var b = new BaseSave { Name = name };
             list.Add(b);
             return b;
@@ -914,27 +953,32 @@ namespace Oxide.Plugins
                 if (!s.Selecting || s.P1 == null) continue;
                 var player = BasePlayer.FindByID(pair.Key);
                 if (player == null || !player.IsConnected) continue;
-                float d = SelectionInterval + 0.1f;
-                var box = AreaBox(s);
-                Vector3 min = box.min, max = box.max;
-                var c = new Vector3[8];
-                for (int k = 0; k < 8; k++) c[k] = new Vector3((k & 1) == 0 ? min.x : max.x, (k & 2) == 0 ? min.y : max.y, (k & 4) == 0 ? min.z : max.z);
-                for (int k = 0; k < 8; k++)
-                    for (int bit = 1; bit < 8; bit <<= 1)
-                        if ((k & bit) == 0)
-                        {
-                            Line(player, d, Cyan, c[k], c[k | bit]);
-                            Line(player, d, Cyan, c[k] + Vector3.up * 0.04f, c[k | bit] + Vector3.up * 0.04f);
-                        }
-                Sphere(player, d, Green, s.P1.Value, 0.4f);
-                if (s.P2 != null) Sphere(player, d, Yellow, s.P2.Value, 0.4f);
-                // text keeps its colour at any distance: corner labels and the box's top corners stay visible far away
-                player.SendConsoleCommand("ddraw.text", d, Green, s.P1.Value + Vector3.up * 0.8f, "<size=14><b>Corner 1</b></size>");
-                if (s.P2 != null) player.SendConsoleCommand("ddraw.text", d, Yellow, s.P2.Value + Vector3.up * 0.8f, "<size=14><b>Corner 2</b></size>");
-                for (int k = 2; k < 8; k++)
-                    if ((k & 2) != 0) player.SendConsoleCommand("ddraw.text", d, Cyan, c[k], "<size=20><b>+</b></size>");
-                player.SendConsoleCommand("ddraw.text", d, Cyan, box.center + Vector3.up * (box.extents.y + 0.5f), "<size=16>" + s.Base.Name + " · Phase " + (s.Base.Phases.Count + 1) + "</size>");
+                AsAdmin(player, () => DrawArea(player, s));
             }
+        }
+
+        private static void DrawArea(BasePlayer player, Session s)
+        {
+            float d = SelectionInterval + 0.1f;
+            var box = AreaBox(s);
+            Vector3 min = box.min, max = box.max;
+            var c = new Vector3[8];
+            for (int k = 0; k < 8; k++) c[k] = new Vector3((k & 1) == 0 ? min.x : max.x, (k & 2) == 0 ? min.y : max.y, (k & 4) == 0 ? min.z : max.z);
+            for (int k = 0; k < 8; k++)
+                for (int bit = 1; bit < 8; bit <<= 1)
+                    if ((k & bit) == 0)
+                    {
+                        Line(player, d, Cyan, c[k], c[k | bit]);
+                        Line(player, d, Cyan, c[k] + Vector3.up * 0.04f, c[k | bit] + Vector3.up * 0.04f);
+                    }
+            Sphere(player, d, Green, s.P1.Value, 0.4f);
+            if (s.P2 != null) Sphere(player, d, Yellow, s.P2.Value, 0.4f);
+            // text keeps its colour at any distance: corner labels and the box's top corners stay visible far away
+            player.SendConsoleCommand("ddraw.text", d, Green, s.P1.Value + Vector3.up * 0.8f, "<size=14><b>Corner 1</b></size>");
+            if (s.P2 != null) player.SendConsoleCommand("ddraw.text", d, Yellow, s.P2.Value + Vector3.up * 0.8f, "<size=14><b>Corner 2</b></size>");
+            for (int k = 2; k < 8; k++)
+                if ((k & 2) != 0) player.SendConsoleCommand("ddraw.text", d, Cyan, c[k], "<size=20><b>+</b></size>");
+            player.SendConsoleCommand("ddraw.text", d, Cyan, box.center + Vector3.up * (box.extents.y + 0.5f), "<size=16>" + s.Base.Name + " · Phase " + (s.Base.Phases.Count + 1) + "</size>");
         }
 
         private void ShowAreaMenu(BasePlayer player, Session s)
@@ -1056,7 +1100,8 @@ namespace Oxide.Plugins
                 var d = e as DecayEntity;
                 if (d != null && d.buildingID != 0) buildings.Add((ulong)d.buildingID);
             }
-            if (area != null)
+            if (s.Only != null) set.UnionWith(s.Only);
+            else if (area != null)
             {
                 var found = new List<BaseEntity>();
                 Vis.Entities(area.Centre, area.Radius, found);
@@ -1333,6 +1378,7 @@ namespace Oxide.Plugins
             StoreAnchor(s);
             InvalidateCaches(b);
             SaveData();
+            if (s.Only != null) return;               // the quick save has its own answer
             string next = finish ? "Base finished, recording ended."
                 : s.Tracking ? "Now running: phase " + (b.Phases.Count + 1) + " (being recorded)."
                 : "Next phase: " + (b.Phases.Count + 1) + ". Keep building, then /base save.";
@@ -1432,7 +1478,9 @@ namespace Oxide.Plugins
             var b = FindBase(player, name);
             if (b == null) { SendReply(player, "No base '" + name + "'. /base list"); return; }
             if (b.Phases.Count == 0) { SendReply(player, "'" + b.Name + "' has no saved phase yet."); return; }
-            int phase = 1;
+            // a raid needs the whole base; everywhere else the build starts with the first phase
+            bool raid = RoomOf(player.userID) != 0;
+            int phase = raid ? b.Phases.Count : 1;
             if (phaseText != null)
             {
                 string p = phaseText.ToLowerInvariant();
@@ -1451,9 +1499,10 @@ namespace Oxide.Plugins
             }
             // at the base (the one being recorded, or any built copy near the player): swap the phase in place;
             // away from it: the placement tool
+            // raid room: always the tool, a second copy of a base (or the same base of a teammate) must never be replaced
             var s = SessionOf(player);
-            if (s != null && s.Base == b && s.HasAnchor && Standing(s) && Dist2D(player.transform.position, s.O) <= CopyRange) { PreviewInPlace(player, s, phase); return; }
-            var copy = FindCopy(player, b);
+            if (!raid && s != null && s.Base == b && s.HasAnchor && Standing(s) && Dist2D(player.transform.position, s.O) <= CopyRange) { PreviewInPlace(player, s, phase); return; }
+            var copy = raid ? null : FindCopy(player, b);
             if (copy != null)
             {
                 s = OpenSession(player, b);
@@ -1476,13 +1525,18 @@ namespace Oxide.Plugins
             SendReply(player, "Tool '" + b.Name + "' phase " + phase + " in your inventory. In hand: preview, left click = build, middle click = menu.");
         }
 
+        private static bool HoldsTool(BasePlayer player)
+        {
+            var item = player != null ? player.GetActiveItem() : null;
+            return item != null && item.info.shortname == ToolItem && item.name != null && item.name.StartsWith(ToolPrefix);
+        }
+
         // the tool's name: "Base: Name | Phase 2 | Modus 3"
         private Footprint HeldFootprint(BasePlayer player, out int mode)
         {
             mode = DefaultMode;
-            var item = player != null ? player.GetActiveItem() : null;
-            if (item == null || item.info.shortname != ToolItem || item.name == null || !item.name.StartsWith(ToolPrefix)) return null;
-            string rest = item.name.Substring(ToolPrefix.Length);
+            if (!HoldsTool(player)) return null;
+            string rest = player.GetActiveItem().name.Substring(ToolPrefix.Length);
             int tag = rest.LastIndexOf(ModeTag), tagLen = ModeTag.Length; if (tag < 0) { tag = rest.LastIndexOf(LegacyModeTag); tagLen = LegacyModeTag.Length; }
             if (tag >= 0)
             {
@@ -1536,8 +1590,52 @@ namespace Oxide.Plugins
                     Top = e.Top, Corners = e.Corners, Group = e.Group, Ent = e.Id,
                     Sink = !standing.Any(o => new Vector2(o.X - e.X, o.Z - e.Z).magnitude <= 1.8f && o.Y >= e.Y + e.Top - 0.5f && o.Y <= e.Y + e.Top + 3.5f)
                 });
+            AddSolids(fp, b, st);
             _footCache[key] = fp;
             return fp;
+        }
+
+        // every building part the base has in this phase or at its end, hung on its nearest foundation: the TC range
+        // of a base comes from all its blocks, not only from its foundations
+        private static void AddSolids(Footprint fp, BaseSave b, Dictionary<int, State> now)
+        {
+            var end = Replay(b, b.Events.Count);
+            var parts = b.Ents.Where(e => { State x; return e.Parent < 0 && (now.TryGetValue(e.Id, out x) && x.Built || end.TryGetValue(e.Id, out x) && x.Built); }).ToList();
+            var withTc = new HashSet<int>(parts.Where(e => e.Prefab.Contains("cupboard.tool")).Select(e => e.Group));
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            foreach (var e in parts)
+            {
+                Bounds box;
+                if (!BlockBounds(e.Prefab, out box)) continue;
+                int foot = 0;
+                float best = float.MaxValue;
+                for (int i = 0; i < fp.Foundations.Count; i++)
+                {
+                    var f = byEnt[fp.Foundations[i].Ent];
+                    float d = f == e ? -1f : new Vector2(f.X - e.X, f.Z - e.Z).sqrMagnitude;
+                    if (d < best) { best = d; foot = i; }
+                }
+                var on = byEnt[fp.Foundations[foot].Ent];
+                var s = new Solid { Foot = foot, Off = new Vector3(e.X - on.X, e.Y - on.Y, e.Z - on.Z), Rot = Quaternion.Euler(e.RX, e.RY, e.RZ), Box = box, Tc = withTc.Contains(e.Group) };
+                fp.Solids.Add(s);
+                fp.Reach = Mathf.Max(fp.Reach, new Vector2(e.X - byEnt[fp.Foundations[0].Ent].X, e.Z - byEnt[fp.Foundations[0].Ent].Z).magnitude + box.extents.magnitude + box.center.magnitude);
+            }
+        }
+
+        private static readonly Dictionary<string, Bounds?> BoundsOf = new Dictionary<string, Bounds?>();
+
+        // the box of a building block as its prefab has it, the same the game measures building privilege with
+        private static bool BlockBounds(string prefab, out Bounds box)
+        {
+            Bounds? known;
+            if (!BoundsOf.TryGetValue(prefab, out known))
+            {
+                var go = prefab.Contains("/building core/") ? GameManager.server.FindPrefab(prefab) : null;
+                var block = go != null ? go.GetComponent<BuildingBlock>() : null;
+                BoundsOf[prefab] = known = block != null ? (Bounds?)block.bounds : null;
+            }
+            box = known ?? new Bounds();
+            return known != null;
         }
 
         private void Place(BasePlayer player, Footprint fp, int mode, PreviewState state)
@@ -1546,10 +1644,11 @@ namespace Oxide.Plugins
             if (locked) fp = state.LockedFp;
             var plan = locked ? state.Locked : MakePlan(player, fp, mode, state, null);
             if (plan == null) { SendReply(player, "Look at the ground (max. " + AimRange + " m)."); return; }
-            if (plan.Status == FootLevels.Status.Blocked)
+            if (locked) RoomRules(player, fp, plan);  // it may be minutes old, others have built since
+            if (Refused(plan) != null)
             {
-                DrawPlan(player, fp, plan, 6f);
-                SendReply(player, "Can't build here: " + plan.Reason + ". The red foundations show where.");
+                AsAdmin(player, () => DrawPlan(player, fp, plan, 6f));
+                SendReply(player, "Can't build here: " + Refused(plan) + ". The red foundations show where.");
                 return;
             }
             Unlock(state);
@@ -1566,6 +1665,11 @@ namespace Oxide.Plugins
         private class Job
         {
             public BasePlayer Player;
+            public ulong Owner;
+            public int Room;                          // raid room it was started in, 0 = none
+            public HashSet<ulong> Team;               // authorised on TCs, turrets and code locks
+            public string Code;                       // of every code lock
+            public List<Box> Planned;                 // raid room: what it will place, counts as built for everyone else
             public BaseSave Base;
             public Session S;
             public Vector3 O;
@@ -1652,6 +1756,8 @@ namespace Oxide.Plugins
                     if (job.Live.TryGetValue(ent.Id, out live) && live != null && !live.IsDestroyed) continue;
                     Spawn(job, ent, null);
                 }
+                // a turret or battery that was away has lost its wires
+                if (job.Wired > 0) ApplyWires(job, job.Base.Phases[job.Wired - 1]);
             }
             catch (Exception e) { PrintWarning("Roof X-Ray failed: " + e.Message); }
             finally { _quiet = false; }
@@ -1677,6 +1783,7 @@ namespace Oxide.Plugins
                 if (plan.Sandwich != null && plan.Sandwich[i]) shift += Vector3.down * HalfWall;
                 job.Shift[e.Id] = shift;
             }
+            if (job.Room != 0) job.Planned = BoxesOf(fp, plan.Positions, yaw);
             RunJob(player, job);
         }
 
@@ -1814,7 +1921,11 @@ namespace Oxide.Plugins
         private Job BeginJob(BasePlayer player, BaseSave b, Vector3 o, float yaw, int phaseIndex)
         {
             var byEnt = b.Ents.ToDictionary(x => x.Id);
-            var job = new Job { Player = player, Base = b, O = o, Yaw = yaw, ByEnt = byEnt, PhaseIndex = phaseIndex };
+            var job = new Job { Player = player, Owner = player.userID, Base = b, O = o, Yaw = yaw, ByEnt = byEnt, PhaseIndex = phaseIndex };
+            job.Room = RoomOf(job.Owner);
+            job.Team = TeamOf(job.Owner);
+            job.Code = UnityEngine.Random.Range(1000, 10000).ToString();
+            if (job.Room != 0) job.Speed = RaidSpeed;
             job.EventPhase = new int[b.Events.Count];
             for (int i = 0, k = 0; i < b.Events.Count; i++)
             {
@@ -1834,7 +1945,8 @@ namespace Oxide.Plugins
                 }
             }
             Job old;
-            if (_jobs.TryGetValue(player.userID, out old)) { old.Closed = true; XRay(old); }
+            // raid room: main base and FOB one after the other, the first one must not stay half built
+            if (_jobs.TryGetValue(player.userID, out old)) { if (old.Room != 0 && !old.Closed) FinishJob(old); else { old.Closed = true; XRay(old); } }
             _jobs[player.userID] = job;
 
             var s = OpenSession(player, b);
@@ -1858,8 +1970,28 @@ namespace Oxide.Plugins
             while (job.Cursor < job.Target) Step(job, true);
             job.Target = b.Phases[job.PhaseIndex].End;
             ShowBuildUi(player, job);
-            SendReply(player, "Building '" + b.Name + "' Phase " + (job.PhaseIndex + 1) + "/" + b.Phases.Count + " (" + b.Phases[job.PhaseIndex].Name + "), " + F(job.Speed) + " parts/s." +
+            if (player.IsConnected) SendReply(player, "Building '" + b.Name + "' Phase " + (job.PhaseIndex + 1) + "/" + b.Phases.Count + " (" + b.Phases[job.PhaseIndex].Name + "), " + F(job.Speed) + " parts/s." +
+                (b.Ents.Any(e => e.Prefab.Contains("/locks/")) ? " Code of all locks: " + job.Code + "." : "") +
                 (job.Restore ? "\nPreview on your base: step through phases in the menu, \"Back\" restores the base and recording continues." : ""));
+        }
+
+        // what is left of a build at once, with its real look and nothing left out; the job is over
+        private void FinishJob(Job job)
+        {
+            bool fake = job.Fake;
+            job.Fake = job.XRay = false;
+            while (job.Cursor < job.Target) Step(job, true);
+            XRay(job);
+            if (fake) RepaintAll(job);
+            EndJob(job);
+        }
+
+        private void EndJob(Job job)
+        {
+            job.Closed = true;
+            Job now;
+            if (_jobs.TryGetValue(job.Owner, out now) && now == job) _jobs.Remove(job.Owner);
+            if (job.Player != null) UiKit.Hide(job.Player, BuildUi);
         }
 
         // is the session's base standing in this world (any saved part alive)?
@@ -1998,9 +2130,15 @@ namespace Oxide.Plugins
             Quaternion rot;
             if (parent != null) { pos = new Vector3(ent.X, ent.Y, ent.Z); rot = Quaternion.Euler(ent.RX, ent.RY, ent.RZ); }
             else pos = EntWorld(job.O, job.Yaw, ent, job.ByEnt, out rot) + ShiftOf(job, ent);
-            var e = GameManager.server.CreateEntity(ent.Prefab, parent != null ? Vector3.zero : pos, parent != null ? Quaternion.identity : rot, true);
+            string prefab = ent.Prefab;
+            ItemDefinition lockItem;
+            // a key lock only knows its owner: in a raid room the whole team has to get in
+            if (job.Room != 0 && _deployItem.TryGetValue(StringPool.Get(prefab), out lockItem) && lockItem.shortname == "lock.key") prefab = DeployPrefab("lock.code") ?? prefab;
+            var e = GameManager.server.CreateEntity(prefab, parent != null ? Vector3.zero : pos, parent != null ? Quaternion.identity : rot, true);
             if (e == null) return;
-            e.OwnerID = job.Player.userID;
+            e.OwnerID = job.Owner;
+            var bag = e as SleepingBag;
+            if (bag != null) bag.deployerUserID = job.Owner; // read in Spawn
             var block = e as BuildingBlock;
             if (block == null && ent.Skin != 0) e.skinID = ent.Skin;
             if (parent != null)
@@ -2045,6 +2183,15 @@ namespace Oxide.Plugins
             if (block != null) Paint(job, block, ent.Id);
             var crop = e as GrowableEntity;
             if (crop != null && job.Base.CropsGrown) NextTick(() => Ripen(crop));
+            Authorise(e, job.Team, job.Code);
+            if (ent.On && e is ElectricSwitch) ((ElectricSwitch)e).SetSwitch(true);
+            else if (ent.On && e is SmartSwitch) ((SmartSwitch)e).SetSwitch(true);
+            if (ent.Num > 0 && e is ElectricalBranch) ((ElectricalBranch)e).branchAmount = ent.Num;
+            if (InventoryOf(e) != null)
+            {
+                if (ent.Items != null) Fill(e, ent.Items);
+                _reg[e.net.ID.Value] = new Reg { Items = ent.Items, Base = job.Base, Ent = ent.Id };
+            }
             job.Live[ent.Id] = e;
             job.S.Map[e.net.ID.Value] = ent.Id;
         }
@@ -2123,6 +2270,22 @@ namespace Oxide.Plugins
             float now = Time.realtimeSinceStartup;
             foreach (var job in _jobs.Values.ToList())
             {
+                if (job.Room != 0 && now >= job.NextXRay && RoomOf(job.Owner) != job.Room)
+                {
+                    // the builder left: his team keeps the whole base; a closed room has cleared its plot, put nothing there
+                    if (InfoOf(job.Room) != null && !job.Closed) FinishJob(job);
+                    else EndJob(job);
+                    continue;
+                }
+                if (job.Room != 0 && now >= job.NextXRay)
+                {
+                    var team = TeamOf(job.Owner);
+                    if (!team.SetEquals(job.Team))
+                    {
+                        job.Team = team;              // someone joined or changed sides after the base was placed
+                        foreach (var e in job.Live.Values) if (e != null && !e.IsDestroyed) Authorise(e, team, null);
+                    }
+                }
                 if (now >= job.NextXRay || job.Closed && job.Hidden.Count > 0) { job.NextXRay = now + XRayInterval; XRay(job); }
                 if (job.Closed || job.Player == null || !job.Player.IsConnected) continue;
                 if (job.Fake && job.Fresh.Count > 0)
@@ -2308,8 +2471,8 @@ namespace Oxide.Plugins
             else ui.Text(r, 16, 284, 244, 30, "Hold Tab for the mouse.", 11, ui.T.Faint);
 
             Option(ui, 318, "Hide roofs while building", job.XRay, "base.ui build xray");
-            Option(ui, 348, "Power on", b.PowerOn, "base.ui build power");
-            Option(ui, 378, "Crops ripe", b.CropsGrown, "base.ui build crops");
+            if (job.Room == 0) Option(ui, 348, "Power on", b.PowerOn, "base.ui build power");
+            Option(ui, job.Room == 0 ? 378 : 348, "Crops ripe", b.CropsGrown, "base.ui build crops");
             if (job.Restore) ui.Danger(r, 16, 410, 240, 30, "Back to the finished base", "base.ui build restore");
             else ui.Danger(r, 16, 410, 240, 30, "Close and leave as is", "base.ui build close");
         }
@@ -2356,11 +2519,12 @@ namespace Oxide.Plugins
             foreach (var job in _jobs.Values)
             {
                 var b = job.Base;
-                if (!b.PowerOn && !b.CropsGrown) continue;
+                bool power = b.PowerOn && job.Room == 0;  // a raid runs on real wires only
+                if (!power && !b.CropsGrown) continue;
                 foreach (var e in job.Live.Values)
                 {
                     if (e == null || e.IsDestroyed) continue;
-                    if (b.PowerOn) Power(e);
+                    if (power) Power(e);
                     if (b.CropsGrown && e is GrowableEntity) Ripen((GrowableEntity)e);
                 }
             }
@@ -2380,6 +2544,649 @@ namespace Oxide.Plugins
         {
             if (crop == null || crop.IsDestroyed || crop.State == PlantProperties.State.Ripe) return;
             crop.ChangeState(PlantProperties.State.Ripe, false);
+        }
+
+        // ---------- who may build, and for whom (rooms of the Lobby) ----------
+
+        private bool CanUse(BasePlayer player) => player.IsAdmin || Lobby?.Call("CanUseBases", player) is bool ok && ok;
+        private int RoomOf(ulong id) => Lobby?.Call("RaidRoomOf", id) is int room ? room : 0;
+        private Dictionary<string, object> InfoOf(int room) => room == 0 ? null : Lobby?.Call("RaidInfo", room) as Dictionary<string, object>;
+
+        // everyone a base of this player opens for: his team in a raid room, else only himself
+        private HashSet<ulong> TeamOf(ulong id)
+        {
+            var team = new HashSet<ulong> { id };
+            object value = null;
+            InfoOf(RoomOf(id))?.TryGetValue("team", out value);
+            var teams = value as Dictionary<ulong, int>;
+            int mine;
+            if (teams != null && teams.TryGetValue(id, out mine)) team.UnionWith(teams.Where(p => p.Value == mine).Select(p => p.Key));
+            return team;
+        }
+
+        // the client draws ddraw only for admins: everyone else is one for the moment his lines are sent
+        private static void AsAdmin(BasePlayer player, Action draw)
+        {
+            if (player.IsAdmin) { draw(); return; }
+            player.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);
+            player.SendNetworkUpdateImmediate();
+            try { draw(); }
+            finally
+            {
+                player.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, false);
+                player.SendNetworkUpdateImmediate();
+            }
+        }
+
+        // code null: a lock keeps its code and stays open if it was
+        private static void Authorise(BaseEntity e, HashSet<ulong> team, string code)
+        {
+            var tc = e as BuildingPrivlidge;
+            if (tc != null)
+            {
+                tc.authorizedPlayers.Clear();
+                tc.authorizedPlayers.UnionWith(team);
+                tc.UpdateMaxAuthCapacity();
+                tc.SendNetworkUpdate();
+                return;
+            }
+            var turret = e as AutoTurret;
+            if (turret != null)
+            {
+                turret.authorizedPlayers.Clear();
+                turret.authorizedPlayers.UnionWith(team);
+                turret.SendNetworkUpdate();
+                return;
+            }
+            var codeLock = e as CodeLock;
+            if (codeLock == null) return;
+            codeLock.whitelistPlayers.Clear();
+            codeLock.whitelistPlayers.AddRange(team);
+            if (code != null)
+            {
+                codeLock.code = code;
+                codeLock.hasCode = true;
+                codeLock.SetFlag(BaseEntity.Flags.Locked, true);
+            }
+            codeLock.SendNetworkUpdate();
+        }
+
+        private static string DeployPrefab(string item)
+        {
+            var def = ItemManager.FindItemDefinition(item);
+            var mod = def != null ? def.GetComponent<ItemModDeployable>() : null;
+            return mod != null && mod.entityPrefab != null && mod.entityPrefab.isValid ? mod.entityPrefab.resourcePath : null;
+        }
+
+        // ---------- contents of containers ----------
+
+        private static ItemContainer InventoryOf(BaseEntity e) => (e as IItemContainerEntity)?.inventory;
+
+        private static List<Stored> ReadAll(BaseEntity e)
+        {
+            var inventory = InventoryOf(e);
+            if (inventory == null) return null;
+            var list = new List<Stored>();
+            var rack = e as WeaponRack;
+            foreach (var item in inventory.itemList)
+            {
+                var s = Read(item);
+                var slot = rack != null ? rack.gridSlots.FirstOrDefault(x => x.Used && x.InventoryIndex == item.position) : null;
+                if (slot != null) { s.Cell = slot.GridSlotIndex + 1; s.Turn = slot.Rotation; }
+                list.Add(s);
+            }
+            return list;
+        }
+
+        private static Stored Read(Item item)
+        {
+            var s = new Stored { N = item.info.shortname, P = item.position, A = item.amount, S = item.skin, Name = item.name, Text = item.text };
+            if (item.hasCondition) { s.C = item.condition; s.M = item.maxCondition; }
+            if (item.instanceData != null) { s.Data = item.instanceData.dataInt; s.Bp = item.instanceData.blueprintTarget; }
+            var held = item.GetHeldEntity();
+            var gun = held as BaseProjectile;
+            if (gun != null && gun.primaryMagazine != null && gun.primaryMagazine.ammoType != null)
+            {
+                s.AmmoType = gun.primaryMagazine.ammoType.shortname;
+                s.Ammo = gun.primaryMagazine.contents + 1;
+            }
+            else if (held is FlameThrower) s.Ammo = ((FlameThrower)held).ammo + 1;
+            else if (held is Chainsaw) s.Ammo = ((Chainsaw)held).ammo + 1;
+            if (item.contents != null)
+            {
+                s.Cap = item.contents.capacity;
+                s.In = item.contents.itemList.Select(Read).ToList();
+            }
+            return s;
+        }
+
+        private static Item Make(Stored s)
+        {
+            var def = ItemManager.FindItemDefinition(s.N);
+            var item = def != null ? ItemManager.Create(def, Mathf.Max(1, s.A), s.S) : null; // null: the item is gone from the game
+            if (item == null) return null;
+            item.name = s.Name;
+            item.text = s.Text;
+            if (s.M > 0f) { item.maxCondition = s.M; item.condition = s.C; }
+            if (s.Data != 0 || s.Bp != 0)
+            {
+                item.blueprintTarget = s.Bp;          // makes the instance data when there is none
+                item.instanceData.dataInt = s.Data;
+            }
+            var held = item.GetHeldEntity();
+            var gun = held as BaseProjectile;
+            if (gun != null && s.AmmoType != null && gun.primaryMagazine != null)
+            {
+                var ammo = ItemManager.FindItemDefinition(s.AmmoType);
+                if (ammo != null) gun.primaryMagazine.ammoType = ammo;
+                gun.primaryMagazine.contents = s.Ammo - 1;
+                // an extended magazine counts its size again a moment after it is attached
+                gun.primaryMagazine.capacity = Mathf.Max(gun.primaryMagazine.capacity, gun.primaryMagazine.contents);
+                gun.SendNetworkUpdate();
+            }
+            else if (s.Ammo > 0 && held is FlameThrower) ((FlameThrower)held).ammo = s.Ammo - 1;
+            else if (s.Ammo > 0 && held is Chainsaw) ((Chainsaw)held).ammo = s.Ammo - 1;
+            if (s.In != null)
+            {
+                if (item.contents == null)
+                {
+                    item.contents = new ItemContainer();
+                    item.contents.ServerInitialize(item, Mathf.Max(1, s.Cap));
+                    item.contents.GiveUID();
+                }
+                Clear(item.contents);
+                foreach (var inner in s.In) Put(Make(inner), item.contents, inner.P);
+            }
+            return item;
+        }
+
+        // straight into its slot: the container's filters and stack sizes do not matter, it was in there before
+        private static void Put(Item item, ItemContainer to, int slot)
+        {
+            if (item == null) return;
+            item.position = slot;
+            item.SetParent(to);
+        }
+
+        private static void Clear(ItemContainer inventory)
+        {
+            foreach (var item in inventory.itemList.ToList())
+            {
+                item.RemoveFromContainer();           // Remove alone keeps the slot taken until the end of the frame
+                item.Remove();
+            }
+        }
+
+        private static void Fill(BaseEntity e, List<Stored> items)
+        {
+            var inventory = InventoryOf(e);
+            var rack = e as WeaponRack;
+            if (rack != null) foreach (var slot in rack.gridSlots) rack.ClearSlot(slot);
+            Clear(inventory);
+            foreach (var s in items)
+            {
+                var item = Make(s);
+                Put(item, inventory, s.P);
+                // a gun hangs on the rack only with its place on the wall
+                if (rack == null || item == null || s.Cell == 0 || item.position < 0 || item.position >= rack.gridSlots.Length) continue;
+                rack.SetSlotItem(rack.gridSlots[item.position], item, s.Cell - 1, s.Turn);
+                rack.SetupSlot(rack.gridSlots[item.position]);
+            }
+            if (rack != null) rack.SendNetworkUpdate();
+        }
+
+        private static string StoredText(BaseSave b)
+        {
+            int stacks = b.Ents.Sum(e => e.Items != null ? e.Items.Count : 0);
+            return stacks > 0 ? ", " + stacks + " stacks of items" : "";
+        }
+
+        // ---------- register and refill ----------
+
+        // a container in the world: what belongs in it, and the saved part it came from
+        private class Reg
+        {
+            public ulong Tc;                          // net id, it still counts for a refill when the TC is gone
+            public List<Stored> Items;                // null = not registered (loaded from a save without contents)
+            public BaseSave Base;
+            public int Ent;
+        }
+
+        private readonly Dictionary<ulong, Reg> _reg = new Dictionary<ulong, Reg>(); // net id -> container
+
+        private static BuildingPrivlidge TcOf(BaseEntity e)
+        {
+            var building = (e as DecayEntity)?.GetBuilding();
+            var tc = building != null ? building.GetDominatingBuildingPrivilege() : null;
+            return tc != null ? tc : e.GetBuildingPrivilege(e.WorldSpaceBounds());
+        }
+
+        private static ulong TcIdOf(BaseEntity e)
+        {
+            var tc = TcOf(e);
+            return tc != null && tc.net != null ? tc.net.ID.Value : 0;
+        }
+
+        // the TC in whose range he stands, else the one of the building he looks at; null (with an answer) when there is none for him
+        private BuildingPrivlidge TcFor(BasePlayer player)
+        {
+            var tc = player.GetBuildingPrivilege(player.WorldSpaceBounds());
+            RaycastHit hit;
+            if (tc == null && Physics.Raycast(player.eyes.HeadRay(), out hit, 40f, _constructionMask, QueryTriggerInteraction.Ignore))
+                tc = (hit.GetEntity() as DecayEntity)?.GetBuilding()?.GetDominatingBuildingPrivilege();
+            if (tc == null || tc.GetBuilding() == null) { SendReply(player, "No base here. Stand in the range of its tool cupboard or look at it."); return null; }
+            if (!player.IsAdmin && !tc.authorizedPlayers.Contains(player.userID)) { SendReply(player, "You are not authorized on this tool cupboard."); return null; }
+            return tc;
+        }
+
+        private static HashSet<ulong> PeopleOf(BuildingPrivlidge tc)
+        {
+            var people = new HashSet<ulong>();
+            if (tc == null) return people;
+            people.UnionWith(tc.authorizedPlayers);
+            people.Add(tc.OwnerID);
+            people.Remove(0);
+            return people;
+        }
+
+        // The whole base of a TC: its building; buildings with their own TC that touch its range (or the range of one
+        // already found) and share an authorised player or owner: the externals; and what these people placed within
+        // the range without a TC of its own: high walls, outside turrets, loose parts.
+        // ponytail: two bases of one owner closer than 16 m count as one; a pick list if that ever gets in the way
+        private HashSet<BaseEntity> WholeBase(BuildingPrivlidge tc)
+        {
+            var set = new HashSet<BaseEntity>();
+            var first = tc.GetBuilding();
+            if (first == null) return set;
+            var people = PeopleOf(tc);
+            var linked = new List<BuildingManager.Building> { first };
+            var open = BuildingManager.server.buildingDictionary.Values.Where(b => b != first && people.Overlaps(PeopleOf(b.GetDominatingBuildingPrivilege())))
+                .ToDictionary(b => b, b => BoxesOf(b, true));
+            var boxes = new List<Box>();
+            for (int i = 0; i < linked.Count; i++)
+            {
+                var mine = BoxesOf(linked[i], true);
+                boxes.AddRange(mine);
+                foreach (var pair in open.ToList())
+                    if (pair.Value.Any(x => mine.Any(y => InRange(x, y)))) { linked.Add(pair.Key); open.Remove(pair.Key); }
+            }
+            foreach (var building in linked)
+            {
+                foreach (var e in building.buildingBlocks) if (Savable(e)) set.Add(e);
+                foreach (var e in building.decayEntities) if (Savable(e)) set.Add(e);
+            }
+            var feet = set.Where(e => IsFoundation(e as BuildingBlock)).Select(e => e.transform.position).ToList();
+            foreach (var n in BaseNetworkable.serverEntities)
+            {
+                var e = n as BaseEntity;
+                if (e == null || !people.Contains(e.OwnerID) || set.Contains(e) || e.GetParentEntity() != null || !Savable(e)) continue;
+                var building = (e as DecayEntity)?.GetBuilding();
+                if (building != null && building.GetDominatingBuildingPrivilege() != null) continue;
+                Vector3 at = e.transform.position;
+                if (!boxes.Any(b => (b.At.position - at).sqrMagnitude <= TcRange * TcRange)) continue;
+                // a load stacks its own supports under the base again
+                if (IsFoundation(e as BuildingBlock) && feet.Any(f => f.y > at.y && Dist2D(f, at) < 0.3f)) continue;
+                set.Add(e);
+            }
+            return set;
+        }
+
+        // remembers what is in these containers now; saves = also in the base they belong to, if it is one of these
+        private int Register(List<BaseEntity> containers, List<BaseSave> saves, HashSet<BaseSave> stored)
+        {
+            foreach (var e in containers)
+            {
+                Reg reg;
+                if (!_reg.TryGetValue(e.net.ID.Value, out reg)) _reg[e.net.ID.Value] = reg = new Reg();
+                reg.Items = ReadAll(e);
+                reg.Tc = TcIdOf(e);
+                if (saves == null || reg.Base == null || !saves.Contains(reg.Base)) continue;
+                var ent = reg.Base.Ents.FirstOrDefault(x => x.Id == reg.Ent);
+                if (ent == null) continue;
+                ent.Items = reg.Items;
+                stored.Add(reg.Base);
+            }
+            return containers.Count;
+        }
+
+        private List<BaseEntity> ContainersOf(HashSet<BaseEntity> parts)
+        {
+            foreach (var e in parts.ToList()) AddChildren(e, parts);
+            return parts.Where(e => InventoryOf(e) != null).ToList();
+        }
+
+        // RaidSim: the containers of this TC's building. Only remembered, never written into the save: a raid must not change it
+        private int BaseRegister(BuildingPrivlidge tc)
+        {
+            if (tc == null || tc.IsDestroyed || tc.net == null) return 0;
+            ulong id = tc.net.ID.Value;
+            return Register(ContainersOf(WholeBase(tc)).Where(e => TcIdOf(e) == id).ToList(), null, null);
+        }
+
+        // Exactly what was registered, nothing more: emptied first. Destroyed containers stay gone.
+        private int BaseRefill(Vector3 center, float half, HashSet<ulong> tcIds)
+        {
+            int filled = 0;
+            foreach (var pair in _reg.ToList())
+            {
+                var e = BaseNetworkable.serverEntities.Find(new NetworkableId(pair.Key)) as BaseEntity;
+                if (e == null || e.IsDestroyed) { _reg.Remove(pair.Key); continue; }
+                if (pair.Value.Items == null || !OnPlot(e.transform.position, center, half)) continue;
+                if (tcIds != null && !tcIds.Contains(pair.Value.Tc) && !tcIds.Contains(TcIdOf(e))) continue;
+                Fill(e, pair.Value.Items);
+                filled++;
+            }
+            return filled;
+        }
+
+        private static bool OnPlot(Vector3 p, Vector3 center, float half) => Mathf.Abs(p.x - center.x) <= half + 3f && Mathf.Abs(p.z - center.z) <= half + 3f;
+
+        private void RegisterCommand(BasePlayer player)
+        {
+            var tc = TcFor(player);
+            if (tc == null) return;
+            var found = ContainersOf(WholeBase(tc));
+            LinkToSave(player, found);
+            var stored = new HashSet<BaseSave>();
+            Register(found, BasesOf(player), stored);
+            int stacks = found.Sum(e => InventoryOf(e).itemList.Count), boxes = found.Count(e => e is BoxStorage), lockers = found.Count(e => e is Locker), turrets = found.Count(e => e is AutoTurret);
+            string text = "<color=#40ff40>Registered:</color> " + boxes + " boxes, " + lockers + " lockers, " + turrets + " turrets and " + (found.Count - boxes - lockers - turrets) + " other containers with " + stacks + " stacks of items.";
+            if (stored.Count == 0) text += "\nThis base is not saved. /build quicksave Name keeps it for later.";
+            else
+            {
+                SaveData();
+                int left = found.Count(e => !stored.Contains(_reg[e.net.ID.Value].Base));
+                text += "\nAlso stored in '" + string.Join("', '", stored.Select(b => b.Name).ToArray()) + "', every load places it filled." +
+                    (left > 0 ? " " + left + " containers are not part of that save (built later)." : "");
+            }
+            SendReply(player, text);
+        }
+
+        // which saved parts these containers are, when no load placed them: from the running recording, else a saved
+        // base of this player that stands here
+        private void LinkToSave(BasePlayer player, List<BaseEntity> found)
+        {
+            var saves = BasesOf(player);
+            if (found.Count == 0 || found.Any(e => { Reg reg; return _reg.TryGetValue(e.net.ID.Value, out reg) && reg.Base != null && saves.Contains(reg.Base); })) return;
+            var s = SessionOf(player);
+            var b = s != null ? s.Base : null;
+            var map = s != null ? s.Map : null;
+            if (map == null || !found.Any(e => map.ContainsKey(e.net.ID.Value)))
+            {
+                Vector3 at = found[0].transform.position;
+                Copy best = null;
+                foreach (var save in saves.Where(x => x.HasAnchor && Dist2D(new Vector3(x.AX, 0f, x.AZ), at) < 100f))
+                {
+                    var copy = FindCopy(player, save);
+                    if (copy == null || best != null && copy.Matched <= best.Matched || !found.Any(e => copy.Map.ContainsKey(e.net.ID.Value))) continue;
+                    best = copy;
+                    b = save;
+                }
+                map = best != null ? best.Map : null;
+            }
+            if (map == null) return;
+            foreach (var e in found)
+            {
+                int id;
+                if (map.TryGetValue(e.net.ID.Value, out id)) _reg[e.net.ID.Value] = new Reg { Base = b, Ent = id };
+            }
+        }
+
+        // ---------- quick save ----------
+
+        private void QuickSaveCommand(BasePlayer player, string name)
+        {
+            var tc = TcFor(player);
+            if (tc == null) return;
+            if (name == null)
+            {
+                int n = 1;
+                while (FindBase(player, "quick" + n) != null) n++;
+                name = "quick" + n;
+            }
+            if (!ValidName(name)) { SendReply(player, "Name: 1-24 characters, letters, numbers, _ and - only."); return; }
+            var old = FindBase(player, name);
+            if (old != null && !old.Quick) { SendReply(player, "'" + old.Name + "' is a base saved in phases and stays as it is. Pick another name."); return; }
+            var b = QuickSave(player, tc, name);
+            if (b == null) return;
+            var p = b.Phases[0];
+            SendReply(player, "<color=#40ff40>'" + b.Name + "' saved</color>" + (old != null ? " (replaced)" : "") + ": " + p.Blocks + " parts, " + p.Deployables + " deployables, " + p.Tcs + " TC" + StoredText(b) +
+                ".\nLoad it with /base load " + b.Name + " or in the menu (/base).");
+        }
+
+        // the whole base of this TC as a finished one-phase base; null = nothing changed, the old save of that name included
+        private BaseSave QuickSave(BasePlayer player, BuildingPrivlidge tc, string name)
+        {
+            var parts = WholeBase(tc);
+            if (!parts.Any(e => IsFoundation(e as BuildingBlock))) { SendReply(player, "This building has no foundation, it could not be placed again."); return null; }
+            if (_jobs.Values.Any(j => (j.Fake || j.Hidden.Count > 0 || !j.Closed && j.Cursor < j.Target) && j.Live.Values.Any(parts.Contains)))
+            {
+                SendReply(player, "This base is still being built (or shows phase colors or hides its roofs). Use \"Build all\" and \"Real look\" in the build menu first.");
+                return null;
+            }
+            var list = BasesOf(player);
+            var old = FindBase(player, name);
+            var b = new BaseSave { Name = old != null ? old.Name : name, Quick = true, Desc = old != null ? old.Desc : "" };
+            var s = new Session { Base = b, Only = parts };
+            int at = old != null ? list.IndexOf(old) : list.Count;
+            if (old != null) list[at] = b; else list.Add(b);
+            var result = Saved.Failed;
+            try { result = SavePhase(player, s, "Quick save", true); }
+            catch (Exception e)
+            {
+                PrintWarning("Quick save failed: " + e);
+                SendReply(player, "The quick save failed, nothing was changed.");
+            }
+            if (result != Saved.Done)
+            {
+                if (old != null) list[at] = old; else list.RemoveAt(at);
+                return null;
+            }
+            if (old != null)
+            {
+                Forget(player, old);
+                Unlock(PreviewOf(player));            // a kept preview still shows the old one
+            }
+            // the standing base is registered with it, so /refill works right away
+            var byEnt = b.Ents.ToDictionary(x => x.Id);
+            foreach (var pair in s.Map)
+            {
+                Ent ent;
+                var e = BaseNetworkable.serverEntities.Find(new NetworkableId(pair.Key)) as BaseEntity;
+                if (e != null && byEnt.TryGetValue(pair.Value, out ent) && ent.Items != null) _reg[pair.Key] = new Reg { Items = ent.Items, Base = b, Ent = ent.Id, Tc = TcIdOf(e) };
+            }
+            return b;
+        }
+
+        // ---------- raid rooms: TC ranges and plot rules ----------
+
+        private const string RangeText = "TC range of another base";
+
+        private static Box MakeBox(Vector3 pos, Quaternion rot, Bounds bounds, bool tc) => new Box { At = new OBB(pos, rot, bounds), Size = bounds.extents.magnitude, Tc = tc };
+
+        private static List<Box> BoxesOf(BuildingManager.Building building, bool tc)
+        {
+            var list = new List<Box>();
+            foreach (var b in building.buildingBlocks)
+                if (b != null && !b.IsDestroyed) list.Add(MakeBox(b.transform.position, b.transform.rotation, b.bounds, tc));
+            return list;
+        }
+
+        // ponytail: a sandwiched foundation counts at base level, not half a wall lower; that changes nothing at 16 m
+        private static Box BoxOf(Solid s, List<Vector3> feet, Quaternion turn) => MakeBox(feet[s.Foot] + turn * s.Off, turn * s.Rot, s.Box, s.Tc);
+
+        private static List<Box> BoxesOf(Footprint fp, List<Vector3> feet, float yaw)
+        {
+            var turn = YawQ(yaw);
+            return fp.Solids.Select(s => BoxOf(s, feet, turn)).ToList();
+        }
+
+        // the game's rule (BaseEntity.GetBuildingPrivilege): box to box, not centre to centre
+        private static bool InRange(Box a, Box b)
+        {
+            float d = (a.At.position - b.At.position).sqrMagnitude, far = TcRange + a.Size + b.Size;
+            return d <= TcRange * TcRange || d <= far * far && a.At.Distance(b.At) <= TcRange;
+        }
+
+        // every building part in the world within radius of a spot that could matter for a TC range there, and what
+        // running builds will still place: two teams placing at the same moment must not end up inside each other
+        private List<Box> WorldBoxes(Vector3 centre, float radius)
+        {
+            var list = new List<Box>();
+            float far = radius + TcRange + 6f;
+            foreach (var building in BuildingManager.server.buildingDictionary.Values)
+            {
+                bool? tc = null;
+                foreach (var b in building.buildingBlocks)
+                {
+                    if (b == null || b.IsDestroyed || Dist2D(b.transform.position, centre) > far) continue;
+                    if (tc == null) tc = building.GetDominatingBuildingPrivilege() != null;
+                    list.Add(MakeBox(b.transform.position, b.transform.rotation, b.bounds, tc.Value));
+                }
+            }
+            foreach (var job in _jobs.Values)
+                if (job.Planned != null && !job.Closed && (job.Cursor < job.Target || job.Live.Values.Any(e => e != null && !e.IsDestroyed)))
+                    list.AddRange(job.Planned.Where(b => Dist2D(b.At.position, centre) <= far));
+            return list;
+        }
+
+        // Both ways at once: the new base in a TC range that is there, and what is there in the range the new base's
+        // TCs will have. hits = the foundations under the parts in question; null = only yes or no.
+        private static bool Clash(Footprint fp, List<Vector3> feet, float yaw, List<Box> world, bool[] hits)
+        {
+            bool any = false;
+            var turn = YawQ(yaw);
+            foreach (var s in fp.Solids)
+            {
+                if (hits != null && hits[s.Foot]) continue;
+                var box = BoxOf(s, feet, turn);
+                foreach (var w in world)
+                {
+                    if (!s.Tc && !w.Tc || !InRange(box, w)) continue;
+                    any = true;
+                    if (hits == null) return true;
+                    hits[s.Foot] = true;
+                    break;
+                }
+            }
+            return any;
+        }
+
+        // what no mode may ignore: the Lobby's plot rules, and in raid rooms the TC ranges, whoever owns them
+        private void RoomRules(BasePlayer player, Footprint fp, Plan plan)
+        {
+            int n = fp.Foundations.Count;
+            if (n == 0) return;
+            if (plan.Room != null)
+                for (int i = 0; i < n; i++) if (plan.Why[i] == plan.Room) plan.Why[i] = null; // from the last check
+            var hits = new bool[n];
+            plan.Room = Lobby?.Call("BasePlaceError", player, plan.Positions) as string;
+            float yaw = plan.Rotations[0].eulerAngles.y - fp.Foundations[0].Yaw;
+            if (plan.Room != null) for (int i = 0; i < n; i++) hits[i] = true;
+            else if (RoomOf(player.userID) != 0 && Clash(fp, plan.Positions, yaw, WorldBoxes(plan.Positions[0], fp.Reach), hits)) plan.Room = RangeText;
+            for (int i = 0; i < n; i++)
+            {
+                if (hits[i]) plan.Why[i] = plan.Room;
+                plan.Bad[i] = plan.Why[i] != null;
+            }
+            plan.BadCount = plan.Why.Count(w => w != null);
+        }
+
+        private bool RoomFits(BasePlayer player, Footprint fp, Snap snap, List<Box> world)
+        {
+            var feet = fp.Foundations.Select(p => PivotAt(snap.Point, snap.Rotation, p, snap.Height, 0)).ToList();
+            return !(Lobby?.Call("BasePlaceError", player, feet) is string) && !Clash(fp, feet, snap.Rotation.eulerAngles.y, world, null);
+        }
+
+        // ---------- the raid starts ----------
+
+        // RaidSim: every build on the plot is done at once, with real materials and nothing left out, and can fall from now on
+        private void BasesReady(Vector3 center, float half)
+        {
+            foreach (var job in _jobs.Values.Where(j => OnPlot(j.O, center, half)).ToList())
+            {
+                if (job.Restore && job.Player != null) RestoreBase(job.Player, job);
+                else if (job.Closed) { XRay(job); EndJob(job); }
+                else FinishJob(job);
+            }
+            foreach (var s in _sessions.Values) if (s.HasAnchor && OnPlot(s.O, center, half)) s.Tracking = false; // a raid is no recording
+            var parts = new List<StabilityEntity>();
+            var teams = new Dictionary<ulong, HashSet<ulong>>();
+            foreach (var n in BaseNetworkable.serverEntities)
+            {
+                var e = n as BaseEntity;
+                if (e == null || e.IsDestroyed || e.net == null || !OnPlot(e.transform.position, center, half)) continue;
+                if (e is StabilityEntity) parts.Add((StabilityEntity)e);
+                Reg reg;
+                if (_reg.TryGetValue(e.net.ID.Value, out reg)) reg.Tc = TcIdOf(e);
+                if (!(e is BuildingPrivlidge) && !(e is AutoTurret) && !(e is CodeLock)) continue;
+                // the teams as they are now: someone may have joined or changed sides since the base was placed
+                ulong owner = RoomOf(e.OwnerID) != 0 ? e.OwnerID : PeopleOf(TcOf(e)).FirstOrDefault(id => RoomOf(id) != 0);
+                if (owner == 0) continue;
+                HashSet<ulong> team;
+                if (!teams.TryGetValue(owner, out team)) teams[owner] = team = TeamOf(owner);
+                Authorise(e, team, null);
+            }
+            Settle(parts);
+        }
+
+        // Loaded parts stand on "grounded" and never fall. Here they get their real supports: the stability is worked
+        // out completely before the server looks at it, and what would not hold (a door a hair off its socket) stays
+        // grounded, the lowest part of a building first because that may carry the rest.
+        private static void Settle(List<StabilityEntity> parts)
+        {
+            var normal = new Dictionary<uint, bool>();
+            foreach (var p in parts)
+            {
+                bool grounded;
+                if (!normal.TryGetValue(p.prefabID, out grounded))
+                {
+                    var prefab = GameManager.server.FindPrefab(p.PrefabName);
+                    var part = prefab != null ? prefab.GetComponent<StabilityEntity>() : null;
+                    normal[p.prefabID] = grounded = part == null || part.grounded;
+                }
+                p.grounded = grounded || IsFoundation(p as BuildingBlock);
+            }
+            foreach (var p in parts) p.InitializeSupports();
+            foreach (var p in parts)
+            {
+                p.cachedStability = p.grounded ? 1f : 0f;
+                p.cachedDistanceFromGround = p.grounded ? 1 : int.MaxValue;
+            }
+            var order = parts.OrderBy(p => p.transform.position.y).ToList();
+            for (int round = 0; round < 20; round++)
+            {
+                bool moving = true;
+                for (int pass = 0; moving && pass < 40; pass++)
+                {
+                    moving = false;
+                    foreach (var p in order)
+                    {
+                        if (p.grounded) continue;
+                        StabilityEntity by;
+                        int distance = p.DistanceFromGround();
+                        float value = p.SupportValue(out by);
+                        if (distance == p.cachedDistanceFromGround && Mathf.Abs(value - p.cachedStability) < 0.0005f) continue;
+                        p.cachedDistanceFromGround = distance;
+                        p.cachedStability = value;
+                        moving = true;
+                    }
+                }
+                var weak = order.Where(p => !p.grounded && p.cachedStability < ConVar.Stability.collapse + 0.01f).ToList();
+                if (weak.Count == 0) break;
+                foreach (var building in weak.GroupBy(p => p.buildingID))
+                {
+                    float low = building.Min(p => p.transform.position.y) + 0.5f;
+                    foreach (var p in building)
+                    {
+                        if (round < 19 && p.transform.position.y > low) continue;
+                        p.grounded = true;
+                        p.cachedStability = 1f;
+                        p.cachedDistanceFromGround = 1;
+                    }
+                }
+            }
+            foreach (var p in parts) { p.stabilityStrikes = 0; p.SendNetworkUpdate(); }
         }
 
         // ---------- main menu: /base ----------
@@ -2451,29 +3258,30 @@ namespace Oxide.Plugins
 
         private void DrawBases(UiKit.Ui ui, BasePlayer player, List<BaseSave> list, UiState state)
         {
-            ui.Header("Saved bases", list.Count + " of " + MaxBases + ". Start a new one in the chat: /base start Name", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
+            ui.Header("Saved bases", (list.Count == 1 ? "1 base" : list.Count + " bases") + ". Save a standing one: /build quicksave Name. Record a new one: /base start Name", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
             var sel = list.FirstOrDefault(b => b.Name == state.Base);
             if (sel == null)
             {
                 string empty = ui.Card(ui.Root, 28, 76, 944, 438);
                 ui.Icon(empty, "folder-open", 450, 120, 44, ui.T.Faint);
                 ui.Text(empty, 0, 180, 944, 32, "No base saved yet", 22, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
-                ui.Text(empty, 172, 216, 600, 70, "Type /base start Name in the chat and build.\n/base save finishes a phase and starts the next one.\n/base save finish ends the base.", 14, ui.T.Muted, TextAnchor.UpperCenter);
+                ui.Text(empty, 172, 216, 600, 70, "/build quicksave Name saves the base you stand in, with everything in its boxes.\n/base start Name records a new one while you build, /base save finishes a phase,\n/base save finish ends the base.", 14, ui.T.Muted, TextAnchor.UpperCenter);
                 return;
             }
             int k = sel.Phases.Count - 1;             // the base as it is now: its last saved phase
             if (k >= 0) ui.Primary(ui.Root, 832, 18, 140, 36, "Load base", "base.ui main load", UiKit.Build, "download", 13);
 
             // left: the bases
-            string bases = ui.Card(ui.Root, 28, 76, 196, 438);
+            // no card behind it: the scroll list lies beside the page and a redraw would cover it
+            string bases = ui.Scroll(28, 76, 200, 438, list.Count * 48 - 6);
             for (int i = 0; i < list.Count; i++)
             {
                 var b = list[i];
                 bool on = b == sel;
-                float y = 8 + i * 42.4f;
-                string row = on ? ui.Panel(bases, 8, y, 180, 40, UiKit.Build, 12) : ui.Tap(bases, 8, y, 180, 40, "base.ui main select " + b.Name, UiKit.Clear, ui.T.Fill, ui.T.FillPressed, 12);
-                ui.Text(row, 12, b.Finished ? 0 : 3, 160, b.Finished ? 40 : 19, b.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-                if (!b.Finished) ui.Text(row, 12, 20, 160, 16, "In progress", 11, on ? ui.T.Text : ui.T.Muted);
+                string row = on ? ui.Panel(bases, 0, i * 48, 190, 42, UiKit.Build, 12) : ui.Tap(bases, 0, i * 48, 190, 42, "base.ui main select " + b.Name, ui.T.Card, ui.T.FillHover, ui.T.FillPressed, 12);
+                ui.Text(row, 12, 4, 170, 19, b.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                string about = (b.Quick ? "Quick save" : b.Finished ? "Finished" : "In progress") + (b.Phases.Count > 0 ? ", " + b.Phases[b.Phases.Count - 1].Blocks + " parts" : "");
+                ui.Text(row, 12, 21, 170, 16, about, 11, on ? ui.T.Text : ui.T.Muted);
             }
 
             DrawBaseCard(ui, ui.Card(ui.Root, 236, 76, 366, 438), player, sel, state, k);
@@ -2508,7 +3316,7 @@ namespace Oxide.Plugins
                 var p = sel.Phases[k];
                 Fact(ui, card, 260, "Build cost", Amounts(p.Cost, 6));
                 Fact(ui, card, 294, "Upkeep per day", p.Upkeep.Count > 0 ? Amounts(p.Upkeep, 5) : "None");
-                Fact(ui, card, 328, "Contents", p.Blocks + " parts, " + p.Deployables + " items, " + p.Tcs + " TC");
+                Fact(ui, card, 328, "Contents", p.Blocks + " parts, " + p.Deployables + " deployables, " + p.Tcs + " TC" + StoredText(sel));
             }
             else ui.Text(card, 18, 264, 330, 60, "Nothing saved yet. Build, then type /base save in the chat.", 13, ui.T.Muted);
 
@@ -2692,7 +3500,7 @@ namespace Oxide.Plugins
         private void CcUi(ConsoleSystem.Arg arg)
         {
             var player = arg.Player();
-            if (player == null || !player.IsAdmin) return;
+            if (player == null || !CanUse(player)) return;
             string group = arg.GetString(0, "").ToLowerInvariant();
             string action = arg.GetString(1, "").ToLowerInvariant();
             switch (group)
@@ -2799,7 +3607,7 @@ namespace Oxide.Plugins
                 case "raid": CalculateRaid(player); break;
                 case "load":
                     if (b == null || b.Phases.Count == 0) break;
-                    Load(player, b.Name, "1", null);   // phase 1; the build menu steps through the rest
+                    Load(player, b.Name, null, null);  // the build menu steps through the phases
                     return;
                 case "area":
                     if (b == null) break;
@@ -2856,6 +3664,24 @@ namespace Oxide.Plugins
             public bool Sink;                         // carries nothing in the saved base: may go into the ground
         }
 
+        // a building part of the base, placed relative to its foundation (base frame)
+        private class Solid
+        {
+            public int Foot;
+            public Vector3 Off;
+            public Quaternion Rot;
+            public Bounds Box;
+            public bool Tc;                           // its building has a tool cupboard
+        }
+
+        // a building part in the world, or one a running build will still place
+        private class Box
+        {
+            public OBB At;
+            public float Size;
+            public bool Tc;
+        }
+
         private class Footprint
         {
             public string Name;
@@ -2864,6 +3690,8 @@ namespace Oxide.Plugins
             [Newtonsoft.Json.JsonIgnore] public BaseSave Base;
             [Newtonsoft.Json.JsonIgnore] public int Phase;
             [Newtonsoft.Json.JsonIgnore] public bool Rigid;   // has parts on top: must not be split into levels
+            [Newtonsoft.Json.JsonIgnore] public List<Solid> Solids = new List<Solid>();
+            [Newtonsoft.Json.JsonIgnore] public float Reach;  // from the first foundation to the farthest part
         }
 
         private class PreviewState
@@ -2904,13 +3732,13 @@ namespace Oxide.Plugins
 
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
-            if (input == null || !player.IsAdmin) return;
+            if (input == null) return;
             bool fire = input.WasJustPressed(BUTTON.FIRE_PRIMARY);
             bool middle = input.WasJustPressed(BUTTON.FIRE_THIRD);
             if (!fire && !middle) return;
             int mode;
             var fp = HeldFootprint(player, out mode);
-            if (fp == null) return;
+            if (fp == null || !CanUse(player)) return;
             if (middle) ShowMenu(player, fp, mode);
             else if (!PreviewOf(player).MenuOpen) Place(player, fp, mode, PreviewOf(player)); // a click on the open menu does not build
         }
@@ -2922,14 +3750,21 @@ namespace Oxide.Plugins
             float now = Time.realtimeSinceStartup;
             foreach (var player in BasePlayer.activePlayerList)
             {
-                if (player == null || !player.IsAdmin) continue;
+                if (player == null) continue;
                 PreviewState known;
                 _previews.TryGetValue(player.userID, out known);
+                if (known == null && !HoldsTool(player)) continue; // cheap for everyone who builds nothing
+                if (!CanUse(player))
+                {
+                    // the raid started or he left the room: no preview stays
+                    if (known != null) { Unlock(known); ShowHud(player, known, null); UiKit.Hide(player, MenuUi); _previews.Remove(player.userID); }
+                    continue;
+                }
                 if (known != null && known.Locked != null)
                 {
                     if (now < known.NextDraw) continue;
                     known.NextDraw = now + StillRedraw;
-                    DrawLocked(player, known, StillRedraw + 0.1f);
+                    AsAdmin(player, () => DrawLocked(player, known, StillRedraw + 0.1f));
                     continue;
                 }
                 int mode;
@@ -2957,13 +3792,12 @@ namespace Oxide.Plugins
                 // a moving preview gets short-lived lines, a still one lines that last until the next redraw
                 float duration = (moved ? PreviewInterval : StillRedraw) + 0.1f;
                 state.NextDraw = now + (moved ? PreviewInterval : StillRedraw);
-                DrawPlan(player, fp, plan, duration);
-                bool blocked = plan.Status == FootLevels.Status.Blocked;
+                AsAdmin(player, () => { DrawPlan(player, fp, plan, duration); DrawNoBuild(player, plan.Ring, duration); });
+                string refused = Refused(plan);
                 ShowHud(player, state, "<b>" + fp.Name + "</b>  Mode " + mode + "  underground max. " + Mathf.RoundToInt(state.Tolerance * 100f) + "%  (middle click = menu)\n" +
-                    (blocked ? "<color=#ff4030>cannot build: " + plan.Reason + "</color>\n" : "") +
+                    (refused != null ? "<color=#ff4030>cannot build: " + refused + "</color>\n" : "") +
                     (plan.BadCount > 0 ? plan.BadCount + " red: " + ReasonSummary(plan) : "all fits") + ObstacleText(plan) +
                     "\n" + Legend);
-                DrawNoBuild(player, plan.Ring, duration);
             }
         }
 
@@ -3005,7 +3839,10 @@ namespace Oxide.Plugins
             public int Near;                           // foundations within NoBuildWarn of a no-build zone or road
             public float BuriedShare;                  // average share of the foundation tops under the ground
             public bool[] Sandwich;                    // per foundation: lowered by a half wall, half walls + floor on top
+            public string Room;                        // hard refusal in every mode: plot rules or another base's TC range
         }
+
+        private static string Refused(Plan plan) => plan.Room ?? (plan.Status == FootLevels.Status.Blocked ? plan.Reason : null);
 
         private bool AimPoint(BasePlayer player, out Vector3 point)
         {
@@ -3085,6 +3922,7 @@ namespace Oxide.Plugins
             var levels = new int[count];
             var plan = new Plan { Ring = aim, Bad = new bool[count], Why = new string[count], Levels = levels, Supports = new int[count], Sunk = new bool[count] };
             float tolerance = state.Tolerance;
+            var tcOf = RoomOf(player.userID) == 0 ? player : null; // raid rooms check TC ranges themselves (RoomRules)
             if (snap != null) aim = snap.Point;
             var grounds = new float[count][];
             var tops = new float[count];
@@ -3127,9 +3965,9 @@ namespace Oxide.Plugins
                 plan.BuriedShare += buried / count;
                 string why = deep ? (full ? "fully underground" : (p.Sink ? "sunk " : "too deep ") + Mathf.RoundToInt(buried * 100f) + "%") : null; // sunk past the limit is not OK either
                 if (why != null) plan.TooDeep++;
-                string blocker = NoBuild(player, pivot, q, p, 0f);
+                string blocker = NoBuild(tcOf, pivot, q, p, 0f);
                 if (blocker == null && mode != 1 && snap == null && Occupied(pivot + Vector3.up * (p.Top - 0.5f))) blocker = "already built";
-                if (blocker == null && NoBuild(player, pivot, q, p, NoBuildWarn) != null) plan.Near++;
+                if (blocker == null && NoBuild(tcOf, pivot, q, p, NoBuildWarn) != null) plan.Near++;
                 if (blocker != null)
                 {
                     why = blocker;
@@ -3142,6 +3980,7 @@ namespace Oxide.Plugins
             plan.Centre = centre / Mathf.Max(1, count);
             PickSandwiches(fp, plan, state.Sandwich);
             if (plan.Status == FootLevels.Status.Blocked) plan.Reason = BlockerSummary(plan);
+            RoomRules(player, fp, plan);
             if (state.Clear) FindObstacles(fp, plan);
             foreach (var tc in fp.Cupboards)
             {
@@ -3447,8 +4286,17 @@ namespace Oxide.Plugins
                 if (done < ringEnd[ringIndex]) continue;
                 ringIndex++;
                 ring.Sort((x, y) => x.Key.CompareTo(y.Key));
-                for (int k = 0; k < ring.Count && k < SnapVerify; k++)
+                // raid rooms: spots outside the plot or in a TC range do not use up the few full checks
+                bool ruled = RoomOf(player.userID) != 0;
+                var world = ruled ? WorldBoxes(origin, state.SnapRadius + fp.Reach) : null;
+                for (int k = 0, full = 0; k < ring.Count && full < SnapVerify; k++)
                 {
+                    if (ruled && !RoomFits(player, fp, ring[k].Value, world))
+                    {
+                        if (++work % SnapBatch == 0) yield return null;
+                        continue;
+                    }
+                    full++;
                     var hit = CheckSpot(player, fp, mode, state, ring[k].Value, origin, grounds, tops);
                     if (hit != null) hits.Add(hit);
                     yield return null;
@@ -3483,7 +4331,7 @@ namespace Oxide.Plugins
             SampleGround(fp, snap.Point, snap.Rotation, 0f, false, grounds, tops);
             SnapScore(grounds, tops, state.Tolerance, state.SnapLimit, 0f, out snap.Height);
             var plan = MakePlan(player, fp, mode, state, snap);
-            if (plan == null) return null;
+            if (plan == null || plan.Room != null) return null;
             int raised = plan.Supports.Count(k => k > 0), sandwiches = plan.Sandwich.Count(x => x);
             bool ok = plan.BuriedShare <= state.Tolerance + 0.0001f && plan.TooDeep == 0 && (!state.SnapStable || plan.BadCount == 0) && (state.SnapRaise || raised == 0);
             float score = plan.BadCount * 1000f + plan.BuriedShare * 100f + raised * 5f + sandwiches * 2f + Dist2D(snap.Point, origin) * 0.1f;
@@ -3517,8 +4365,11 @@ namespace Oxide.Plugins
         {
             var h = s.SnapHits[s.SnapPick];
             Lock(s, s.SnapFp, h.Plan);
-            Line(player, 6f, Cyan, s.SnapOrigin + Vector3.up * 0.3f, h.Snap.Point + Vector3.up * 0.3f);
-            Sphere(player, 6f, Cyan, h.Snap.Point + Vector3.up * 0.3f, 0.6f);
+            AsAdmin(player, () =>
+            {
+                Line(player, 6f, Cyan, s.SnapOrigin + Vector3.up * 0.3f, h.Snap.Point + Vector3.up * 0.3f);
+                Sphere(player, 6f, Cyan, h.Snap.Point + Vector3.up * 0.3f, 0.6f);
+            });
         }
 
         private void SetTolerance(BasePlayer player, string text)
@@ -3535,19 +4386,10 @@ namespace Oxide.Plugins
             SendReply(player, "Up to " + percent.ToString("0") + "% of a foundation's surface may be underground, more turns red.");
         }
 
-        // "3x schon bebaut, 1x No-Build-Zone": only the kinds that stop a build
+        // "3x already built, 1x no-build zone": only the kinds that stop a build, not the ones about the ground
         private static string BlockerSummary(Plan plan)
         {
-            int built = 0, zone = 0;
-            foreach (var why in plan.Why)
-            {
-                if (why == "already built") built++;
-                else if (why == "no-build zone") zone++;
-            }
-            var parts = new List<string>();
-            if (built > 0) parts.Add(built + "x already built");
-            if (zone > 0) parts.Add(zone + "x no-build zone");
-            return string.Join(", ", parts.ToArray());
+            return string.Join(", ", plan.Why.Where(w => w == "already built" || w == "no-build zone" || w == "road" || w == "foreign TC").GroupBy(w => w).Select(g => g.Count() + "x " + g.Key).ToArray());
         }
 
         // ---------- menu: middle mouse with the tool ----------
@@ -3588,11 +4430,13 @@ namespace Oxide.Plugins
             SendReply(player, "Locked: the preview stays here, even without the tool. Left click with the tool or menu \"Build\" builds, /base lock unlocks.");
         }
 
-        private static void DrawLocked(BasePlayer player, PreviewState state, float duration)
+        private void DrawLocked(BasePlayer player, PreviewState state, float duration)
         {
             var plan = state.Locked;
+            RoomRules(player, state.LockedFp, plan);  // a base built nearby meanwhile turns it red
             DrawPlan(player, state.LockedFp, plan, duration);
             ShowHud(player, state, "<b>" + state.LockedFp.Name + "</b>  <color=#4de6ff>LOCKED</color>  underground max. " + Mathf.RoundToInt(state.Tolerance * 100f) + "%\n" +
+                (Refused(plan) != null ? "<color=#ff4030>cannot build: " + Refused(plan) + "</color>\n" : "") +
                 (plan.BadCount > 0 ? plan.BadCount + " red: " + ReasonSummary(plan) : "all fits") + ObstacleText(plan) +
                 "\nLeft click with tool / menu Build = build,  /base lock = unlock\n" + Legend);
         }
@@ -3713,7 +4557,7 @@ namespace Oxide.Plugins
         private void CcMenu(ConsoleSystem.Arg arg)
         {
             var player = arg.Player();
-            if (player == null || !player.IsAdmin) return;
+            if (player == null || !CanUse(player)) return;
             int mode;
             var fp = HeldFootprint(player, out mode);
             bool held = fp != null;
@@ -3762,6 +4606,249 @@ namespace Oxide.Plugins
                     return;
             }
             ShowMenu(player, fp, mode);
+        }
+
+        // ---------- self-check: RCON "base.contenttest" ----------
+
+        private const ulong TestId = 9200;
+        private bool _testing;
+
+        [ConsoleCommand("base.contenttest")]
+        private void CcContentTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            if (_testing) { Puts("contenttest: already running"); return; }
+            _testing = true;
+            ClearTest();                              // left over when a reload cut the last run short
+            _bases[TestId] = new List<BaseSave>();
+            var problems = new List<string>();
+            // high in the air, where nothing stands: the check must not depend on the map
+            var at = new Vector3(0f, 600f, 0f);
+            var near = new List<BaseEntity>();
+            for (; at.y < 1000f; at.y += 50f)
+            {
+                near.Clear();
+                Vis.Entities(at + new Vector3(0f, 0f, 50f), 90f, near);
+                if (near.Count == 0) break;
+            }
+            var there = at + new Vector3(0f, 0f, 100f);
+            BasePlayer bot = null;
+            var old = new List<BaseEntity>();
+            Dictionary<string, string> want = null;
+            BaseSave saved = null;
+            Job job = null;
+            string info = "";
+            Action<bool, string> check = (ok, text) => { if (!ok) problems.Add(text); };
+            Action<string> compare = when =>
+            {
+                var have = job.Live.Values.Where(e => e != null && !e.IsDestroyed && InventoryOf(e) != null).ToDictionary(e => e.ShortPrefabName, TestText);
+                foreach (var pair in want)
+                {
+                    string text;
+                    if (!have.TryGetValue(pair.Key, out text)) problems.Add(when + ": no " + pair.Key);
+                    else if (text != pair.Value) problems.Add(when + ": " + pair.Key + " is not the same\n    want " + pair.Value + "\n    have " + text);
+                }
+            };
+            Action[] steps =
+            {
+                () =>
+                {
+                    bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", at + new Vector3(0f, 1f, 30f)) as BasePlayer;
+                    bot.enableSaving = false;
+                    bot.userID = TestId;
+                    bot.UserIDString = TestId.ToString();
+                    bot.Spawn();
+                    old = TestBase(bot, at);
+                },
+                () =>
+                {
+                    want = old.Where(e => InventoryOf(e) != null).ToDictionary(e => e.ShortPrefabName, TestText);
+                    check(want.Count == 4, "expected 4 containers with contents, got " + want.Count);
+                    saved = QuickSave(bot, old.OfType<BuildingPrivlidge>().First(), "contenttest");
+                    if (saved == null) throw new Exception("quick save refused");
+                    check(saved.Finished && saved.Quick && saved.Phases.Count == 1, "the quick save is not a finished one-phase base");
+                    check(saved.Ents.Count == old.Count, "saved " + saved.Ents.Count + " of " + old.Count + " parts");
+                    check(saved.Phases[0].Wires.Count == 1, "saved " + saved.Phases[0].Wires.Count + " wires instead of 1");
+                    // the file has to give back the same
+                    var copy = JsonConvert.DeserializeObject<BaseSave>(JsonConvert.SerializeObject(saved));
+                    BasesOf(bot)[0] = copy;
+                    InvalidateCaches(copy);
+                    var fp = FootprintOf(bot, copy, 1);
+                    var plan = new Plan { Supports = new int[fp.Foundations.Count] };
+                    foreach (var p in fp.Foundations)
+                    {
+                        plan.Positions.Add(there + YawQ(90f) * new Vector3(p.X, p.Y, p.Z));
+                        plan.Rotations.Add(YawQ(90f + p.Yaw));
+                    }
+                    StartJob(bot, fp, plan);
+                    job = JobOf(bot);
+                    FinishJob(job);
+                    check(job.Live.Count == old.Count, "loaded " + job.Live.Count + " of " + old.Count + " parts");
+                },
+                () =>
+                {
+                    compare("after the load");
+                    foreach (var e in job.Live.Values)
+                    {
+                        if (e is BuildingPrivlidge) check(((BuildingPrivlidge)e).authorizedPlayers.SetEquals(new[] { TestId }), "the TC does not know its owner");
+                        var turret = e as AutoTurret;
+                        if (turret != null)
+                        {
+                            check(turret.authorizedPlayers.SetEquals(new[] { TestId }), "the turret does not know its owner");
+                            check(turret.GetAttachedWeapon() != null, "the turret has no gun");
+                            check(turret.inputs[0].connectedTo.Get(true) is ElectricBattery, "the turret has no wire to the battery");
+                        }
+                        if (e is CodeLock) check(e.IsLocked() && ((CodeLock)e).whitelistPlayers.Contains(TestId), "the code lock is open or does not know its owner");
+                        if (InventoryOf(e) != null) Clear(InventoryOf(e));
+                    }
+                    ulong tc = job.Live.Values.OfType<BuildingPrivlidge>().First().net.ID.Value;
+                    int other = BaseRefill(there, 20f, new HashSet<ulong> { 1 }), own = BaseRefill(there, 20f, new HashSet<ulong> { tc });
+                    check(other == 0, "a refill for a foreign TC filled " + other);
+                    check(own == 4, "the refill filled " + own + " instead of 4 containers");
+                },
+                () =>
+                {
+                    compare("after the refill");
+                    check(BaseRegister(job.Live.Values.OfType<BuildingPrivlidge>().First()) == 4, "register did not count 4 containers");
+                    BasesReady(there, 20f);
+                },
+                () => { },
+                () => { },
+                () =>
+                {
+                    int gone = job.Live.Values.Count(e => e == null || e.IsDestroyed);
+                    check(gone == 0, gone + " parts fell after BasesReady");
+                    var stab = job.Live.Values.OfType<StabilityEntity>().Where(e => !e.IsDestroyed).ToList();
+                    int loose = stab.Count(e => !e.grounded);
+                    check(loose >= 10, "only " + loose + " of " + stab.Count + " parts can fall");
+                    info = loose + " of " + stab.Count + " parts can fall" + (ConVar.Server.stability ? "" : " (server.stability is off, nothing falls)") + ", " + TestRange(bot, at, check);
+                },
+            };
+            Action<int> run = null;
+            run = n =>
+            {
+                try
+                {
+                    if (n < steps.Length) { steps[n](); timer.Once(2f, () => run(n + 1)); return; }
+                }
+                catch (Exception e) { problems.Add("step " + n + ": " + e); }
+                _quiet = true;
+                try
+                {
+                    Job left;
+                    if (_jobs.TryGetValue(TestId, out left)) EndJob(left);
+                    ClearTest();
+                    if (bot != null && !bot.IsDestroyed) bot.Kill();
+                    foreach (var id in _reg.Keys.Where(id => BaseNetworkable.serverEntities.Find(new NetworkableId(id)) == null).ToList()) _reg.Remove(id);
+                    if (saved != null) InvalidateCaches(saved);
+                }
+                catch (Exception e) { problems.Add("clean up: " + e); }
+                finally { _quiet = _testing = false; }
+                _bases.Remove(TestId);
+                _sessions.Remove(TestId);
+                _previews.Remove(TestId);
+                SaveData();
+                Puts("contenttest: " + (problems.Count == 0 ? "PASS, " + info : "FAIL\n  " + string.Join("\n  ", problems.ToArray())));
+            };
+            run(0);
+        }
+
+        private static void ClearTest()
+        {
+            foreach (var e in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => e.OwnerID == TestId || e is BasePlayer && ((BasePlayer)e).userID == TestId).ToList()) if (!e.IsDestroyed) e.Kill();
+        }
+
+        // a 2 x 2 stone box with everything the self-check looks at; returns all of its parts
+        private List<BaseEntity> TestBase(BasePlayer bot, Vector3 at)
+        {
+            const string core = "assets/prefabs/building core/";
+            uint building = 0;
+            var stone = new Piece { Grade = 2 };
+            for (int x = 0; x < 2; x++)
+                for (int z = 0; z < 2; z++) SpawnPart(bot, core + "foundation/foundation.prefab", at + new Vector3(3f * x, 0f, 3f * z), Quaternion.identity, stone, ref building);
+            for (int k = 0; k < 2; k++)
+            {
+                SpawnPart(bot, core + "wall/wall.prefab", at + new Vector3(-1.5f, 0f, 3f * k), Quaternion.identity, stone, ref building);
+                SpawnPart(bot, core + "wall/wall.prefab", at + new Vector3(4.5f, 0f, 3f * k), YawQ(180f), stone, ref building);
+                SpawnPart(bot, core + "wall/wall.prefab", at + new Vector3(3f * k, 0f, -1.5f), YawQ(270f), stone, ref building);
+                SpawnPart(bot, core + "wall/wall.prefab", at + new Vector3(3f * k, 0f, 4.5f), YawQ(90f), stone, ref building);
+            }
+            for (int x = 0; x < 2; x++)
+                for (int z = 0; z < 2; z++) SpawnPart(bot, core + "floor/floor.prefab", at + new Vector3(3f * x, 3f, 3f * z), Quaternion.identity, stone, ref building);
+            Func<string, float, float, float, BaseEntity> place = (item, x, y, z) =>
+            {
+                var e = GameManager.server.CreateEntity(DeployPrefab(item), at + new Vector3(x, y, z), Quaternion.identity);
+                if (e == null) throw new Exception("no prefab for " + item);
+                e.OwnerID = TestId;
+                e.Spawn();
+                ((DecayEntity)e).AttachToBuilding(building);
+                Authorise(e, new HashSet<ulong> { TestId }, null);
+                return e;
+            };
+            Func<ItemContainer, string, int, int, Item> add = (to, name, amount, slot) =>
+            {
+                var item = ItemManager.CreateByName(name, amount);
+                if (item == null || to == null) throw new Exception("no item or no container for " + name);
+                Put(item, to, slot);
+                return item;
+            };
+            add(InventoryOf(place("cupboard.tool", 0f, 0f, 0f)), "stones", 5000, 2);
+            var box = place("box.wooden.large", 3f, 0f, 0f);
+            var inside = InventoryOf(box);
+            var rifle = add(inside, "rifle.ak", 1, 3);
+            rifle.name = "Old Faithful";
+            rifle.maxCondition *= 0.8f;
+            rifle.condition = rifle.maxCondition * 0.5f;
+            add(rifle.contents, "weapon.mod.holosight", 1, 0);
+            var mag = ((BaseProjectile)rifle.GetHeldEntity()).primaryMagazine;
+            mag.ammoType = ItemManager.FindItemDefinition("ammo.rifle.explosive");
+            mag.contents = 17;
+            add(inside, "syringe.medical", 5, 7);
+            add(inside, "wood", 1000, 30);
+            add(inside, "blueprintbase", 1, 12).blueprintTarget = rifle.info.itemid;
+            add(add(inside, "largebackpack", 1, 20).contents, "ammo.rifle", 100, 4);
+            add(add(inside, "waterjug", 1, 21).contents, "water", 500, 0);
+            var codeLock = GameManager.server.CreateEntity(DeployPrefab("lock.code"));
+            codeLock.OwnerID = TestId;
+            codeLock.SetParent(box, box.GetSlotAnchorName(BaseEntity.Slot.Lock));
+            codeLock.Spawn();
+            box.SetSlot(BaseEntity.Slot.Lock, codeLock);
+            var locker = InventoryOf(place("locker", 0f, 0f, 3f));
+            add(locker, "metal.facemask", 1, 0);
+            add(locker, "rifle.bolt", 1, 8);
+            var battery = (ElectricBattery)place("electric.battery.rechargable.medium", 3f, 0f, 3f);
+            battery.rustWattSeconds = battery.maxCapactiySeconds;
+            var turret = place("autoturret", 0f, 3f, 0f);
+            add(InventoryOf(turret), "smg.mp5", 1, 0);
+            add(InventoryOf(turret), "ammo.pistol", 200, 1);
+            var wires = new Job();
+            wires.Live[0] = battery;
+            wires.Live[1] = turret;
+            ApplyWires(wires, new Phase { Wires = new List<Wire> { new Wire { From = 0, To = 1, Points = new List<float> { 0f, 0f, 0f, 0f, 0f, 0f } } } });
+            return BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => e.OwnerID == TestId && Savable(e)).ToList();
+        }
+
+        // contents as text; a turret moves rounds between its gun and the stacks by itself, only their sum counts
+        private static string TestText(BaseEntity e)
+        {
+            var items = ReadAll(e);
+            if (!(e is AutoTurret)) return JsonConvert.SerializeObject(items.OrderBy(i => i.P));
+            return string.Join(" ", items.Where(i => !i.N.StartsWith("ammo.")).Select(i => i.N).ToArray()) + ", rounds " + items.Sum(i => i.N.StartsWith("ammo.") ? i.A : Mathf.Max(0, i.Ammo - 1));
+        }
+
+        // slides the test base away from itself: the first spot our rule allows must be the first one the game allows
+        private string TestRange(BasePlayer bot, Vector3 at, Action<bool, string> check)
+        {
+            var fp = FootprintOf(bot, FindBase(bot, "contenttest"), 1);
+            var world = WorldBoxes(at, 60f);
+            Func<float, List<Vector3>> feet = d => fp.Foundations.Select(p => at + new Vector3(1.5f + d + p.X, p.Y, 1.5f + p.Z)).ToList();
+            Func<float, bool> game = d => BoxesOf(fp, feet(d), 0f).Any(b => bot.GetBuildingPrivilege(b.At) != null);
+            float free = 1f;
+            while (free < 80f && Clash(fp, feet(free), 0f, world, null)) free += 0.05f;
+            check(free > 5f && free < 80f, "TC range: first free spot at " + free + " m");
+            check(game(free - 0.3f), "TC range: the game allows " + (free - 0.3f) + " m, we only " + free);
+            check(!game(free + 0.05f), "TC range: we allow " + free + " m, the game does not");
+            return "bases fit from " + free.ToString("0.00") + " m apart";
         }
 
         // ---------- drawing ----------
