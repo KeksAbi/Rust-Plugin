@@ -21,6 +21,7 @@ namespace Oxide.Plugins
         private const float MaxRange = 300f;
         private const float HitSlack = 0.3f;            // a hit report may come this long after the bullet's flight time
         private const float Bin = 0.05f;                // heatmap cell in metres
+        private const float HeatRedraw = 1f;            // the heatmap costs ~13 ms to draw, so at most once per second
         private const float DuckStretch = 1.45f;        // ponytail: a crouched body is stretched to standing height by one factor, per-bone mapping if it looks off
         private const int CalibSprays = 3, CalibMinShots = 10;
         private const float EstimateScale = 0.2f;       // recoil units to degrees until /aim kalib measured the weapon
@@ -48,7 +49,7 @@ namespace Oxide.Plugins
 
         private class Shot { public float Time, X, Y; public int Zone; }
 
-        private class Flying { public Shot Shot; public BasePlayer Target; public Vector3 Origin, Dir; public float Speed, Gravity, Due; }
+        private class Flying { public Shot Shot; public BasePlayer Target; public Vector3 Origin, Dir, Feet0; public float Speed, Gravity, Fired, Arrive, Due; }
 
         private class Spray
         {
@@ -56,8 +57,9 @@ namespace Oxide.Plugins
             public float Last;
             public Vector2 Aim0;                                         // yaw, pitch at the first shot
             public readonly List<Vector2> Net = new List<Vector2>();     // aim since the first shot, x right, y up, degrees, one per input tick
-            public readonly List<int> Fired = new List<int>();           // shots fired at each Net sample
+            public readonly List<float> At = new List<float>();          // time of each Net sample
             public readonly List<Vector2> ShotNet = new List<Vector2>(); // aim at each shot
+            public readonly List<float> ShotAt = new List<float>();      // time of each shot
         }
 
         private class State
@@ -68,10 +70,11 @@ namespace Oxide.Plugins
             public readonly Dictionary<int, Flying> InAir = new Dictionary<int, Flying>();
             public Spray Spray, LastSpray;
             public int ShotsVersion, SprayVersion, DrawnShots = -1, DrawnSpray = -1, Serial;
+            public float BodyAt;
             public int CalibLeft;
             public List<List<Vector2>> CalibRuns;
             public readonly string[] Live = new string[3];
-            public readonly int[] Flip = new int[3];
+            public readonly uint[] Crc = new uint[3];
         }
 
         private readonly Dictionary<ulong, State> _states = new Dictionary<ulong, State>();
@@ -92,18 +95,26 @@ namespace Oxide.Plugins
         private void Unload()
         {
             foreach (var p in BasePlayer.activePlayerList) CuiHelper.DestroyUi(p, Root);
-            foreach (var id in _states.Keys) RemoveFiles(id);
+            foreach (var st in _states.Values) RemoveFiles(st);
         }
 
         private void OnPlayerDisconnected(BasePlayer player)
         {
             ulong id = player.userID;
-            if (_states.Remove(id)) RemoveFiles(id);
+            State st;
+            if (_states.TryGetValue(id, out st)) { RemoveFiles(st); _states.Remove(id); }
         }
 
-        private static void RemoveFiles(ulong id)
+        private void RemoveFiles(State st)
         {
-            for (ulong part = 0; part < 6; part++) FileStorage.server.Remove(CommunityEntity.ServerInstance.net.ID, id * 8UL + part);
+            for (int i = 0; i < 3; i++) { uint crc = st.Crc[i]; st.Crc[i] = 0; DropFile(crc); }
+        }
+
+        // a picture is stored under its own crc, the way the client asks for it; one still shown by anybody stays
+        private void DropFile(uint crc)
+        {
+            if (crc == 0 || _states.Values.Any(s => s.Crc.Contains(crc))) return;
+            FileStorage.server.Remove(CommunityEntity.ServerInstance.net.ID, crc);
         }
 
         private State StateOf(BasePlayer player)
@@ -162,8 +173,9 @@ namespace Oxide.Plugins
             var spray = st.Spray;
             spray.Last = now;
             spray.ShotNet.Add(NetOf(spray, aim));
+            spray.ShotAt.Add(now);
             spray.Net.Add(NetOf(spray, aim));
-            spray.Fired.Add(spray.ShotNet.Count);
+            spray.At.Add(now);
             st.SprayVersion++;
 
             if (shoot == null || shoot.projectiles == null) return;
@@ -176,7 +188,8 @@ namespace Oxide.Plugins
                 float distance;
                 var target = FindTarget(player, p.startPos, dir, out distance);
                 if (target == null) continue;
-                st.InAir[p.projectileID] = new Flying { Shot = new Shot { Time = now }, Target = target, Origin = p.startPos, Dir = dir, Speed = speed, Gravity = gravity, Due = now + distance / speed + HitSlack };
+                float arrive = now + distance / speed;
+                st.InAir[p.projectileID] = new Flying { Shot = new Shot { Time = now }, Target = target, Origin = p.startPos, Dir = dir, Speed = speed, Gravity = gravity, Feet0 = target.transform.position, Fired = now, Arrive = arrive, Due = arrive + HitSlack };
             }
         }
 
@@ -189,7 +202,7 @@ namespace Oxide.Plugins
             var spray = st.Spray;
             if (spray == null || Time.realtimeSinceStartup - spray.Last > SprayGap || spray.Net.Count > 900) return;
             spray.Net.Add(NetOf(spray, AimOf(player)));
-            spray.Fired.Add(spray.ShotNet.Count);
+            spray.At.Add(Time.realtimeSinceStartup);
         }
 
         private void OnPlayerAttack(BasePlayer attacker, HitInfo info)
@@ -202,18 +215,19 @@ namespace Oxide.Plugins
             var victim = info.HitEntity as BasePlayer;
             if (victim == null || victim == attacker) return;          // walls and floors: the bullet is placed as a miss later
             st.InAir.Remove(info.ProjectileID);
-            Place(victim, attacker.eyes.position, info.HitPositionWorld, out f.Shot.X, out f.Shot.Y);
+            Place(victim, victim.transform.position, attacker.eyes.position, info.HitPositionWorld, out f.Shot.X, out f.Shot.Y);
             f.Shot.Zone = ZoneOf(info, f.Shot.Y);
             st.Shots.Add(f.Shot);
             st.ShotsVersion++;
         }
 
         // misses: where the bullet crossed the target's plane, with drop, against where the target stands when it arrives
-        private static void Land(State st, Flying f)
+        private static void Land(State st, Flying f, float now)
         {
             var body = f.Target;
             if (body == null || body.IsDestroyed || body.IsDead()) return;
-            Vector3 feet = body.transform.position, fwd = feet - f.Origin;
+            // runners move: where the body stood when the bullet arrived, between where it stood at the shot and now
+            Vector3 feet = Vector3.Lerp(f.Feet0, body.transform.position, now > f.Fired ? Mathf.Clamp01((f.Arrive - f.Fired) / (now - f.Fired)) : 1f), fwd = feet - f.Origin;
             fwd.y = 0f;
             if (fwd.sqrMagnitude < 0.01f) return;
             fwd.Normalize();
@@ -222,7 +236,7 @@ namespace Oxide.Plugins
             float t = Vector3.Dot(feet - f.Origin, fwd) / along;
             float flight = t / f.Speed;
             Vector3 point = f.Origin + f.Dir * t + Vector3.down * (0.5f * 9.81f * f.Gravity * flight * flight);
-            Place(body, f.Origin, point, out f.Shot.X, out f.Shot.Y);
+            Place(body, feet, f.Origin, point, out f.Shot.X, out f.Shot.Y);
             if (Mathf.Abs(f.Shot.X) > 1.5f || f.Shot.Y < -0.5f || f.Shot.Y > 2.6f) return;   // not about this target any more
             f.Shot.Zone = 4;
             st.Shots.Add(f.Shot);
@@ -230,9 +244,9 @@ namespace Oxide.Plugins
         }
 
         // x: right of the body as the shooter sees it, y: height above the feet, metres
-        private static void Place(BasePlayer body, Vector3 eye, Vector3 point, out float x, out float y)
+        private static void Place(BasePlayer body, Vector3 feet, Vector3 eye, Vector3 point, out float x, out float y)
         {
-            Vector3 feet = body.transform.position, fwd = feet - eye;
+            Vector3 fwd = feet - eye;
             fwd.y = 0f;
             fwd = fwd.sqrMagnitude > 0.0001f ? fwd.normalized : Vector3.forward;
             var right = Vector3.Cross(Vector3.up, fwd);
@@ -256,14 +270,17 @@ namespace Oxide.Plugins
         {
             distance = 0f;
             BasePlayer best = null;
-            float bestDist = float.MaxValue;
+            float bestOff = float.MaxValue;
             int n = Physics.SphereCastNonAlloc(origin, TargetRadius, dir, _hits, MaxRange, _playerMask, QueryTriggerInteraction.Ignore);
             for (int i = 0; i < n; i++)
             {
                 var body = _hits[i].collider != null ? _hits[i].collider.ToBaseEntity() as BasePlayer : null;
-                if (body == null || body == shooter || body.IsDead() || _hits[i].distance >= bestDist) continue;
+                if (body == null || body == shooter || body.IsDead()) continue;
+                // the body whose middle the bullet passes closest, not the first one it grazes
+                float off = Vector3.Cross(dir, body.transform.position + Vector3.up - origin).magnitude;
+                if (off >= bestOff) continue;
                 best = body;
-                bestDist = _hits[i].distance;
+                bestOff = off;
             }
             if (best != null) distance = Vector3.Distance(origin, best.transform.position);
             return best;
@@ -309,9 +326,11 @@ namespace Oxide.Plugins
         // ---------- recoil path ----------
 
         // aim offset in degrees (x right, y up) before shot n, for n = 0..count; measured when /aim kalib ran, else from the recoil numbers
-        private Vector2[] RecoilPath(string weapon, bool ads, int count, out bool measured)
+        // take: how long one kick needs to reach the aim, for the mouse line between shots
+        private Vector2[] RecoilPath(string weapon, bool ads, int count, out bool measured, out float take)
         {
             var path = new Vector2[count + 1];
+            take = 0.1f;
             List<float[]> m = null;
             measured = weapon != null && _patterns.TryGetValue(weapon + (ads ? "|ads" : "|hip"), out m) && m.Count >= 2;
             if (measured)
@@ -323,13 +342,15 @@ namespace Oxide.Plugins
                     var step = last - new Vector2(m[m.Count - 2][0], m[m.Count - 2][1]);
                     path[i] = last + step * (i - m.Count + 1);
                 }
-                return path;
             }
             var def = weapon != null ? ItemManager.FindItemDefinition(weapon) : null;
             var held = def != null ? def.GetComponent<ItemModEntity>() : null;
             var gun = held != null && held.entityPrefab != null && held.entityPrefab.Get() != null ? held.entityPrefab.Get().GetComponent<BaseProjectile>() : null;
             var r = gun != null ? gun.recoilProperties : null;
+            // a measured path is the aim at each shot, so it grows over one shot's time; an estimate over the kick's own time
+            if (measured) { take = gun != null ? Mathf.Max(gun.repeatDelay, 0.05f) : 0.1f; return path; }
             if (r == null) return path;
+            take = Mathf.Max((r.timeToTakeMin + r.timeToTakeMax) * 0.5f, 0.02f);
             float scale = EstimateScale * (ads ? r.ADSScale : 1f);
             for (int n = 1; n <= count; n++)
             {
@@ -357,7 +378,7 @@ namespace Oxide.Plugins
 
                 landed.Clear();
                 foreach (var f in st.InAir) if (now >= f.Value.Due) landed.Add(f.Key);
-                foreach (int id in landed) { Land(st, st.InAir[id]); st.InAir.Remove(id); }
+                foreach (int id in landed) { Land(st, st.InAir[id], now); st.InAir.Remove(id); }
 
                 int before = st.Shots.Count;
                 st.Shots.RemoveAll(s => now - s.Time > Window);
@@ -378,7 +399,9 @@ namespace Oxide.Plugins
             if (!st.Visible) return;
             st.Visible = false;
             st.DrawnShots = st.DrawnSpray = -1;
+            st.BodyAt = 0f;
             for (int i = 0; i < 3; i++) st.Live[i] = null;
+            RemoveFiles(st);
             if (player != null && player.IsConnected) CuiHelper.DestroyUi(player, Root);
         }
 
@@ -398,21 +421,25 @@ namespace Oxide.Plugins
             }
             bool shots = st.DrawnShots != st.ShotsVersion, spray = st.DrawnSpray != st.SprayVersion;
             if (!shots && !spray) return;
-            if (shots) { st.DrawnShots = st.ShotsVersion; ShowImage(player, st, 0, BodyPng(st)); }
+            float now = Time.realtimeSinceStartup;
+            if (shots && st.Shots.Count >= HeatFrom && now - st.BodyAt < HeatRedraw) shots = false;   // heatmap: next tick
+            if (shots) { st.DrawnShots = st.ShotsVersion; st.BodyAt = now; ShowImage(player, st, 0, BodyPng(st)); }
+            if (!spray && !shots && st.DrawnShots != st.ShotsVersion) return;
 
             var sp = st.Spray ?? st.LastSpray;
             bool ads = sp != null ? sp.Ads : player.modelState != null && player.modelState.aiming;
             var gun = player.GetHeldEntity() as BaseProjectile;
             int count = sp != null ? Mathf.Max(sp.ShotNet.Count, 2) : gun != null && gun.primaryMagazine != null ? Mathf.Max(gun.primaryMagazine.capacity, 2) : 30;
             bool measured;
-            var path = RecoilPath(st.Weapon, ads, count, out measured);
+            float take;
+            var path = RecoilPath(st.Weapon, ads, count, out measured, out take);
             float control;
             string hint;
             if (spray)
             {
                 st.DrawnSpray = st.SprayVersion;
                 ShowImage(player, st, 1, BulletsPng(path, count));
-                ShowImage(player, st, 2, MousePng(path, sp, out control, out hint));
+                ShowImage(player, st, 2, MousePng(path, take, sp, out control, out hint));
             }
             else MouseScore(path, sp, out control, out hint);
             Texts(player, st, count, measured, control, hint);
@@ -420,9 +447,9 @@ namespace Oxide.Plugins
 
         private void ShowImage(BasePlayer player, State st, int slot, byte[] png)
         {
-            ulong id = player.userID;
-            st.Flip[slot] ^= 1;
-            uint crc = FileStorage.server.Store(CommunityEntity.ServerInstance.net.ID, id * 8UL + (ulong)(slot * 2 + st.Flip[slot]), FileStorage.Type.png, png);
+            uint crc = FileStorage.server.StoreByCrc(CommunityEntity.ServerInstance.net.ID, FileStorage.Type.png, png);
+            uint oldCrc = st.Crc[slot];
+            st.Crc[slot] = crc;
             string name = Root + ".img" + slot + "." + (++st.Serial);
             var ui = new CuiElementContainer();
             ui.Add(new CuiElement
@@ -436,6 +463,7 @@ namespace Oxide.Plugins
             string old = st.Live[slot];
             st.Live[slot] = name;
             if (old != null) timer.Once(0.6f, () => { if (player != null && player.IsConnected) CuiHelper.DestroyUi(player, old); });
+            if (oldCrc != crc) timer.Once(5f, () => DropFile(oldCrc));
         }
 
         private void Texts(BasePlayer player, State st, int count, bool measured, float control, string hint)
@@ -632,7 +660,7 @@ namespace Oxide.Plugins
             return c.Png();
         }
 
-        private static byte[] MousePng(Vector2[] path, Spray spray, out float control, out string hint)
+        private static byte[] MousePng(Vector2[] path, float take, Spray spray, out float control, out string hint)
         {
             int count = Mathf.Min(spray != null ? spray.ShotNet.Count : path.Length - 1, path.Length - 1);
             var c = new Canvas(BoxW, BoxH, Ground);
@@ -645,15 +673,23 @@ namespace Oxide.Plugins
             if (spray != null && spray.Net.Count > 1)
             {
                 var mine = new List<Vector2>();
-                for (int i = 0; i < spray.Net.Count; i++) mine.Add(P(Mine(path, spray, i)));
+                for (int i = 0; i < spray.Net.Count; i++) mine.Add(P(Mine(path, take, spray, i)));
                 c.Polyline(mine, 3f, new Color32(255, 255, 255, 140));
             }
             MouseScore(path, spray, out control, out hint);
             return c.Png();
         }
 
-        // your own mouse move: what the aim did minus what the recoil did
-        private static Vector2 Mine(Vector2[] path, Spray spray, int i) => spray.Net[i] - path[Mathf.Min(spray.Fired[i], path.Length - 1)];
+        // your own mouse move: what the aim did minus what the recoil did; each kick grows over `take` seconds after its shot
+        private static Vector2 Mine(Vector2[] path, float take, Spray spray, int i)
+        {
+            float t = spray.At[i];
+            int j = spray.ShotAt.Count - 1;
+            while (j > 0 && spray.ShotAt[j] > t) j--;
+            j = Mathf.Min(j, path.Length - 2);
+            float grow = Mathf.Clamp01((t - spray.ShotAt[j]) / take);
+            return spray.Net[i] - Vector2.Lerp(path[j], path[j + 1], grow);
+        }
 
         private static void MouseScore(Vector2[] path, Spray spray, out float control, out string hint)
         {
@@ -821,10 +857,20 @@ namespace Oxide.Plugins
                         float dist;
                         var found = FindTarget(null, eye, dir, out dist);
                         var st = new State();
-                        var f = new Flying { Shot = new Shot(), Target = body, Origin = eye, Dir = dir, Speed = 375f, Gravity = 1f };
-                        Land(st, f);
+                        float now = Time.realtimeSinceStartup;
+                        var f = new Flying { Shot = new Shot(), Target = body, Origin = eye, Dir = dir, Speed = 375f, Gravity = 1f, Feet0 = at, Fired = now - 0.4f, Arrive = now - 0.3f };
+                        Land(st, f, now);
                         lines.Add("aim " + aim + ": target " + (found == body ? "found" : found == null ? "none" : "other") + " at " + dist.ToString("0.0") +
                             " m, miss lands at " + (st.Shots.Count > 0 ? st.Shots[0].X.ToString("0.00") + ", " + st.Shots[0].Y.ToString("0.00") + " (drop " + (aim.y - st.Shots[0].Y).ToString("0.000") + ")" : "kept out"));
+                    }
+                    {
+                        // a runner: 0.5 m further left at the shot, here now; the bullet arrived halfway, aimed at its chest at the shot
+                        float now = Time.realtimeSinceStartup;
+                        var feet0 = at + Vector3.left * 0.5f;
+                        var dir = (feet0 + Vector3.up * 1.25f - eye).normalized;
+                        var st = new State();
+                        Land(st, new Flying { Shot = new Shot(), Target = body, Origin = eye, Dir = dir, Speed = 375f, Gravity = 1f, Feet0 = feet0, Fired = now - 0.2f, Arrive = now - 0.1f }, now);
+                        lines.Add("runner: chest shot at the shot lands at " + (st.Shots.Count > 0 ? st.Shots[0].X.ToString("0.00") + ", " + st.Shots[0].Y.ToString("0.00") + " (expected about -0.25, 1.19)" : "kept out"));
                     }
                     var fake = new State { Weapon = "rifle.ak" };
                     var rnd = new System.Random(7);
@@ -840,26 +886,38 @@ namespace Oxide.Plugins
                     fake.Shots.RemoveRange(40, 560);
                     var dots = BodyPng(fake);
                     bool measured;
-                    var path = RecoilPath("rifle.ak", false, 30, out measured);
+                    float take;
+                    var path = RecoilPath("rifle.ak", false, 30, out measured, out take);
                     var spray = new Spray();
+                    // 4 input ticks per shot (0.133 s); the aim is the recoil grown so far minus a mouse that pulls 70 % of it away and drifts right
                     for (int i = 0; i < 30; i++)
+                    for (int k = 0; k < 4; k++)
                     {
-                        var aimed = path[i] * 0.3f + new Vector2(i * 0.02f, 0f);     // pulls 70 % of the recoil away, drifts right
-                        spray.ShotNet.Add(aimed);
+                        float t = i * 0.1333f + k * 0.0333f;
+                        var recoil = Vector2.Lerp(path[i], path[i + 1], Mathf.Clamp01(k * 0.0333f / take));
+                        var aimed = recoil - (path[i] * 0.7f) + new Vector2(i * 0.02f, 0f);
+                        if (k == 0) { spray.ShotNet.Add(aimed); spray.ShotAt.Add(t); }
                         spray.Net.Add(aimed);
-                        spray.Fired.Add(i + 1);
+                        spray.At.Add(t);
+                    }
+                    float wobble = 0f;
+                    for (int i = 2; i < spray.Net.Count; i++)
+                    {
+                        var m0 = Mine(path, take, spray, i - 2); var m1 = Mine(path, take, spray, i - 1); var m2 = Mine(path, take, spray, i);
+                        wobble = Mathf.Max(wobble, ((m0 + m2) * 0.5f - m1).magnitude);
                     }
                     watch.Restart();
                     var bullets = BulletsPng(path, 30);
                     float control;
                     string hint;
-                    var mouse = MousePng(path, spray, out control, out hint);
+                    var mouse = MousePng(path, take, spray, out control, out hint);
                     float sprayMs = (float)watch.Elapsed.TotalMilliseconds;
-                    uint crc = FileStorage.server.Store(CommunityEntity.ServerInstance.net.ID, 4242UL * 8UL, FileStorage.Type.png, heat);
-                    FileStorage.server.Remove(CommunityEntity.ServerInstance.net.ID, 4242UL * 8UL);
+                    uint crc = FileStorage.server.StoreByCrc(CommunityEntity.ServerInstance.net.ID, FileStorage.Type.png, heat);
+                    bool served = FileStorage.server.Get(CommunityEntity.ServerInstance.net.ID, crc, crc) != null;     // how the client asks for it
+                    FileStorage.server.Remove(CommunityEntity.ServerInstance.net.ID, crc);
                     lines.Add("png heat " + heat.Length + " B in " + heatMs.ToString("0.0") + " ms, dots " + dots.Length + " B, bullets " + bullets.Length + " B, mouse " + mouse.Length + " B, both " + sprayMs.ToString("0.0") + " ms, stored crc " + crc);
                     lines.Add("ak path (measured " + measured + "): " + string.Join(" ", path.Where((p, i) => i % 5 == 0).Select(p => p.x.ToString("0.0") + "/" + p.y.ToString("0.0"))));
-                    lines.Add("mouse score " + control.ToString("0") + "%, hint: " + hint);
+                    lines.Add("mouse score " + control.ToString("0") + "%, hint: " + hint + ", largest zigzag in your mouse line " + wobble.ToString("0.000") + " deg, picture found by crc " + served);
                     if (files)
                     {
                         string dir = Interface.Oxide.DataDirectory;
