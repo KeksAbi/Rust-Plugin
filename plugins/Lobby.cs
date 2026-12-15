@@ -348,6 +348,7 @@ namespace Oxide.Plugins
                 }
                 t.Destroy();
                 room.Paused = false;
+                foreach (var p in players) KeepLayout(p);
                 timer.Once(0.8f, () => { foreach (var p in players) if (p != null) UiKit.Hide(p, CountUi); });
             });
         }
@@ -359,6 +360,20 @@ namespace Oxide.Plugins
         private void CheckRound(Room room, BasePlayer loser, BasePlayer killer)
         {
             if (room.Match == null || room.Over || room.Players.Count == 0) return;
+            if (room.Paused)
+            {
+                // somebody left before the fight began: nobody wins, nobody loses, the others go on searching
+                room.Over = true;
+                foreach (var id in room.Players)
+                {
+                    var p = Find(id);
+                    if (p == null || !p.IsConnected) continue;
+                    UiKit.Hide(p, CountUi);
+                    Reply(p, "Somebody left before the start, no ELO changed. Next match is coming.");
+                }
+                timer.Once(RoundPause, () => NextMatch(room, new List<ulong>()));
+                return;
+            }
             for (int side = 0; side < 2; side++)
             {
                 if (room.Players.Any(id => room.Team[id] == side && !room.Out.Contains(id))) continue;
@@ -412,13 +427,18 @@ namespace Oxide.Plugins
             return s;
         }
 
-        private void SaveStats() => Interface.Oxide.DataFileSystem.WriteObject("Lobby_Stats", _stats);
+        private void SaveStats()
+        {
+            Interface.Oxide.DataFileSystem.WriteObject("Lobby_Stats", _stats);
+            Interface.Oxide.DataFileSystem.WriteObject("Lobby_Layouts", _layouts);
+        }
 
         // ---------- lifecycle ----------
 
         private void Init()
         {
             _stats = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Stats>>("Lobby_Stats") ?? new Dictionary<ulong, Stats>();
+            _layouts = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Dictionary<string, List<Slot>>>>("Lobby_Layouts") ?? _layouts;
         }
 
         private void OnServerInitialized()
@@ -824,6 +844,7 @@ namespace Oxide.Plugins
             _solo.Remove(player.userID);
             _queue.RemoveAll(t => t.Id == player.userID);
             _run.Remove(player.userID);
+            _kitOf.Remove(player.userID);
             RefreshPages();
             NextTick(() => RemoveBody(player));      // the game lays it down right after this hook
         }
@@ -1144,6 +1165,47 @@ namespace Oxide.Plugins
             foreach (var item in rest)
                 if (!item.MoveToContainer(player.inventory.containerBelt, -1, false) && !item.MoveToContainer(player.inventory.containerMain)) item.Remove();
             if (room.Mode.Teams) Wear(player, room.Team.ContainsKey(player.userID) && room.Team[player.userID] == 1 ? "hat.cap" : "hat.beenie");
+            Arrange(player);
+        }
+
+        // ---------- own order of a kit: whatever a player moves around before the fight starts is kept for exactly this kit ----------
+
+        private class Slot { public string Item; /* without its skin */ public int Amount, Pos; public bool Belt; }
+
+        private Dictionary<ulong, Dictionary<string, List<Slot>>> _layouts = new Dictionary<ulong, Dictionary<string, List<Slot>>>();
+        private readonly Dictionary<ulong, string> _kitOf = new Dictionary<ulong, string>();      // the kit a player got last: all its items
+
+        private static List<Item> Carried(BasePlayer player) =>
+            new[] { player.inventory.containerBelt, player.inventory.containerMain }.SelectMany(c => c.itemList.OrderBy(i => i.position)).ToList();
+
+        private void KeepLayout(BasePlayer player)
+        {
+            string kit;
+            if (!_kitOf.TryGetValue(player.userID, out kit)) return;
+            Dictionary<string, List<Slot>> own;
+            if (!_layouts.TryGetValue(player.userID, out own)) _layouts[player.userID] = own = new Dictionary<string, List<Slot>>();
+            own[kit] = Carried(player).Select(i => new Slot { Item = (i.info.isRedirectOf ?? i.info).shortname, Amount = i.amount, Pos = i.position, Belt = i.parent == player.inventory.containerBelt }).ToList();
+        }
+
+        private void Arrange(BasePlayer player)
+        {
+            var items = Carried(player);
+            string kit = _kitOf[player.userID] = string.Join(" ", items.Select(i => i.info.shortname + "*" + i.amount));
+            Dictionary<string, List<Slot>> own;
+            List<Slot> slots;
+            if (!_layouts.TryGetValue(player.userID, out own) || !own.TryGetValue(kit, out slots)) return;
+            ItemContainer belt = player.inventory.containerBelt, main = player.inventory.containerMain;
+            foreach (var item in items) item.RemoveFromContainer();
+            foreach (var slot in slots)
+            {
+                var item = items.FirstOrDefault(i => i.parent == null && i.info.shortname == slot.Item);
+                if (item == null) continue;
+                if (item.amount > slot.Amount) items.Add(item = item.SplitItem(slot.Amount));
+                item.MoveToContainer(slot.Belt ? belt : main, slot.Pos, false);
+            }
+            // used up or thrown away before the start: it comes back wherever there is room
+            foreach (var item in items.Where(i => i.parent == null && i.amount > 0))
+                if (!item.MoveToContainer(belt) && !item.MoveToContainer(main)) item.Remove();
         }
 
         // in the snow people wear a jacket over the hoodie instead of the chest plate
@@ -1475,6 +1537,7 @@ namespace Oxide.Plugins
                 int left = inv.containerBelt.itemList.Count + inv.containerMain.itemList.Count + inv.containerWear.itemList.Count;
                 if (left > 0) problems.Add("lobby kit leaves " + left + " items behind");
                 foreach (var key in Weapons.Select(w => w.Key).Concat(Playlists.SelectMany(p => p.Pool)).Distinct()) TestKit(bot, key, problems);
+                TestLayout(bot, problems);
                 bot.Kill();
             }
             TestMatch(problems);
@@ -1519,6 +1582,31 @@ namespace Oxide.Plugins
             Puts("kit " + key + ": " + string.Join(", ", belt.Select(b => b.info.shortname + (b.amount > 1 ? " x" + b.amount : "") +
                  (b.contents != null && b.contents.itemList.Count > 0 ? " (" + string.Join(" ", b.contents.itemList.Select(m => m.info.shortname.Replace("weapon.mod.", ""))) + ")" : ""))) + "; " + armor.Name);
             inv.Strip();
+        }
+
+        // moved around before the start, the same kit comes back in the same order; another kit does not care
+        private void TestLayout(BasePlayer bot, List<string> problems)
+        {
+            System.Action<string> give = key => GiveKit(bot, new Room { ModeKey = "ranked", WeaponKey = key, ArmorKey = "metal" });
+            System.Func<string> order = () => string.Join(" ", Carried(bot).Select(i => (i.parent == bot.inventory.containerBelt ? "b" : "m") + i.position + ":" + i.info.shortname + "*" + i.amount));
+            ItemContainer belt = bot.inventory.containerBelt, main = bot.inventory.containerMain;
+            give("lr");
+            string other = order();
+            give("ak");
+            string normal = order();
+            belt.GetSlot(1).MoveToContainer(main, 20, false);
+            belt.GetSlot(0).MoveToContainer(belt, 1, false);                                    // the gun to slot 2
+            main.FindItemByItemName("ammo.rifle").SplitItem(28).MoveToContainer(belt, 0, false);   // part of the ammo to slot 1
+            string wanted = order();
+            KeepLayout(bot);
+            give("ak");
+            if (wanted == normal || order() != wanted) problems.Add("own order of a kit: " + order() + " instead of " + wanted);
+            Puts("own order: " + order());
+            give("lr");
+            if (order() != other) problems.Add("the order of one kit changes another one: " + order() + " instead of " + other);
+            _layouts.Remove(bot.userID);
+            _kitOf.Remove(bot.userID);
+            bot.inventory.Strip();
         }
 
         // every armour in a snow arena: no chest plate, every piece worn
@@ -1579,6 +1667,7 @@ namespace Oxide.Plugins
                             if (!bot.inventory.containerBelt.itemList.OrderBy(i => i.position).Select(i => i.info.shortname).Take(items.Count).SequenceEqual(items)) problems.Add(label + "player without " + WeaponName(kit));
                             if (ArenaOf(room) == null || Vector3.Distance(bot.transform.position, ArenaOf(room).Center) > ArenaOf(room).Radius + 5f) problems.Add(label + "player not in the arena");
                         }
+                        room.Paused = false;      // the countdown is over
                         if (round == 1) TestWalls(bots[0], room, label, problems);
                         if (room.Team.Values.Count(t => t == 0) != size) problems.Add(label + "teams are uneven");
                         var winner = bots[0];
@@ -1598,13 +1687,28 @@ namespace Oxide.Plugins
                         if (old.Placed.Count > 0) problems.Add(label + "walls stayed in the old arena");
                     }
                     if (size == 1 && StatsOf(bots[0]).Elo <= elo) problems.Add(label + "rating did not move");
-                    // one leaves: the other one goes on searching in the lobby
-                    if (size == 1 && room != null)
+                    // one leaves during the countdown: no win, no loss, the others go on searching in the lobby
+                    if (room != null)
                     {
+                        System.Func<string> ratings = () => string.Join(" ", bots.Select(b => StatsOf(b.userID)).Select(x => x.Elo + "/" + x.Wins + "/" + x.Losses));
+                        string before = ratings();
                         LeaveRoom(bots[1], false);
-                        if (!room.Over) problems.Add(label + "leaving does not end the round");
+                        if (!room.Over) problems.Add(label + "leaving before the start does not end the round");
+                        if (ratings() != before) problems.Add(label + "leaving before the start moves the rating: " + before + " to " + ratings());
+                        Puts(label + "left before the start, ELO/wins/losses " + ratings());
                         NextMatch(room, new List<ulong> { 990 });
                         if (_roomOf.ContainsKey(990) || TicketOf(bots[0]) == null) problems.Add(label + "the one who stayed is not searching");
+                        // and once the fight runs, leaving is a defeat
+                        _queue.RemoveAll(t => t.List == list);
+                        int rating = StatsOf(bots[1]).Elo;
+                        if (!StartMatch(list, size, bots)) problems.Add(label + "did not start again");
+                        else
+                        {
+                            room = _roomOf[990];
+                            room.Paused = false;
+                            foreach (var b in bots.Where(b => room.Team[b.userID] == room.Team[bots[1].userID]).ToList()) LeaveRoom(b, false);
+                            if (!room.Over || StatsOf(bots[1]).Elo >= rating) problems.Add(label + "leaving a running fight costs nothing");
+                        }
                     }
                     foreach (var bot in bots) LeaveRoom(bot, false);
                     _queue.RemoveAll(t => t.List == list);
@@ -1657,6 +1761,7 @@ namespace Oxide.Plugins
                     var both = fights[i].Players.ToList();
                     foreach (var id in both)
                         if (Vector3.Distance(Find(id).transform.position, fights[i].Spots[id].Pos) > 3f) problems.Add("draw: player is not at the start");
+                    fights[i].Paused = false;
                     fights[i].Out.Add(both[1]);
                     CheckRound(fights[i], Find(both[1]), Find(both[0]));
                     NextMatch(fights[i], new List<ulong> { both[0] });
