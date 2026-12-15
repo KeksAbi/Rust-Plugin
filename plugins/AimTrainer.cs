@@ -475,10 +475,12 @@ namespace Oxide.Plugins
             if (spray)
             {
                 st.DrawnSpray = st.SprayVersion;
-                ShowImage(player, st, 1, BulletsPng(path, count));
-                ShowImage(player, st, 2, MousePng(path, take, sp, out control, out hint));
+                ShowImage(player, st, 1, BulletsPng(path, count, measured));
+                ShowImage(player, st, 2, MousePng(path, take, sp, measured, out control, out hint));
             }
             else MouseScore(path, sp, out control, out hint);
+            // the server's recoil numbers only give a random sideways kick, so without /aim kalib there is no real curve to show
+            if (!measured) { control = -1f; hint = "Kurve erst nach /aim kalib"; }
             Texts(player, st, count, measured, control, hint);
         }
 
@@ -555,7 +557,7 @@ namespace Oxide.Plugins
 
             Label(ui, "SPRAY · KUGELN", 9, Muted, 0.03f, 0.3f, 0.35f, 0.335f, TextAnchor.MiddleLeft);
             Label(ui, count + " Schuss", 9, Muted, 0.25f, 0.3f, 0.48f, 0.335f, TextAnchor.MiddleRight);
-            Label(ui, measured ? "Soll gemessen" : "Soll geschätzt · /aim kalib", 8, Muted, 0.03f, 0.025f, 0.48f, 0.065f, TextAnchor.MiddleLeft);
+            Label(ui, measured ? "Soll gemessen" : "Kein Soll · /aim kalib misst es", 8, Muted, 0.03f, 0.025f, 0.48f, 0.065f, TextAnchor.MiddleLeft);
             Label(ui, "MAUS · SOLL / <color=#ffffffaa>DU</color>", 9, Muted, 0.52f, 0.3f, 0.8f, 0.335f, TextAnchor.MiddleLeft);
             if (control >= 0f) Label(ui, Mathf.RoundToInt(control) + "% Kontrolle", 10, Text, 0.7f, 0.3f, 0.97f, 0.335f, TextAnchor.MiddleRight);
             Label(ui, hint, 9, Muted, 0.52f, 0.025f, 0.97f, 0.065f, TextAnchor.MiddleLeft);
@@ -704,17 +706,17 @@ namespace Oxide.Plugins
             return Mathf.Min((BoxW - 40f) / Mathf.Max(0.5f, maxX - minX), (BoxH - 30f) / maxY);
         }
 
-        private static byte[] BulletsPng(Vector2[] path, int count)
+        private static byte[] BulletsPng(Vector2[] path, int count, bool measured)
         {
             var c = new Canvas(BoxW, BoxH, Ground);
             c.Rect(BoxW / 2f, 0, BoxW / 2f + 1, BoxH, Grid);
             float midX, k = Fit(path, count, out midX);
-            for (int i = 0; i < count && i < path.Length; i++)
+            for (int i = 0; measured && i < count && i < path.Length; i++)
                 c.Disc(BoxW / 2f + (path[i].x - midX) * k, BoxH - 15f - path[i].y * k, 3.5f, Heat(i, count));
             return c.Png();
         }
 
-        private static byte[] MousePng(Vector2[] path, float take, Spray spray, out float control, out string hint)
+        private static byte[] MousePng(Vector2[] path, float take, Spray spray, bool measured, out float control, out string hint)
         {
             int count = Mathf.Min(spray != null ? spray.ShotNet.Count : path.Length - 1, path.Length - 1);
             var c = new Canvas(BoxW, BoxH, Ground);
@@ -722,7 +724,7 @@ namespace Oxide.Plugins
             float midX, k = Fit(path, count, out midX);
             Func<Vector2, Vector2> P = v => new Vector2(BoxW / 2f + (v.x + midX) * k, 15f - v.y * k);
             // the mouse move that cancels the recoil: the path mirrored
-            for (int i = 1; i <= count; i++) c.Polyline(new List<Vector2> { P(-path[i - 1]), P(-path[i]) }, 3f, Heat(i, count + 1));
+            for (int i = 1; measured && i <= count; i++) c.Polyline(new List<Vector2> { P(-path[i - 1]), P(-path[i]) }, 3f, Heat(i, count + 1));
             // your mouse on top, see-through, so both lines stay readable where they overlap
             if (spray != null && spray.Net.Count > 1)
             {
@@ -969,10 +971,10 @@ namespace Oxide.Plugins
                         wobble = Mathf.Max(wobble, ((m0 + m2) * 0.5f - m1).magnitude);
                     }
                     watch.Restart();
-                    var bullets = BulletsPng(path, 30);
+                    var bullets = BulletsPng(path, 30, true);
                     float control;
                     string hint;
-                    var mouse = MousePng(path, take, spray, out control, out hint);
+                    var mouse = MousePng(path, take, spray, true, out control, out hint);
                     float sprayMs = (float)watch.Elapsed.TotalMilliseconds;
                     uint crc = FileStorage.server.StoreByCrc(CommunityEntity.ServerInstance.net.ID, FileStorage.Type.png, heat);
                     bool served = FileStorage.server.Get(CommunityEntity.ServerInstance.net.ID, crc, crc) != null;     // how the client asks for it
