@@ -14,6 +14,8 @@ namespace Oxide.Plugins
         // ---------- knobs ----------
 
         private const int RunnersPerSector = 5;
+        private const int PeekersPerSector = 2;                 // bots that hide behind a cover and peek out of it
+        private static readonly string[] CoverPrefabs = { "barricade.cover.wood", "barricade.stone", "wall.external.high.wood" };
         private const float MinRange = 26f, MaxRange = 78f;     // runners stay between platform and ridge
         private const float StepTime = 0.1f;
         private const float RespawnDelay = 3f;
@@ -85,6 +87,12 @@ namespace Oxide.Plugins
             public Vector3 Dir;
             public float Speed, Until;
             public bool Strafe, Pending;      // Pending: a hit waits for its damage number
+            public bool BackForth;            // runner: a quick step back, then the same forward
+            public bool Peek;                 // peeker: lives behind one cover
+            public Vector3 Home, Side, Out;   // peeker: spot behind the cover, along the cover, away from the platform
+            public int Phase;                 // peeker: 0 hidden, 1 out, 2 holding, 3 back, 4 jumping
+            public Vector3 Goal;
+            public float PhaseStart;
             public float HealthBefore;
             public BasePlayer Shooter;
             public bool Head;
@@ -135,6 +143,7 @@ namespace Oxide.Plugins
             }
             for (int s = 0; s < RunnerOutfits.Length; s++)
             for (int n = 0; n < RunnersPerSector; n++) SpawnRunner(s);
+            SpawnPeekers();
             _ready = true;
             Puts(_targets.Count(t => !t.Value.Runner) + " standing targets, " + _targets.Count(t => t.Value.Runner) + " runners.");
         }
@@ -146,17 +155,54 @@ namespace Oxide.Plugins
                 float angle = (sector * 90f + Random.Range(-38f, 38f)) * Mathf.Deg2Rad, r = Random.Range(MinRange, MaxRange);
                 Vector3 pos;
                 if (!Ground(_center + new Vector3(Mathf.Sin(angle) * r, 0f, Mathf.Cos(angle) * r), 40f, out pos) || Physics.CheckCapsule(pos + Vector3.up * 0.7f, pos + Vector3.up * 1.6f, 0.5f, _blocking)) continue;
-                bool hazmatAlive = _targets.Values.Any(t => t.Runner && t.Sector == sector && t.Body != null && !t.Body.IsDead() && t.Body.displayName == Hazmat.Name);
-                var outfit = hazmatAlive ? RunnerOutfits[sector][Random.Range(0, RunnerOutfits[sector].Length)] : Hazmat;
-                SpawnBody(pos, Random.Range(0f, 360f), outfit, true, sector);
+                SpawnBody(pos, Random.Range(0f, 360f), PickOutfit(sector), true, sector);
                 return;
             }
         }
 
-        private void SpawnBody(Vector3 pos, float yaw, Outfit outfit, bool runner, int sector)
+        private Outfit PickOutfit(int sector)
+        {
+            bool hazmatAlive = _targets.Values.Any(t => t.Runner && t.Sector == sector && t.Body != null && !t.Body.IsDead() && t.Body.displayName == Hazmat.Name);
+            return hazmatAlive ? RunnerOutfits[sector][Random.Range(0, RunnerOutfits[sector].Length)] : Hazmat;
+        }
+
+        // two bots per sector behind the covers LobbyWorld put around the platform
+        private void SpawnPeekers()
+        {
+            var found = new List<BaseEntity>();
+            Vis.Entities(_center, MaxRange + 10f, found);
+            var covers = found.Where(e => e != null && !e.IsDestroyed && CoverPrefabs.Contains(e.ShortPrefabName)).Distinct().ToList();
+            for (int s = 0; s < RunnerOutfits.Length; s++)
+                foreach (var cover in covers.Where(c => InSector(c.transform.position, s)).OrderBy(c => Random.value).Take(PeekersPerSector).ToList())
+                    SpawnPeeker(s, cover.transform.position);
+        }
+
+        private bool InSector(Vector3 pos, int sector)
+        {
+            float dx = pos.x - _center.x, dz = pos.z - _center.z;
+            return Mathf.Abs(Mathf.DeltaAngle(Mathf.Atan2(dx, dz) * Mathf.Rad2Deg, sector * 90f)) < 44f;
+        }
+
+        private void SpawnPeeker(int sector, Vector3 cover)
+        {
+            var away = cover - _center;
+            away.y = 0f;
+            away.Normalize();
+            Vector3 home;
+            if (!Ground(cover + away * 1.2f, 6f, out home)) return;
+            var t = SpawnBody(home, Mathf.Atan2(-away.x, -away.z) * Mathf.Rad2Deg, PickOutfit(sector), true, sector);
+            if (t == null) return;
+            t.Peek = true;
+            t.Home = home;
+            t.Out = away;
+            t.Side = Vector3.Cross(Vector3.up, away).normalized;
+            t.Until = Time.realtimeSinceStartup + Random.Range(0.5f, 3f);
+        }
+
+        private Target SpawnBody(Vector3 pos, float yaw, Outfit outfit, bool runner, int sector)
         {
             var body = GameManager.server.CreateEntity(PlayerPrefab, pos, Quaternion.identity) as BasePlayer;
-            if (body == null) return;
+            if (body == null) return null;
             body.enableSaving = false;
             body.userID = ++_nextId;                 // below 10,000,000 the game treats it as a bot
             body.UserIDString = _nextId.ToString();
@@ -180,7 +226,9 @@ namespace Oxide.Plugins
             body.InitializeHealth(health, health);
             body.modelState.onground = true;
             body.SendNetworkUpdateImmediate();
-            _targets[body] = new Target { Body = body, Runner = runner, Sector = sector };
+            var target = new Target { Body = body, Runner = runner, Sector = sector };
+            _targets[body] = target;
+            return target;
         }
 
         // ---------- running ----------
@@ -200,7 +248,9 @@ namespace Oxide.Plugins
             foreach (var t in _targets.Values)
             {
                 if (!t.Runner || t.Body == null || t.Body.IsDestroyed || t.Body.IsDead()) continue;
-                if (now >= t.Until) Decide(t, now);
+                if (t.Peek) { PeekStep(t, now); continue; }
+                if (now >= t.Until && t.BackForth) { t.BackForth = false; t.Dir = -t.Dir; t.Until = now + Random.Range(0.25f, 0.4f); }
+                else if (now >= t.Until) Decide(t, now);
                 if (t.Speed <= 0f) continue;
                 Vector3 pos = t.Body.transform.position, next;
                 if (!Allowed(t, pos + t.Dir * t.Speed * StepTime) || Physics.SphereCast(pos + Vector3.up, 0.35f, t.Dir, out _, 1f, _blocking, QueryTriggerInteraction.Ignore) ||
@@ -216,6 +266,65 @@ namespace Oxide.Plugins
             }
         }
 
+        // a peeker hides behind its cover, then steps out to one side, jumps behind it or backs out diagonally,
+        // and goes back into hiding; it always faces the platform
+        private void PeekStep(Target t, float now)
+        {
+            var body = t.Body;
+            var pos = body.transform.position;
+            if (t.Phase == 4)
+            {
+                float f = (now - t.PhaseStart) / 0.6f;
+                bool landed = f >= 1f;
+                body.MovePosition(t.Home + Vector3.up * (landed ? 0f : 4.4f * f * (1f - f)));
+                if (landed) Duck(t, now); else SetState(body, false, false);
+                return;
+            }
+            if (t.Phase == 0 || t.Phase == 2)
+            {
+                if (now < t.Until) return;
+                if (t.Phase == 2) { t.Phase = 3; t.Goal = t.Home; return; }
+                float roll = Random.value;
+                t.PhaseStart = now;
+                if (roll < 0.5f) { t.Goal = t.Home + t.Side * (Random.value < 0.5f ? 2.2f : -2.2f); t.Speed = Random.Range(4f, 6f); t.Phase = 1; }
+                else if (roll < 0.75f) { t.Phase = 4; SetState(body, false, false); }
+                else { t.Goal = t.Home + (t.Side * (Random.value < 0.5f ? 1f : -1f) + t.Out).normalized * 2.4f; t.Speed = 6.5f; t.Phase = 1; }
+                return;
+            }
+            // phases 1 and 3: walk to the goal, facing the platform
+            var to = t.Goal - pos;
+            to.y = 0f;
+            float stepLen = t.Speed * StepTime;
+            Vector3 next;
+            if (to.magnitude <= stepLen || !Ground(pos + to.normalized * stepLen, 1.6f, out next))
+            {
+                Vector3 end;
+                if (Ground(new Vector3(t.Goal.x, pos.y, t.Goal.z), 1.6f, out end)) body.MovePosition(end);
+                if (t.Phase == 1) { t.Phase = 2; t.Until = now + Random.Range(0.25f, 0.9f); }
+                else Duck(t, now);
+                return;
+            }
+            var look = _center - next;
+            body.viewAngles = new Vector3(0f, Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg, 0f);
+            body.MovePosition(next);
+        }
+
+        private static void Duck(Target t, float now)
+        {
+            t.Phase = 0;
+            t.Until = now + Random.Range(1.5f, 4f);
+            SetState(t.Body, Random.value < 0.4f, true);
+        }
+
+        private static void SetState(BasePlayer body, bool ducked, bool onGround)
+        {
+            var state = body.modelState;
+            state.ducked = ducked;
+            state.sprinting = false;
+            state.onground = onGround;
+            body.SendModelState(false);
+        }
+
         private bool Allowed(Target t, Vector3 pos)
         {
             float dx = pos.x - _center.x, dz = pos.z - _center.z, r = Mathf.Sqrt(dx * dx + dz * dz);
@@ -227,8 +336,20 @@ namespace Oxide.Plugins
         {
             float roll = Random.value;
             t.Strafe = false;
+            t.BackForth = false;
             bool duck = false;
             if (roll < 0.12f && !blocked) { t.Speed = 0f; duck = Random.value < 0.5f; t.Until = now + Random.Range(0.5f, 1.8f); }
+            else if (roll < 0.2f && !blocked)
+            {
+                // a fast step back, away from the platform, then straight forward again (Step turns it round)
+                var back = t.Body.transform.position - _center;
+                back.y = 0f;
+                t.Dir = back.normalized;
+                t.Strafe = true;            // keeps facing the platform while it moves
+                t.BackForth = true;
+                t.Speed = 5.5f;
+                t.Until = now + Random.Range(0.25f, 0.4f);
+            }
             else if (roll < 0.4f)
             {
                 // left-right strafing across the shooter's view
@@ -300,7 +421,7 @@ namespace Oxide.Plugins
             _targets.Remove(body);
             body.inventory.containerBelt.Clear();       // the gun would drop
             timer.Once(0.5f, () => { if (body != null && !body.IsDestroyed) body.Kill(); });
-            timer.Once(RespawnDelay, () => { if (_ready) SpawnRunner(t.Sector); });
+            timer.Once(RespawnDelay, () => { if (!_ready) return; if (t.Peek) SpawnPeeker(t.Sector, t.Home - t.Out * 1.2f); else SpawnRunner(t.Sector); });
         }
 
         private void OnEntitySpawned(PlayerCorpse corpse)
@@ -344,7 +465,7 @@ namespace Oxide.Plugins
             foreach (var o in RunnerOutfits.SelectMany(x => x).Concat(DummyOutfits).Distinct())
                 foreach (var entry in o.Items.Split(' ')) if (ItemManager.FindItemDefinition(entry.Split(':')[0]) == null) Puts("unknown item " + entry + " in " + o.Name);
             foreach (var t in _targets.Values)
-                Puts((t.Runner ? "runner " + t.Sector : "target  ") + " " + t.Body.displayName + " at " + t.Body.transform.position.ToString("F1") + " hp " + t.Body.health + " wear " + t.Body.inventory.containerWear.itemList.Count +
+                Puts((t.Peek ? "peeker " + t.Sector : t.Runner ? "runner " + t.Sector : "target  ") + " " + t.Body.displayName + " at " + t.Body.transform.position.ToString("F1") + " hp " + t.Body.health + " wear " + t.Body.inventory.containerWear.itemList.Count +
                      " bullet protection " + t.Body.baseProtection.Get(Rust.DamageType.Bullet).ToString("0.00") + " range " + Vector3.Distance(t.Body.transform.position, _center).ToString("0"));
         }
 

@@ -291,11 +291,16 @@ namespace Oxide.Plugins
             }
 
             // trees and cover on the terrain, `dx`/`dz` in metres from the plot centre
-            public void OnGround(string prefab, float dx, float dz, float yaw)
+            public void OnGround(string prefab, float dx, float dz, float yaw, float halfWidth = 0f)
             {
                 var p = new Vector3(Origin.x + dx, 0f, Origin.z + dz);
+                var rot = Quaternion.Euler(0f, yaw, 0f);
                 p.y = TerrainMeta.HeightMap.GetHeight(p);
-                _owner.Entity(prefab, p, Quaternion.Euler(0f, yaw, 0f));
+                // wide cover on a slope: stand on the highest ground under it, or the uphill half sinks in
+                if (halfWidth > 0f)
+                    foreach (var off in new[] { new Vector3(-halfWidth, 0f, -0.5f), new Vector3(halfWidth, 0f, -0.5f), new Vector3(-halfWidth, 0f, 0.5f), new Vector3(halfWidth, 0f, 0.5f) })
+                        p.y = Mathf.Max(p.y, TerrainMeta.HeightMap.GetHeight(p + rot * off));
+                _owner.Entity(prefab, p, rot);
             }
             public float[] Spawn(float gx, float gz, float yaw, float level = 0f)
             {
@@ -399,7 +404,7 @@ namespace Oxide.Plugins
                 used.Add(p);
                 int sector = Mathf.FloorToInt(Mathf.Repeat(angle + 45f, 360f) / 90f) % 4;   // 0 forest, 1 desert, 2 jungle, 3 snow
                 string prefab = cover ? (used.Count % 4 == 0 ? HighWood : used.Count % 2 == 0 ? StoneCover : WoodCover) : Trees + trees[sector][rng.Next(trees[sector].Length)] + ".prefab";
-                ground.OnGround(prefab, dx, dz, cover ? angle : (float)rng.NextDouble() * 360f);
+                ground.OnGround(prefab, dx, dz, cover ? angle : (float)rng.NextDouble() * 360f, cover ? 1.5f : 0f);
             }
         }
 

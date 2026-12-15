@@ -25,10 +25,13 @@ namespace Oxide.Plugins
         private const float DuckStretch = 1.45f;        // ponytail: a crouched body is stretched to standing height by one factor, per-bone mapping if it looks off
         private const int CalibSprays = 3, CalibMinShots = 10;
         private const float EstimateScale = 0.2f;       // recoil units to degrees until /aim kalib measured the weapon
-        private const string Root = "AimTrainer", TextUi = "AimTrainer.Text";
+        private const string Root = "AimTrainer", TextUi = "AimTrainer.Text", ToggleUi = "AimTrainer.Toggle";
 
-        // panel on screen, above the vitals at the bottom right
-        private const string PanelMin = "0.775 0.15", PanelMax = "0.995 0.87";
+        // panel on screen, above the vitals at the bottom right (75 % of the first size); text shrinks with it
+        private const string PanelMin = "0.83 0.15", PanelMax = "0.995 0.69";
+        private const float TextScale = 0.75f;
+        // the expand / collapse button: above the panel's top right corner, or alone above the vitals when collapsed
+        private const string ToggleOpenMin = "0.935 0.692", ToggleOpenMax = "0.995 0.714", ToggleShutMin = "0.915 0.152", ToggleShutMax = "0.995 0.176";
 
         // image slots: body, bullets, mouse (sizes keep the aspect of their place in the panel)
         private const int BodyW = 240, BodyH = 500, BoxW = 200, BoxH = 190;
@@ -64,7 +67,9 @@ namespace Oxide.Plugins
 
         private class State
         {
-            public bool Off, Visible;
+            public bool Off, Visible, Collapsed;
+            public ulong GunUid;
+            public int ToggleShown = -1;    // -1 none, 0 drawn for the open panel, 1 drawn collapsed
             public string Weapon;
             public readonly List<Shot> Shots = new List<Shot>();
             public readonly Dictionary<int, Flying> InAir = new Dictionary<int, Flying>();
@@ -94,7 +99,7 @@ namespace Oxide.Plugins
 
         private void Unload()
         {
-            foreach (var p in BasePlayer.activePlayerList) CuiHelper.DestroyUi(p, Root);
+            foreach (var p in BasePlayer.activePlayerList) { CuiHelper.DestroyUi(p, Root); CuiHelper.DestroyUi(p, ToggleUi); }
             foreach (var st in _states.Values) RemoveFiles(st);
         }
 
@@ -138,7 +143,9 @@ namespace Oxide.Plugins
         {
             if (!Human(player) || newItem == null || !(newItem.GetHeldEntity() is BaseProjectile)) return;
             var st = StateOf(player);
-            if (st.Weapon != newItem.info.shortname) Reset(player, st, newItem.info.shortname);
+            // another gun, even of the same kind, starts a fresh 5 minutes
+            if (st.Weapon != newItem.info.shortname || st.GunUid != newItem.uid.Value) Reset(player, st, newItem.info.shortname);
+            st.GunUid = newItem.uid.Value;
         }
 
         private void Reset(BasePlayer player, State st, string weapon)
@@ -346,7 +353,8 @@ namespace Oxide.Plugins
             var def = weapon != null ? ItemManager.FindItemDefinition(weapon) : null;
             var held = def != null ? def.GetComponent<ItemModEntity>() : null;
             var gun = held != null && held.entityPrefab != null && held.entityPrefab.Get() != null ? held.entityPrefab.Get().GetComponent<BaseProjectile>() : null;
-            var r = gun != null ? gun.recoilProperties : null;
+            // GetRecoil: the newRecoilOverride when the gun has one, else its own numbers
+            var r = gun != null && gun.recoilProperties != null ? gun.recoilProperties.GetRecoil() : null;
             // a measured path is the aim at each shot, so it grows over one shot's time; an estimate over the kick's own time
             if (measured) { take = gun != null ? Mathf.Max(gun.repeatDelay, 0.05f) : 0.1f; return path; }
             if (r == null) return path;
@@ -387,7 +395,9 @@ namespace Oxide.Plugins
 
                 var item = player.GetActiveItem();
                 bool show = !st.Off && st.Shots.Count > 0 && item != null && item.info.shortname == st.Weapon;
-                if (!show) { Hide(player, st); continue; }
+                if (!show) { Hide(player, st); ShowToggle(player, st, -1); continue; }
+                ShowToggle(player, st, st.Collapsed ? 1 : 0);
+                if (st.Collapsed) { Hide(player, st); continue; }
                 Draw(player, st);
             }
         }
@@ -403,6 +413,33 @@ namespace Oxide.Plugins
             for (int i = 0; i < 3; i++) st.Live[i] = null;
             RemoveFiles(st);
             if (player != null && player.IsConnected) CuiHelper.DestroyUi(player, Root);
+        }
+
+        // the button needs the mouse cursor (inventory or chat open); or bind a key: bind k aimtrainer.toggle
+        private static void ShowToggle(BasePlayer player, State st, int mode)
+        {
+            if (st.ToggleShown == mode) return;
+            st.ToggleShown = mode;
+            CuiHelper.DestroyUi(player, ToggleUi);
+            if (mode < 0) return;
+            var ui = new CuiElementContainer();
+            ui.Add(new CuiButton
+            {
+                Button = { Command = "aimtrainer.toggle", Color = mode == 0 ? Card : Bg },
+                Text = { Text = mode == 0 ? "▼ zu" : "AIM ▲", FontSize = 10, Font = "robotocondensed-bold.ttf", Align = TextAnchor.MiddleCenter, Color = Text },
+                RectTransform = { AnchorMin = mode == 0 ? ToggleOpenMin : ToggleShutMin, AnchorMax = mode == 0 ? ToggleOpenMax : ToggleShutMax },
+            }, "Hud", ToggleUi);
+            CuiHelper.AddUi(player, ui);
+        }
+
+        [ConsoleCommand("aimtrainer.toggle")]
+        private void CmdToggle(ConsoleSystem.Arg arg)
+        {
+            var player = arg.Player();
+            State st;
+            if (player == null || !_states.TryGetValue(player.userID, out st)) return;
+            st.Collapsed = !st.Collapsed;
+            st.ToggleShown = -1;
         }
 
         private void Draw(BasePlayer player, State st)
@@ -503,7 +540,7 @@ namespace Oxide.Plugins
                 Panel(ui, TextUi, "0.17 0.18 0.21 1", 0.5f, top - 0.042f, 0.97f, top - 0.034f);
                 if (total > 0 && zones[i] > 0) Panel(ui, TextUi, ZoneColors[i], 0.5f, top - 0.042f, 0.5f + 0.47f * zones[i] / total, top - 0.034f);
             }
-            Label(ui, "Kreuz = Mitte aller Schüsse", 9, Muted, 0.5f, 0.555f, 0.97f, 0.575f, TextAnchor.MiddleLeft);
+            Label(ui, "<color=#46c8ff>Blaues Kreuz</color> = Mitte aller Schüsse", 9, Muted, 0.5f, 0.555f, 0.97f, 0.575f, TextAnchor.MiddleLeft);
             if (total >= HeatFrom)
             {
                 Label(ui, "ANTEIL PRO FELD", 9, Muted, 0.5f, 0.53f, 0.97f, 0.55f, TextAnchor.MiddleLeft);
@@ -534,7 +571,7 @@ namespace Oxide.Plugins
         {
             ui.Add(new CuiLabel
             {
-                Text = { Text = text, FontSize = size, Font = "robotocondensed-bold.ttf", Align = align, Color = color },
+                Text = { Text = text, FontSize = Mathf.Max(6, Mathf.RoundToInt(size * TextScale)), Font = "robotocondensed-bold.ttf", Align = align, Color = color },
                 RectTransform = { AnchorMin = F(x0) + " " + F(y0), AnchorMax = F(x1) + " " + F(y1) },
             }, TextUi);
         }
@@ -622,9 +659,9 @@ namespace Oxide.Plugins
             if (total > 0)
             {
                 float mx = X(st.Shots.Average(s => s.X)), my = Y(st.Shots.Average(s => s.Y));
-                var white = new Color32(255, 255, 255, 230);
-                c.Rect(mx - 12f, my - 1f, mx + 12f, my + 1f, white);
-                c.Rect(mx - 1f, my - 12f, mx + 1f, my + 12f, white);
+                var cyan = new Color32(70, 200, 255, 240);     // the mean of all shots, not the last one
+                c.Rect(mx - 12f, my - 1f, mx + 12f, my + 1f, cyan);
+                c.Rect(mx - 1f, my - 12f, mx + 1f, my + 12f, cyan);
             }
             return c.Png();
         }

@@ -161,6 +161,8 @@ namespace Oxide.Plugins
         {
             for (int i = 0; i < RoomCount; i++) _rooms[i] = new Room { Id = i + 1 };
             _stats = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Stats>>("Lobby_Stats") ?? new Dictionary<ulong, Stats>();
+            // CanNetworkTo runs for every entity sent to every player (a teleport sends thousands): only hook it while someone is solo
+            Unsubscribe(nameof(CanNetworkTo));
         }
 
         private void OnServerInitialized()
@@ -489,6 +491,7 @@ namespace Oxide.Plugins
             if (on)
             {
                 _solo.Add(player.userID);
+                if (_solo.Count == 1) Subscribe(nameof(CanNetworkTo));
                 // take what is already on the clients away: the others from this player, this player from the others
                 var mine = new List<Network.Connection> { player.net.connection };
                 foreach (var o in others)
@@ -501,6 +504,7 @@ namespace Oxide.Plugins
             else
             {
                 _solo.Remove(player.userID);
+                if (_solo.Count == 0) Unsubscribe(nameof(CanNetworkTo));
                 foreach (var o in others) Resend(o);
                 Resend(player);
             }
@@ -540,7 +544,7 @@ namespace Oxide.Plugins
             if (_roomOf.ContainsKey(player.userID)) LeaveRoom(player, false);
             _greeted.Remove(player.userID);
             _menuOpen.Remove(player.userID);
-            _solo.Remove(player.userID);
+            if (_solo.Remove(player.userID) && _solo.Count == 0) Unsubscribe(nameof(CanNetworkTo));
         }
 
         private void SetBuffs(BasePlayer player, object state)
@@ -571,18 +575,23 @@ namespace Oxide.Plugins
                 room.ArenaKey = arena.Key;
                 ResetScores(room);
             }
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             SetSolo(player, false);
             room.Players.Add(player.userID);
             _roomOf[player.userID] = room;
             if (room.Mode.Teams) room.Team[player.userID] = room.Team.Count(t => t.Value == 0) <= room.Team.Count(t => t.Value == 1) ? 0 : 1;
             SetBuffs(player, room.Mode.Key == "build");
+            long buffs = sw.ElapsedMilliseconds;
             ClearLobbyKit(player);
+            long kit = sw.ElapsedMilliseconds;
             Broadcast(room, player.displayName + " ist beigetreten.");
             CloseMenus(player);
             PutIntoArena(player, room);
+            long tp = sw.ElapsedMilliseconds;
             OwnerPowers(room);
             if (room.Owner == player.userID) OpenRoom(player);
             RefreshHuds(room);
+            SlowLog("join", sw, buffs, kit, tp);
             return true;
         }
 
@@ -590,6 +599,7 @@ namespace Oxide.Plugins
         {
             Room room;
             if (!_roomOf.TryGetValue(player.userID, out room)) return;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             _roomOf.Remove(player.userID);
             room.Players.Remove(player.userID);
             Fly(player, false);
@@ -597,6 +607,7 @@ namespace Oxide.Plugins
             room.Level.Remove(player.userID);
             if (player.IsConnected && !player.IsDead()) player.inventory.Strip();
             SetBuffs(player, player.IsAdmin ? (object)null : false);
+            long buffs = sw.ElapsedMilliseconds;
             CloseMenus(player);
             if (room.Players.Count == 0) { room.Owner = 0; room.ArenaKey = null; ResetScores(room); }
             else if (room.Owner == player.userID)
@@ -606,6 +617,7 @@ namespace Oxide.Plugins
                 if (heir != null) Reply(heir, "Du bist jetzt Owner von Raum " + room.Id + ". /room zum Einstellen.");
                 OwnerPowers(room);
             }
+            bool kitNow = false;
             if (toLobby && player.IsConnected)
             {
                 if (player.IsDead()) player.Respawn();   // OnPlayerRespawned gives the lobby kit
@@ -613,11 +625,21 @@ namespace Oxide.Plugins
                 {
                     if (_lobbySpawn != null) Teleport(player, _lobbySpawn);
                     Heal(player);
-                    GiveLobbyKit(player);
+                    kitNow = true;
                 }
             }
+            long tp = sw.ElapsedMilliseconds;
+            if (kitNow) GiveLobbyKit(player);
+            long kit = sw.ElapsedMilliseconds;
             ShowHud(player);
             RefreshHuds(room);
+            SlowLog("leave", sw, buffs, kit, tp);
+        }
+
+        // lag hunt: which part of a room change is slow (only logged above 10 ms)
+        private void SlowLog(string what, System.Diagnostics.Stopwatch sw, long buffs, long kit, long tp)
+        {
+            if (sw.ElapsedMilliseconds > 10) Puts(what + " took " + sw.ElapsedMilliseconds + " ms (buffs at " + buffs + ", kit at " + kit + ", teleport at " + tp + ")");
         }
 
         private static void ResetScores(Room room)
