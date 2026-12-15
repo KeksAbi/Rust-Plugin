@@ -147,7 +147,7 @@ namespace Oxide.Plugins
             timer.Every(PowerInterval, PowerTick);
         }
 
-        private void OnPlayerConnected(BasePlayer player) => ApplyMode(player);
+        private void OnPlayerConnected(BasePlayer player) { _creativeNow.Remove(player.userID); ApplyMode(player); }
 
         private void OnPlayerDisconnected(BasePlayer player, string reason)
         {
@@ -166,9 +166,14 @@ namespace Oxide.Plugins
             ulong id = player.userID;
             bool forced;
             bool creative = _lobbyBuffs.TryGetValue(id, out forced) ? forced : player.IsAdmin && !_legitPlayers.Contains(id);
+            // room changes call this every time: only touch creative and blueprints when the mode really changes
+            bool was;
+            if (_creativeNow.TryGetValue(id, out was) && was == creative) return;
+            _creativeNow[id] = creative;
             SetCreative(id, creative);
             if (creative && player.IsAdmin) player.blueprints.UnlockAll();
         }
+        private readonly Dictionary<ulong, bool> _creativeNow = new Dictionary<ulong, bool>();
 
         private static void SetCreative(ulong id, bool on)
         {

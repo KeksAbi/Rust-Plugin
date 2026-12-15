@@ -16,10 +16,11 @@ and a **main** server with a PvP and build lobby.
 | `plugins/Loadout.cs` | `/loadout`: save, load and clear your whole inventory (admins) |
 | `plugins/MapForge.cs` | Main only, console, makes the map: `forge.world <name>` moves the procedural map into one corner of a 6000 world, `forge.build <name>` raises islands far out at sea (lobby, build plots, godrocks, arenas like Nuketown; hills around each hide the mainland) and walls in fight boxes in the natural landscape, `forge.lobby <name>` shapes the four-biome lobby. Files go to `maps_public/`. `forge.verify` checks the loaded map, `forge.boxes` is a dry run of the box search |
 | `plugins/LobbyWorld.cs` | Main only, console: `lobbyworld.build` builds the lobby platform, target stands and trees, and puts wooden barricades and spawn points into every arena (needed once per new map); `lobbyworld.check` verifies them, also that every spawn can be reached on foot |
-| `plugins/Lobby.cs` | Main only: matchmaking (1v1 with rating, 2v2; any weapon, AK, tier 3, tier 2, primitive, facecheck; one random weapon per match, the same for everyone) and private rooms that players create (`/lobby` or middle mouse, `/room`, `/join n`, `/leave`, `/top`), full weapon inventory in the lobby, modes FFA, TDM, duel, ranked, facecheck, gungame, build; console `lobby.check` self-check |
+| `plugins/Lobby.cs` | Main only: matchmaking (1v1 with rating, 2v2; any weapon, AK, tier 3, tier 2, primitive, facecheck; one random weapon per match, the same for everyone) and private rooms that players create (`/lobby` or middle mouse, `/room`, `/join n`, `/leave`, `/top`), full weapon inventory in the lobby, modes FFA, TDM, duel, ranked, facecheck, gungame, build; console `lobby.check` self-check. Admins join with admin off and switch it with the Admin button on the Play page. Kits per team and per player in private rooms (several guns = a random one per spawn, armour, helmet, ammo kind, syringes, bandages); teams start together and out of sight. In build rooms everyone flies with X and takes items over F1, no other admin commands. Console `lobby.kittest` checks kits, team starts and the F1 gate |
 | `plugins/Skins.cs` | `/skins` or the "Skins" button in the inventory: pick one of your own skins per item; saved, and worn by everything you get (kits, matches, crafting). Only skins the player owns, Facepunch's server rules forbid unlocking others; console `skins.check` |
-| `plugins/LobbyTargets.cs` | Main only: aim training in the lobby, 18 immortal armoured targets and 20 camouflaged runners, panel with shots, accuracy and headshots of the last 5 minutes; console `lobbytargets.check`, `lobbytargets.test` |
-| `plugins/AimTrainer.cs` | Both servers: once you shoot at a body (target, bot or player), a panel at the bottom right shows where your shots of the last 5 minutes landed on a body (dots, a heatmap from 61 shots), hit zones, the weapon's recoil path and your mouse path against the ideal pull-down; resets when you select another weapon. `/aim on\|off\|reset\|calib` (`calib`: spray 3x without moving the mouse to measure the weapon's real recoil); console `aimtrainer.test` (`aimtrainer.test png` also writes the pictures to the data folder) |
+| `plugins/LobbyTargets.cs` | Main only: aim training in the lobby, 18 immortal armoured targets and 20 camouflaged runners, bots that peek from behind covers, panel with shots, accuracy and headshots of the last 5 minutes; console `lobbytargets.check`, `lobbytargets.test` |
+| `plugins/AimTrainer.cs` | Main only, shown only in the lobby (needs `Lobby`): once you shoot at a body (target, bot or player), a panel at the bottom right shows where your shots of the last 5 minutes landed on a body (dots, a heatmap from 61 shots), hit zones, the weapon's recoil path and your mouse path against the ideal pull-down; resets when you select another weapon. `/aim on\|off\|reset\|calib` (`calib`: spray 3x without moving the mouse to measure the weapon's real recoil); console `aimtrainer.test` (`aimtrainer.test png` also writes the pictures to the data folder) |
+| `plugins/ReactionTrainer.cs` | Main only: reaction range in its own floating room, works on every map. `/reaction` or the button on the Play page; shoot EASY (3 s), MEDIUM (1.5 s) or HARD (0.8 s), then 20 bots appear one by one in random compartments; panel with latest, average, hits, headshots, record and top 3 (data file `ReactionTrainer_Stats`); console `reaction.test` |
 | `tools/MapHost.ps1` | Serves `maps_public/*.map` read-only on `127.0.0.1:8099` so players can download the custom map through a tunnel |
 | `tools/ui/` | Icon generator and offline previews of every menu, see "Menus" |
 | `tools/` | Compile check and level-logic test, no server needed |
@@ -67,7 +68,7 @@ The map is not in the repository, every PC builds it once. Run the console comma
 
 After that only plugin changes need copying, no restart. Changes in `LobbyWorld.cs` show after another
 `lobbyworld.build`; changes to the landscape (the islands, the boxes or the lobby in `MapForge.cs`) need step 3 again from
-`world_6000.map` with a new map name. The lobby plugins (`MapForge`, `LobbyWorld`, `Lobby`, `LobbyTargets`) do not
+`world_6000.map` with a new map name. The lobby plugins (`MapForge`, `LobbyWorld`, `Lobby`, `LobbyTargets`, `AimTrainer`, `ReactionTrainer`) do not
 belong on the staging server.
 
 Container skin colours exist only on staging. Plugins must never use `customColour`, `SetCustomColour`,
@@ -91,7 +92,7 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - Build menu (`/menu` or middle mouse with hammer/building plan): auto-upgrade grade and skin, rotational
   symmetry (2/3/4/6 sided: Set symmetry, hit the symmetric foundations with the hammer, Finish pattern, then pick the pattern; deployables and doors are copied too, except tool cupboards), symmetric delete
 - Instant and free crafting, no workbench needed, free building, infinite ammo with ammo-type switching
-- Hammer + R removes the building block you look at (10 m)
+- Hammer + R removes the building block you look at (30 m)
 - Map marker teleports you onto the highest point at that spot
 - `/merge` reconnects your own pieces to one building, `/color` unifies container skin colours
 - `/clear [radius]` removes every building (blocks plus attached doors, TCs, boxes) within the radius in foundations
