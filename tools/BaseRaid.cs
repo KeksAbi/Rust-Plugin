@@ -19,8 +19,8 @@
         // ---- explosive data: index 0 rocket, 1 C4, 2 satchel, 3 explosive 5.56 ----
         static readonly string[] Keys = { "rocket", "c4", "satchel", "explo" };
         static readonly int[] SulfurPer = { 1400, 2200, 480, 25 };
-        static readonly string[] One = { "Rakete", "C4", "Satchel", "Explo-Muni" };
-        static readonly string[] Many = { "Raketen", "C4", "Satchels", "Explo-Muni" };
+        static readonly string[] One = { "Rocket", "C4", "Satchel", "Explo ammo" };
+        static readonly string[] Many = { "Rockets", "C4", "Satchels", "Explo ammo" };
 
         // hits needed per building grade (walls, floors, foundations of one grade share numbers)
         static readonly int[][] GradeHits =
@@ -36,37 +36,37 @@
         // inserts: hits and German name. Doors/garage/hatch from the brief; window/frame inserts are estimates (rustlabs unreachable)
         static readonly Dictionary<string, KeyValuePair<string, int[]>> Inserts = new Dictionary<string, KeyValuePair<string, int[]>>
         {
-            { "door.hinged.wood", P("Holztür", WoodDoor) },
-            { "door.hinged.metal", P("Blechtür", SheetDoor) },
-            { "door.hinged.toptier", P("Panzertür", ArmorDoor) },
-            { "door.double.hinged.wood", P("Holz-Doppeltür", WoodDoor) },
-            { "door.double.hinged.metal", P("Blech-Doppeltür", SheetDoor) },
-            { "door.double.hinged.toptier", P("Panzer-Doppeltür", ArmorDoor) },
-            { "wall.frame.garagedoor", P("Garagentor", Garage) },
-            { "floor.ladder.hatch", P("Leiterluke", SheetDoor) },
-            { "floor.triangle.ladder.hatch", P("Leiterluke", SheetDoor) },
-            { "floor.grill", P("Bodengitter", SheetDoor) },
-            { "floor.triangle.grill", P("Bodengitter", SheetDoor) },
-            { "wall.window.bars.wood", P("Holzgitter", WoodDoor) },
-            { "wall.window.bars.metal", P("Metallgitter", SheetDoor) },
-            { "wall.window.bars.toptier", P("Verstärktes Fenster", SheetDoor) },
-            { "wall.window.glass.reinforced", P("Glasfenster", SheetDoor) },
-            { "shutter.wood.a", P("Fensterladen", WoodDoor) },
-            { "shutter.metal.embrasure.a", P("Schießscharte", SheetDoor) },
-            { "shutter.metal.embrasure.b", P("Schießscharte", SheetDoor) },
-            { "wall.frame.shopfront", P("Ladenfront", WoodDoor) },
-            { "wall.frame.shopfront.metal", P("Metall-Ladenfront", Garage) },
-            { "wall.frame.cell", P("Zellenwand", SheetDoor) },
-            { "wall.frame.cell.gate", P("Zellentür", SheetDoor) },
-            { "wall.frame.fence", P("Maschendrahtzaun", SheetDoor) },
-            { "wall.frame.fence.gate", P("Maschendrahttor", SheetDoor) },
-            { "wall.frame.netting", P("Netz", GradeHits[0]) },
+            { "door.hinged.wood", P("Wooden door", WoodDoor) },
+            { "door.hinged.metal", P("Sheet metal door", SheetDoor) },
+            { "door.hinged.toptier", P("Armored door", ArmorDoor) },
+            { "door.double.hinged.wood", P("Wooden double door", WoodDoor) },
+            { "door.double.hinged.metal", P("Sheet metal double door", SheetDoor) },
+            { "door.double.hinged.toptier", P("Armored double door", ArmorDoor) },
+            { "wall.frame.garagedoor", P("Garage door", Garage) },
+            { "floor.ladder.hatch", P("Ladder hatch", SheetDoor) },
+            { "floor.triangle.ladder.hatch", P("Ladder hatch", SheetDoor) },
+            { "floor.grill", P("Floor grill", SheetDoor) },
+            { "floor.triangle.grill", P("Floor grill", SheetDoor) },
+            { "wall.window.bars.wood", P("Wooden window bars", WoodDoor) },
+            { "wall.window.bars.metal", P("Metal window bars", SheetDoor) },
+            { "wall.window.bars.toptier", P("Reinforced window bars", SheetDoor) },
+            { "wall.window.glass.reinforced", P("Strengthened glass window", SheetDoor) },
+            { "shutter.wood.a", P("Shutters", WoodDoor) },
+            { "shutter.metal.embrasure.a", P("Embrasure", SheetDoor) },
+            { "shutter.metal.embrasure.b", P("Embrasure", SheetDoor) },
+            { "wall.frame.shopfront", P("Shop front", WoodDoor) },
+            { "wall.frame.shopfront.metal", P("Metal shop front", Garage) },
+            { "wall.frame.cell", P("Cell wall", SheetDoor) },
+            { "wall.frame.cell.gate", P("Cell door", SheetDoor) },
+            { "wall.frame.fence", P("Chainlink fence", SheetDoor) },
+            { "wall.frame.fence.gate", P("Chainlink gate", SheetDoor) },
+            { "wall.frame.netting", P("Netting", GradeHits[0]) },
         };
         static KeyValuePair<string, int[]> P(string n, int[] h) { return new KeyValuePair<string, int[]>(n, h); }
 
         static readonly HashSet<string> FloorKinds = new HashSet<string> { "foundation", "foundation.triangle", "floor", "floor.triangle", "floor.frame", "floor.triangle.frame", "roof", "roof.triangle" };
         static readonly HashSet<string> WallKinds = new HashSet<string> { "wall", "wall.half", "wall.low", "wall.doorway", "wall.window", "wall.frame" };
-        static readonly string[] GradeName = { "Zweig", "Holz", "Stein", "Metall", "Panzer" };
+        static readonly string[] GradeName = { "Twig ", "Wood ", "Stone ", "Metal ", "Armored " };
 
         static bool IsFrame(string s) { return s == "floor.frame" || s == "floor.triangle.frame"; }
         static bool IsOpening(string s) { return s == "wall.doorway" || s == "wall.window" || s == "wall.frame"; }
@@ -100,14 +100,14 @@
             string k;
             switch (p.Short)
             {
-                case "wall": case "wall.half": case "wall.low": k = "wand"; break;
-                case "wall.doorway": k = "türrahmen"; break;
-                case "wall.window": k = "fensterwand"; break;
-                case "wall.frame": k = "wandrahmen"; break;
-                case "foundation": case "foundation.triangle": k = "fundament"; break;
-                case "floor": case "floor.triangle": k = "boden"; break;
-                case "floor.frame": case "floor.triangle.frame": k = "bodenrahmen"; break;
-                case "roof": case "roof.triangle": k = "dach"; break;
+                case "wall": case "wall.half": case "wall.low": k = "wall"; break;
+                case "wall.doorway": k = "doorway"; break;
+                case "wall.window": k = "window wall"; break;
+                case "wall.frame": k = "wall frame"; break;
+                case "foundation": case "foundation.triangle": k = "foundation"; break;
+                case "floor": case "floor.triangle": k = "floor"; break;
+                case "floor.frame": case "floor.triangle.frame": k = "floor frame"; break;
+                case "roof": case "roof.triangle": k = "roof"; break;
                 default: return p.Short;
             }
             return GradeName[G(p)] + k;
@@ -121,7 +121,7 @@
             if (melee && tool == Tool.Cheapest)
             {
                 s.Use["melee"] = 1;
-                s.Label = Name(p) + ": Nahkampf (Softside)";
+                s.Label = Name(p) + ": melee (soft side)";
                 return s;
             }
             int[] n = Hits(p);
@@ -356,7 +356,7 @@
                     if (tc.Y >= f.Y - 0.3 && tc.Y <= f.Y + 2.5 && Inside(f.Poly, tc.X, tc.Z)) { target[c + 1] = true; anyTc = true; break; }
                 }
             }
-            if (!anyTc) { res.Error = "Kein TC"; return res; }
+            if (!anyTc) { res.Error = "No TC"; return res; }
 
             // node 0 = outside, node c+1 = cell c
             var adj = new List<Link>[n + 1];
@@ -418,7 +418,7 @@
                     queue.Add((d << 20) + l.To);
                 }
             }
-            if (goal < 0) { res.Error = "Kein Weg zum TC"; return res; }
+            if (goal < 0) { res.Error = "No path to the TC"; return res; }
 
             var path = new List<List<Step>>();
             for (int v = goal; v != 0; v = prev[v]) path.Add(how[v]);
@@ -437,7 +437,7 @@
                 }
             // floor of every step for the step list (inserts count on their wall or floor frame)
             var levels = Levels(parts, m);
-            foreach (Step s in res.Steps) s.Label = "E" + (LevelOf(levels, parts[HostOf(m, s.Part)].Y) + 1) + " " + s.Label;
+            foreach (Step s in res.Steps) s.Label = "F" + (LevelOf(levels, parts[HostOf(m, s.Part)].Y) + 1) + " " + s.Label;
             res.Ok = true;
             return res;
         }

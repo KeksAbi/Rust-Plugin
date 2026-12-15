@@ -54,7 +54,7 @@ namespace Oxide.Plugins
         private void CmdLoadout(BasePlayer player, string command, string[] args)
         {
             if (player == null) return;
-            if (!player.IsAdmin) { SendReply(player, "<color=#ff5555>Nur für Admins.</color>"); return; }
+            if (!player.IsAdmin) { SendReply(player, "<color=#ff5555>Admins only.</color>"); return; }
 
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "list";
             string name = args.Length > 1 ? args[1].ToLowerInvariant() : null;
@@ -64,11 +64,11 @@ namespace Oxide.Plugins
                 case "list": List(player); return;
                 case "clear":
                     player.inventory.Strip();
-                    SendReply(player, "Inventar geleert.");
+                    SendReply(player, "Inventory cleared.");
                     return;
                 case "save":
                     if (name == null) { Usage(player); return; }
-                    if (Reserved.Contains(name)) { SendReply(player, "<color=#ff5555>Der Name \"" + name + "\" ist reserviert.</color>"); return; }
+                    if (Reserved.Contains(name)) { SendReply(player, "<color=#ff5555>The name \"" + name + "\" is reserved.</color>"); return; }
                     Save(player, name);
                     return;
                 case "delete":
@@ -77,9 +77,9 @@ namespace Oxide.Plugins
                     if (_data.TryGetValue(player.userID, out mine) && mine.Sets.Remove(name))
                     {
                         SaveData();
-                        SendReply(player, "Loadout \"" + name + "\" gelöscht.");
+                        SendReply(player, "Loadout \"" + name + "\" deleted.");
                     }
-                    else SendReply(player, "<color=#ff5555>Kein Loadout \"" + name + "\".</color>");
+                    else SendReply(player, "<color=#ff5555>No loadout \"" + name + "\".</color>");
                     return;
                 case "load":
                     if (name == null) { Usage(player); return; }
@@ -98,8 +98,8 @@ namespace Oxide.Plugins
         {
             PlayerLoadouts mine;
             string names = _data.TryGetValue(player.userID, out mine) && mine.Sets.Count > 0
-                ? string.Join(", ", mine.Sets.Keys.OrderBy(k => k).ToArray()) : "(keine)";
-            SendReply(player, "<color=#ffcc00>Deine Loadouts:</color> " + names);
+                ? string.Join(", ", mine.Sets.Keys.OrderBy(k => k).ToArray()) : "(none)";
+            SendReply(player, "<color=#ffcc00>Your loadouts:</color> " + names);
             Usage(player);
         }
 
@@ -117,7 +117,7 @@ namespace Oxide.Plugins
             };
             mine.Sets[name] = set;   // overwrites an existing loadout of the same name
             SaveData();
-            SendReply(player, "Loadout \"" + name + "\" gespeichert (" + (set.Main.Count + set.Belt.Count + set.Wear.Count) + " Items).");
+            SendReply(player, "Loadout \"" + name + "\" saved (" + (set.Main.Count + set.Belt.Count + set.Wear.Count) + " items).");
         }
 
         private static List<ItemData> Capture(ItemContainer container)
@@ -159,14 +159,14 @@ namespace Oxide.Plugins
             Container3 set = null;
             if (!_data.TryGetValue(player.userID, out mine) || !mine.Sets.TryGetValue(name, out set))
             {
-                SendReply(player, "<color=#ff5555>Kein Loadout \"" + name + "\".</color>");
+                SendReply(player, "<color=#ff5555>No loadout \"" + name + "\".</color>");
                 return;
             }
             player.inventory.Strip();
             int skipped = Restore(set.Main, player.inventory.containerMain, player)
                         + Restore(set.Belt, player.inventory.containerBelt, player)
                         + Restore(set.Wear, player.inventory.containerWear, player);
-            SendReply(player, "Loadout \"" + name + "\" geladen." + (skipped > 0 ? " <color=#ff5555>" + skipped + " Items nicht erstellt.</color>" : ""));
+            SendReply(player, "Loadout \"" + name + "\" loaded." + (skipped > 0 ? " <color=#ff5555>" + skipped + " items could not be created.</color>" : ""));
         }
 
         // Returns how many items could not be created.

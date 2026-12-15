@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Oxide.Core;
+using Oxide.Core.Plugins;
 using Oxide.Game.Rust.Cui;
 using UnityEngine;
 
@@ -11,6 +12,11 @@ namespace Oxide.Plugins
     [Description("Shot map on a body (dots, heatmap from many shots), the weapon's recoil path and your mouse path, per weapon over the last 5 minutes")]
     public class AimTrainer : RustPlugin
     {
+        [PluginReference] private Plugin Lobby;
+
+        // on the lobby server only in the lobby; without that plugin everywhere
+        private bool Away(BasePlayer player) => Lobby != null && !(Lobby.Call("IsTraining", player) is bool here && here);
+
         // ---------- knobs ----------
 
         private const float Window = 300f;              // shots older than this drop out
@@ -36,14 +42,14 @@ namespace Oxide.Plugins
         private static readonly string[] SlotMin = { "0.02 0.365", "0.02 0.07", "0.51 0.07" };
         private static readonly string[] SlotMax = { "0.47 0.865", "0.49 0.295", "0.98 0.295" };
 
-        private static readonly string[] ZoneNames = { "Kopf", "Brust", "Bauch", "Arme / Beine", "Daneben" };
+        private static readonly string[] ZoneNames = { "Head", "Chest", "Stomach", "Arms / legs", "Missed" };
         private static readonly string[] ZoneColors = { "1 0.82 0.3 1", "1 0.48 0.1 1", "1 0.62 0.3 1", "0.79 0.72 0.64 1", "0.42 0.45 0.5 1" };
         private static readonly Color32[] Ramp = { new Color32(58, 91, 217, 255), new Color32(34, 163, 154, 255), new Color32(227, 197, 58, 255), new Color32(255, 122, 26, 255), new Color32(255, 45, 45, 255) };
         private static readonly string[] RampCui = { "0.23 0.36 0.85 1", "0.13 0.64 0.6 1", "0.89 0.77 0.23 1", "1 0.48 0.1 1", "1 0.18 0.18 1" };
         private static readonly float[] Steps = { 0.01f, 0.02f, 0.04f, 0.07f };
-        private static readonly string[] Legend = { "unter 1 %", "1 – 2 %", "2 – 4 %", "4 – 7 %", "über 7 %" };
+        private static readonly string[] Legend = { "under 1 %", "1 – 2 %", "2 – 4 %", "4 – 7 %", "over 7 %" };
 
-        private const string Bg = "0.06 0.07 0.09 0.94", Card = "0.12 0.13 0.16 0.96", Accent = "1 0.48 0.1 1", Text = "0.93 0.94 0.96 1", Muted = "0.6 0.63 0.68 1";
+        private const string Bg = "0.11 0.11 0.118 0.97", Card = "0.18 0.18 0.19 1", Accent = "0 0.478 1 1", Text = "1 1 1 1", Muted = "0.72 0.74 0.78 1";
 
         // ---------- state ----------
 
@@ -129,7 +135,7 @@ namespace Oxide.Plugins
         {
             if (p == null || p.IsNpc || !p.IsConnected) return false;
             ulong id = p.userID;
-            return id.IsSteamId();
+            return id > 76561197960265728UL;      // first real Steam account; IsSteamId() is ambiguous on the live version
         }
 
         // ---------- weapon change ----------
@@ -158,7 +164,7 @@ namespace Oxide.Plugins
         {
             if (gun == null || !Human(player)) return;
             var st = StateOf(player);
-            if (st.Off) return;
+            if (st.Off || Away(player)) return;
             var item = gun.GetItem();
             if (item != null && st.Weapon != item.info.shortname) Reset(player, st, item.info.shortname);
             float now = Time.realtimeSinceStartup;
@@ -312,7 +318,7 @@ namespace Oxide.Plugins
             st.SprayVersion++;
             if (st.CalibLeft <= 0 || spray.ShotNet.Count < CalibMinShots) return;
             st.CalibRuns.Add(spray.ShotNet.ToList());
-            if (--st.CalibLeft > 0) { SendReply(player, "Kalibrierung: Spray " + st.CalibRuns.Count + " von " + CalibSprays + " gemessen. Noch " + st.CalibLeft + ", Maus wieder ruhig halten."); return; }
+            if (--st.CalibLeft > 0) { SendReply(player, "Calibration: spray " + st.CalibRuns.Count + " of " + CalibSprays + " measured, " + st.CalibLeft + " to go. Keep the mouse still again."); return; }
             int len = st.CalibRuns.Min(r => r.Count);
             var mean = new List<float[]>();
             for (int i = 0; i < len; i++) mean.Add(new[] { st.CalibRuns.Average(r => r[i].x), st.CalibRuns.Average(r => r[i].y) });
@@ -320,7 +326,7 @@ namespace Oxide.Plugins
             _patterns[key] = mean;
             Interface.Oxide.DataFileSystem.WriteObject("AimTrainer_Patterns", _patterns);
             st.CalibRuns = null;
-            SendReply(player, "Kalibrierung fertig: " + key + ", " + len + " Schuss gemittelt. Das Soll im Panel ist jetzt gemessen.");
+            SendReply(player, "Calibration done: " + key + ", averaged over " + len + " shots. The ideal in the panel is measured now.");
         }
 
         // ---------- recoil path ----------
@@ -386,7 +392,7 @@ namespace Oxide.Plugins
                 if (st.Spray != null && now - st.Spray.Last > SprayGap) EndSpray(player, st);
 
                 var item = player.GetActiveItem();
-                bool show = !st.Off && st.Shots.Count > 0 && item != null && item.info.shortname == st.Weapon;
+                bool show = !st.Off && st.Shots.Count > 0 && item != null && item.info.shortname == st.Weapon && !Away(player);
                 if (!show) { Hide(player, st); continue; }
                 Draw(player, st);
             }
@@ -474,17 +480,17 @@ namespace Oxide.Plugins
             foreach (var s in st.Shots) { zones[s.Zone]++; mx += s.X; my += s.Y; }
             if (total > 0) { mx /= total; my /= total; }
             Func<int, string> pct = n => total > 0 ? Mathf.RoundToInt(n * 100f / total) + "%" : "-";
-            string side = mx < -0.05f ? "links" : mx > 0.05f ? "rechts" : "mittig";
-            string height = my > 1.45f ? "Kopfhöhe" : my > 1.1f ? "Brust" : "tief";
+            string side = mx < -0.05f ? "left" : mx > 0.05f ? "right" : "centre";
+            string height = my > 1.45f ? "head" : my > 1.1f ? "chest" : "low";
             var def = ItemManager.FindItemDefinition(st.Weapon);
 
             CuiHelper.DestroyUi(player, TextUi);
             var ui = new CuiElementContainer();
             ui.Add(new CuiPanel { Image = { Color = "0 0 0 0" }, RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" } }, Root, TextUi);
-            Label(ui, "AIM-TRAINER  <color=#ff7a1a>·</color>  " + (def != null ? def.displayName.english.ToUpperInvariant() : st.Weapon), 14, Text, 0.03f, 0.955f, 0.7f, 0.99f, TextAnchor.MiddleLeft);
-            Label(ui, "letzte 5 Min · " + (total >= HeatFrom ? "Heatmap" : "Einzelschüsse"), 10, Muted, 0.55f, 0.955f, 0.97f, 0.99f, TextAnchor.MiddleRight);
+            Label(ui, "Aim trainer · " + (def != null ? def.displayName.english : st.Weapon), 14, Text, 0.03f, 0.955f, 0.7f, 0.99f, TextAnchor.MiddleLeft);
+            Label(ui, "last 5 min · " + (total >= HeatFrom ? "heatmap" : "single shots"), 10, Muted, 0.55f, 0.955f, 0.97f, 0.99f, TextAnchor.MiddleRight);
 
-            string[] heads = { "SCHÜSSE", "TREFFER", "KOPF", "Ø LAGE" };
+            string[] heads = { "Shots", "Hits", "Head", "Average" };
             string[] values = { total.ToString(), pct(total - zones[4]), pct(zones[0]), side + ", " + height };
             for (int i = 0; i < 4; i++)
             {
@@ -494,7 +500,7 @@ namespace Oxide.Plugins
                 Label(ui, values[i], i == 3 ? 11 : 15, i == 2 ? "1 0.82 0.3 1" : Text, x0 + 0.015f, 0.887f, x1, 0.922f, TextAnchor.MiddleLeft);
             }
 
-            Label(ui, "ZONEN", 9, Muted, 0.5f, 0.84f, 0.97f, 0.865f, TextAnchor.MiddleLeft);
+            Label(ui, "Zones", 9, Muted, 0.5f, 0.84f, 0.97f, 0.865f, TextAnchor.MiddleLeft);
             for (int i = 0; i < 5; i++)
             {
                 float top = 0.835f - i * 0.05f;
@@ -503,10 +509,10 @@ namespace Oxide.Plugins
                 Panel(ui, TextUi, "0.17 0.18 0.21 1", 0.5f, top - 0.042f, 0.97f, top - 0.034f);
                 if (total > 0 && zones[i] > 0) Panel(ui, TextUi, ZoneColors[i], 0.5f, top - 0.042f, 0.5f + 0.47f * zones[i] / total, top - 0.034f);
             }
-            Label(ui, "Kreuz = Mitte aller Schüsse", 9, Muted, 0.5f, 0.555f, 0.97f, 0.575f, TextAnchor.MiddleLeft);
+            Label(ui, "Cross = centre of all shots", 9, Muted, 0.5f, 0.555f, 0.97f, 0.575f, TextAnchor.MiddleLeft);
             if (total >= HeatFrom)
             {
-                Label(ui, "ANTEIL PRO FELD", 9, Muted, 0.5f, 0.53f, 0.97f, 0.55f, TextAnchor.MiddleLeft);
+                Label(ui, "Share per field", 9, Muted, 0.5f, 0.53f, 0.97f, 0.55f, TextAnchor.MiddleLeft);
                 for (int i = 0; i < 5; i++)
                 {
                     float top = 0.525f - i * 0.03f;
@@ -514,13 +520,13 @@ namespace Oxide.Plugins
                     Label(ui, Legend[i], 10, Text, 0.55f, top - 0.026f, 0.97f, top, TextAnchor.MiddleLeft);
                 }
             }
-            else Label(ui, "Rot = letzte 10 Schüsse. Ab " + HeatFrom + " Schüssen wird es eine Heatmap.", 10, Muted, 0.5f, 0.38f, 0.97f, 0.55f, TextAnchor.UpperLeft);
+            else Label(ui, "Red = last 10 shots. From " + HeatFrom + " shots on it becomes a heatmap.", 10, Muted, 0.5f, 0.38f, 0.97f, 0.55f, TextAnchor.UpperLeft);
 
-            Label(ui, "SPRAY · KUGELN", 9, Muted, 0.03f, 0.3f, 0.35f, 0.335f, TextAnchor.MiddleLeft);
-            Label(ui, count + " Schuss", 9, Muted, 0.25f, 0.3f, 0.48f, 0.335f, TextAnchor.MiddleRight);
-            Label(ui, measured ? "Soll gemessen" : "Soll geschätzt · /aim kalib", 8, Muted, 0.03f, 0.025f, 0.48f, 0.065f, TextAnchor.MiddleLeft);
-            Label(ui, "MAUS · SOLL / <color=#ffffffaa>DU</color>", 9, Muted, 0.52f, 0.3f, 0.8f, 0.335f, TextAnchor.MiddleLeft);
-            if (control >= 0f) Label(ui, Mathf.RoundToInt(control) + "% Kontrolle", 10, Text, 0.7f, 0.3f, 0.97f, 0.335f, TextAnchor.MiddleRight);
+            Label(ui, "Spray · bullets", 9, Muted, 0.03f, 0.3f, 0.35f, 0.335f, TextAnchor.MiddleLeft);
+            Label(ui, count + " shots", 9, Muted, 0.25f, 0.3f, 0.48f, 0.335f, TextAnchor.MiddleRight);
+            Label(ui, measured ? "Ideal measured" : "Ideal estimated · /aim calib", 8, Muted, 0.03f, 0.025f, 0.48f, 0.065f, TextAnchor.MiddleLeft);
+            Label(ui, "Mouse · ideal / <color=#ffffffaa>you</color>", 9, Muted, 0.52f, 0.3f, 0.8f, 0.335f, TextAnchor.MiddleLeft);
+            if (control >= 0f) Label(ui, Mathf.RoundToInt(control) + "% control", 10, Text, 0.7f, 0.3f, 0.97f, 0.335f, TextAnchor.MiddleRight);
             Label(ui, hint, 9, Muted, 0.52f, 0.025f, 0.97f, 0.065f, TextAnchor.MiddleLeft);
             CuiHelper.AddUi(player, ui);
         }
@@ -711,7 +717,7 @@ namespace Oxide.Plugins
         private static void MouseScore(Vector2[] path, Spray spray, out float control, out string hint)
         {
             control = -1f;
-            hint = "Sprühe auf ein Ziel, dann erscheint deine Maus.";
+            hint = "Spray at a target to see your mouse here.";
             if (spray == null || spray.ShotNet.Count < 3) return;
             float span = 0.5f, dev = 0f, dx = 0f, dy = 0f;
             int n = spray.ShotNet.Count;
@@ -728,11 +734,11 @@ namespace Oxide.Plugins
             control = Mathf.Clamp(100f - dev / span * 100f, 0f, 100f);
             float tol = span * 0.08f;
             var parts = new List<string>();
-            if (dy > tol) parts.Add("zu wenig runter");
-            else if (dy < -tol) parts.Add("zu viel runter");
-            if (dx > tol) parts.Add("driftet rechts");
-            else if (dx < -tol) parts.Add("driftet links");
-            if (parts.Count == 0) { hint = "Sauber gegengezogen."; return; }
+            if (dy > tol) parts.Add("pull down more");
+            else if (dy < -tol) parts.Add("pull down less");
+            if (dx > tol) parts.Add("drifts right");
+            else if (dx < -tol) parts.Add("drifts left");
+            if (parts.Count == 0) { hint = "Clean pull-down."; return; }
             string text = string.Join(", ", parts) + ".";
             hint = char.ToUpper(text[0]) + text.Substring(1);
         }
@@ -831,24 +837,24 @@ namespace Oxide.Plugins
                 case "off":
                     st.Off = true;
                     Hide(player, st);
-                    SendReply(player, "Aim-Trainer aus. Wieder an: /aim on");
+                    SendReply(player, "Aim trainer off. On again: /aim on");
                     return;
                 case "on":
                     st.Off = false;
-                    SendReply(player, "Aim-Trainer an: schieße auf ein Ziel, das Panel erscheint unten rechts.");
+                    SendReply(player, "Aim trainer on: shoot at a target, the panel appears at the bottom right.");
                     return;
                 case "reset":
                     Reset(player, st, st.Weapon);
-                    SendReply(player, "Aim-Trainer: Schüsse dieser Waffe gelöscht.");
+                    SendReply(player, "Aim trainer: shots of this weapon cleared.");
                     return;
                 case "kalib":
                 case "calib":
                     st.CalibLeft = CalibSprays;
                     st.CalibRuns = new List<List<Vector2>>();
-                    SendReply(player, "Kalibrierung: ziele auf eine Wand und sprühe " + CalibSprays + "x mindestens " + CalibMinShots + " Schuss, ohne die Maus zu bewegen. Mit Zielen (ADS) und aus der Hüfte wird getrennt gespeichert.");
+                    SendReply(player, "Calibration: aim at a wall and spray " + CalibSprays + "x at least " + CalibMinShots + " shots without moving the mouse. Aiming (ADS) and hip fire are saved separately.");
                     return;
                 default:
-                    SendReply(player, "/aim on|off, /aim reset (Schüsse löschen), /aim kalib (Rückstoß der Waffe messen). Das Panel zeigt die letzten 5 Minuten der Waffe in der Hand.");
+                    SendReply(player, "/aim on|off, /aim reset (clear shots), /aim calib (measure the recoil of the weapon). The panel shows the last 5 minutes of the weapon in your hand.");
                     return;
             }
         }

@@ -167,7 +167,7 @@ public static class BaseRaidTest
         b = OneByOne();
         b.RemoveAll(p => p.Short.StartsWith("cupboard"));
         r = R.Solve(b, R.Tool.Cheapest);
-        Check(!r.Ok && r.Error == "Kein TC", "no TC: error");
+        Check(!r.Ok && r.Error == "No TC", "no TC: error");
 
         // 8) mix: one stone wall alone, cheapest picks the cheapest integer mix
         var wallOnly = new List<R.Part> { Sq("foundation", 3, 0, 0, 0), Sq("floor", 4, 0, 0, 3) };
@@ -191,7 +191,7 @@ public static class BaseRaidTest
         // 9) TC under 5 wood ceilings, armored walls on every floor: in through the roof and down (5 x 2 rockets beats 15)
         r = R.Solve(Tower(3.0), R.Tool.Rocket);
         Check(r.Ok && Use(r, "rocket") == 10 && r.Steps.Count == 5, "tower: down through roof and 4 floors, 10 rockets (" + r.Sulfur + ", " + r.Steps.Count + " steps)");
-        Check(r.Ok && r.Steps[0].Label.StartsWith("E6"), "tower: first step on the top (E6): " + (r.Ok ? r.Steps[0].Label : r.Error));
+        Check(r.Ok && r.Steps[0].Label.StartsWith("F6"), "tower: first step on the top (F6): " + (r.Ok ? r.Steps[0].Label : r.Error));
         // 10) same with a 4.5 m ceiling over the ground floor (half wall stack): still closed, not open to the sky
         var half = Tower(4.5);
         r = R.Solve(half, R.Tool.Rocket);

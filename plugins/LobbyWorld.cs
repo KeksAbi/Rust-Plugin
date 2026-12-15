@@ -15,18 +15,14 @@ namespace Oxide.Plugins
         private const string Foundation = "assets/prefabs/building core/foundation/foundation.prefab";
         private const string Wall = "assets/prefabs/building core/wall/wall.prefab";
         private const string WallLow = "assets/prefabs/building core/wall.low/wall.low.prefab";
-        private const string WallHalf = "assets/prefabs/building core/wall.half/wall.half.prefab";
-        private const string Doorway = "assets/prefabs/building core/wall.doorway/wall.doorway.prefab";
-        private const string Window = "assets/prefabs/building core/wall.window/wall.window.prefab";
         private const string Floor = "assets/prefabs/building core/floor/floor.prefab";
-        private const string Sandbags = "assets/prefabs/deployable/barricades/barricade.sandbags.prefab";
-        private const string Concrete = "assets/prefabs/deployable/barricades/barricade.concrete.prefab";
 
 
         private const string SignLarge = "assets/prefabs/deployable/signs/sign.large.wood.prefab";   // 3 x 1.5 m
         private const string SignHuge = "assets/prefabs/deployable/signs/sign.huge.wood.prefab";     // 6 x 2 m
         private const string SignFile = "LobbyWorld_Signs";
         private const string WoodCover = "assets/prefabs/deployable/barricades/barricade.cover.wood.prefab";
+        private const string WideCover = "assets/prefabs/deployable/barricades/barricade.cover.wood_double.prefab";   // 3.3 m, twice the normal one
         private const string StoneCover = "assets/prefabs/deployable/barricades/barricade.stone.prefab";
         private const string HighWood = "assets/prefabs/building/wall.external.high.wood/wall.external.high.wood.prefab";
         private const string Trees = "assets/bundled/prefabs/autospawn/resource/";
@@ -72,10 +68,75 @@ namespace Oxide.Plugins
             _signs = Interface.Oxide.DataFileSystem.ReadObject<List<ulong>>(SignFile) ?? new List<ulong>();
         }
 
+        // a new map starts empty: the remembered numbers would belong to other things there
+        private void OnNewSave(string filename)
+        {
+            _ids.Clear();
+            _signs.Clear();
+            Interface.Oxide.DataFileSystem.WriteObject(EntityFile, _ids);
+            Interface.Oxide.DataFileSystem.WriteObject(SignFile, _signs);
+        }
+
         // ground checks come back when the server loads the save
         private void OnServerInitialized()
         {
             foreach (var id in _ids) Settle(BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as BaseEntity);
+            FindView();
+            foreach (var p in AnimalPopulations) ConsoleSystem.Run(ConsoleSystem.Option.Server.Quiet(), p, 0);
+            foreach (var animal in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(IsAnimal).ToList()) animal.Kill();
+            foreach (var tree in BaseNetworkable.serverEntities.OfType<TreeEntity>().Where(BlocksView).ToList()) tree.Kill();
+            // the server may have a new name
+            foreach (var id in _signs)
+            {
+                var sign = BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as Signage;
+                if (sign != null && sign.PrefabName == SignHuge) PaintSign(sign, ServerName, MenuHint);
+            }
+        }
+
+        // ---------- no animals on this map: none grow back, and what monuments and ranches spawn goes at once ----------
+
+        private static readonly string[] AnimalPopulations =
+        {
+            "bear.population", "polarbear.population", "boar.population", "chicken.population", "cow.population", "crabs.population", "crocodile.population", "frog.population",
+            "jellyfish.population", "birdflock.crowpopulation", "birdflock.seagullpopulation", "panther.population", "rabbit.population", "ridablehorse.population", "seagullgroup.population",
+            "seaturtle.population", "sheep.population", "snakehazard.population", "squirrel.population", "stag.population", "tiger.population", "wolf2.population",
+        };
+
+        // the game keeps every animal in this folder, next to the human NPCs
+        private static bool IsAnimal(BaseEntity entity) =>
+            entity is RidableHorse || (entity.PrefabName.StartsWith("assets/rust.ai/agents/") && !entity.PrefabName.Contains("/npcplayer/"));
+
+        private void OnEntitySpawned(BaseEntity entity)
+        {
+            if (entity != null && IsAnimal(entity)) NextTick(() => { if (entity != null && !entity.IsDestroyed) entity.Kill(); });
+        }
+
+        // ---------- free view from the platform to the target stands: the map keeps growing trees there ----------
+
+        private Vector3? _viewCenter;
+        private readonly List<float[]> _spawnSpots = new List<float[]>();
+
+        private void FindView()
+        {
+            var data = Interface.Oxide.DataFileSystem.ReadObject<ArenaData>(ArenaFile);
+            _spawnSpots.Clear();
+            if (data?.Arenas != null) _spawnSpots.AddRange(data.Arenas.SelectMany(a => a.Spawns));
+            var c = data?.LobbyCenter;
+            _viewCenter = c == null ? (Vector3?)null : new Vector3(c[0], c[1], c[2]);
+        }
+
+        private bool BlocksView(TreeEntity tree)
+        {
+            if (_viewCenter == null || tree == null || tree.net == null || _ids.Contains(tree.net.ID.Value)) return false;   // planted by the build
+            var at = tree.transform.position;
+            foreach (var s in _spawnSpots) if (Mathf.Abs(s[0] - at.x) < 2f && Mathf.Abs(s[2] - at.z) < 2f) return true;
+            float dx = tree.transform.position.x - _viewCenter.Value.x, dz = tree.transform.position.z - _viewCenter.Value.z;
+            return (Mathf.Abs(dx) < 15f && dz > -66f && dz < 37f) || (Mathf.Abs(dz) < 15f && dx > 0f && dx < 54f);
+        }
+
+        private void OnEntitySpawned(TreeEntity tree)
+        {
+            if (_viewCenter != null) NextTick(() => { if (tree != null && !tree.IsDestroyed && BlocksView(tree)) tree.Kill(); });
         }
 
         // signs and cover would be removed when the game decides they float
@@ -104,6 +165,9 @@ namespace Oxide.Plugins
             ['5'] = "1F101E0101110E", ['6'] = "0608101E11110E", ['7'] = "1F010204080808", ['8'] = "0E11110E11110E", ['9'] = "0E11110F01020C",
             ['/'] = "01010204081010", ['-'] = "0000001F000000", ['='] = "00001F001F0000", ['.'] = "00000000000C0C", [':'] = "000C0C000C0C00",
         };
+
+        private const string MenuHint = "MIDDLE MOUSE = MENU";
+        private static string ServerName => ConVar.Server.hostname.Split('|')[0].Trim();
 
         private void PaintSign(Signage sign, string title, string detail)
         {
@@ -189,7 +253,13 @@ namespace Oxide.Plugins
             var gone = _spawned.Where(e => e == null || e.IsDestroyed).Select(e => e == null ? "null" : e.ShortPrefabName + " " + e.transform.position).Take(10);
 
             int painted = _signs.Select(id => BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as Signage).Count(s => s != null && s.textureIDs[0] != 0 && FileStorage.server.Get(s.net.ID, 0) != null);
+            Puts("animals " + BaseNetworkable.serverEntities.OfType<BaseEntity>().Count(IsAnimal));
             Puts("signs painted " + painted + "/" + _signs.Count);
+            var arenas = Interface.Oxide.DataFileSystem.ReadObject<ArenaData>(ArenaFile)?.Arenas ?? new List<Arena>();
+            Physics.SyncTransforms();
+            var cut = arenas.Select(a => new { a.Key, Lost = Unreachable(a).Count }).Where(a => a.Lost > 0).ToList();
+            Puts(arenas.Count + " arenas, spawns cut off: " + (cut.Count == 0 ? "none" : string.Join(", ", cut.Select(a => a.Key + " " + a.Lost))) +
+                 "; barricades " + _ids.Select(id => BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as BaseEntity).Count(e => e != null && e.PrefabName == WideCover));
             Puts("walls " + walls + ", odd " + wrong + ", missing parts " + missing + "; gone since this build: " + string.Join(", ", gone));
         }
 
@@ -215,16 +285,8 @@ namespace Oxide.Plugins
             var data = new ArenaData();
             foreach (var plot in plots.Plots)
             {
-                var b = new Builder(this, new Vector3(plot.X, plot.Y + Lift, plot.Z));
-                switch (plot.Key)
-                {
-                    case "lobby": BuildLobby(b, data); break;
-                    case "arena_paintball": BuildPaintball(b, data); break;
-                    case "arena_vorstadt": BuildSuburb(b, data); break;
-                    case "arena_facecheck": BuildFacecheck(b, data); break;
-                    case "arena_duell": BuildBoxes(b, data); break;
-                    case "arena_container": BuildMaze(b, data); break;
-                }
+                if (plot.Kind == "lobby") BuildLobby(new Builder(this, new Vector3(plot.X, plot.Y + Lift, plot.Z)), data);
+                else if (plot.HalfX > 0f) BuildArena(plot, data);
             }
             foreach (var e in _spawned) if (e != null && e.net != null) _ids.Add(e.net.ID.Value);
             Interface.Oxide.DataFileSystem.WriteObject(EntityFile, _ids);
@@ -232,6 +294,7 @@ namespace Oxide.Plugins
 
             Interface.Oxide.DataFileSystem.WriteObject(ArenaFile, data);
             Puts("Lobby world built: " + _ids.Count + " parts (" + killed + " old parts removed), " + data.Arenas.Count + " arenas, " + data.Dummies.Count + " standing targets.");
+            FindView();
             Interface.CallHook("OnLobbyWorldBuilt");
         }
 
@@ -244,7 +307,7 @@ namespace Oxide.Plugins
         private class MapForgePlot
         {
             public string Key, Name, Kind;
-            public float X, Y, Z;
+            public float X, Y, Z, HalfX, HalfZ;
         }
 
         // ---------- the builder ----------
@@ -330,28 +393,6 @@ namespace Oxide.Plugins
             return e;
         }
 
-        // a ring of foundations from (x0, z0) to (x1, z1) with outer walls `height` high; returns nothing
-        private static void Ring(Builder b, int x0, int z0, int x1, int z1, int height, bool floorInside = false)
-        {
-            for (int x = x0; x <= x1; x++)
-            for (int z = z0; z <= z1; z++)
-            {
-                bool edge = x == x0 || x == x1 || z == z0 || z == z1;
-                if (!edge && !floorInside) continue;
-                b.Found(x, z);
-                if (z == z0) b.Tower(x, z, S, height);
-                if (z == z1) b.Tower(x, z, N, height);
-                if (x == x0) b.Tower(x, z, W, height);
-                if (x == x1) b.Tower(x, z, E, height);
-            }
-        }
-
-        private static Arena NewArena(string key, string name, Builder b, float gx, float gz, float radius, string group = null, bool pair = false)
-        {
-            var c = b.At(gx, gz);
-            return new Arena { Key = key, Name = name, Category = "Custom", Group = group ?? key, X = c.x, Y = c.y, Z = c.z, Radius = radius, Pair = pair };
-        }
-
         // ---------- lobby: platform on the hill, three target stands, trees and cover (terrain comes from forge.lobby) ----------
 
         private const float HillHeight = 3f;   // MapForge.LobbyDelta raises the middle by this much
@@ -422,197 +463,139 @@ namespace Oxide.Plugins
                 data.Dummies.Add(b.Spawn(fx, fz, yaw));
                 data.Dummies.Add(b.Spawn(bx, bz, yaw, 1f));
             }
-            b.Sign(SignLarge, cx + dx, cz + dz, back, 6.6f, range, "ZIELE");
-            if (title) b.Sign(SignHuge, cx + dx, cz + dz, back, 9.4f, "KEKSARENA", "MITTLERE MAUSTASTE = MENÜ");
+            b.Sign(SignLarge, cx + dx, cz + dz, back, 6.6f, range, "TARGETS");
+            if (title) b.Sign(SignHuge, cx + dx, cz + dz, back, 9.4f, ServerName, MenuHint);
         }
         private static int Opposite(int side) => side == S ? N : side == N ? S : side == W ? E : W;
 
-        // ---------- paintball: 16 x 10 field, mirrored cover ----------
+        // ---------- fights: walls and big props come from the map (MapForge), here wooden cover and spawn points ----------
 
-        private void BuildPaintball(Builder b, ArenaData data)
+        private static int FightMask => LayerMask.GetMask("Terrain", "World", "Default", "Construction", "Deployed", "Tree");
+
+        private void BuildArena(MapForgePlot plot, ArenaData data)
         {
-            Ring(b, -8, -5, 8, 5, 2);
-            // cover on the west half, mirrored to the east: (x, z, side, low/half)
-            var cover = new[] { new[] { -6, -3, E, 0 }, new[] { -6, 3, E, 0 }, new[] { -4, 0, E, 1 }, new[] { -3, -3, N, 0 }, new[] { -3, 3, S, 0 },
-                                new[] { -2, -1, E, 1 }, new[] { -2, 1, E, 1 }, new[] { -5, -1, N, 0 }, new[] { -5, 1, S, 0 } };
-            foreach (var c in cover)
+            bool duel = plot.Kind == "box" || plot.Kind == "facecheck", island = plot.Kind == "arena";
+            var a = new Arena
             {
-                foreach (var mirror in new[] { 1, -1 })
-                {
-                    int x = c[0] * mirror, z = c[1] * mirror;
-                    int side = mirror == 1 ? c[2] : Opposite(c[2]);
-                    b.Found(x, z, BuildingGrade.Enum.Wood);
-                    b.WallAt(x, z, side, 0, c[3] == 1 ? WallHalf : WallLow, BuildingGrade.Enum.Wood);
-                }
+                Key = plot.Key, Name = plot.Name, Category = island ? "Custom" : plot.Kind == "facecheck" ? "Facecheck" : "Boxes", Group = plot.Kind == "facecheck" ? "facecheck" : plot.Key,
+                X = plot.X, Y = plot.Y, Z = plot.Z, Radius = Mathf.Sqrt(plot.HalfX * plot.HalfX + plot.HalfZ * plot.HalfZ) + 2f, Pair = duel,
+            };
+            int seed = 17;
+            foreach (char c in plot.Key) seed = seed * 31 + c;
+            var rng = new System.Random(seed);
+            Physics.SyncTransforms();
+
+            // team A in the west, team B in the east, the same spots turned by 180 degrees; a duel uses the first of each side
+            float depth = plot.HalfX - (plot.Kind == "facecheck" ? 2.5f : 4f);
+            foreach (float z in duel ? new[] { -0.5f, 0.5f } : new[] { -0.3f, 0.3f, -0.75f, 0.75f, 0f })
+            {
+                a.SpawnsA.Add(FreeSpot(plot, -depth, z * plot.HalfZ, 90f));
+                a.SpawnsB.Add(FreeSpot(plot, depth, -z * plot.HalfZ, 270f));
             }
-            b.Deploy(Sandbags, 0f, 0f, 0f);
-            b.Deploy(Sandbags, 0f, 3f, 90f);
-            b.Deploy(Sandbags, 0f, -3f, 90f);
-            var a = NewArena("paintball", "Paintball", b, 0f, 0f, 30f);
-            for (int z = -4; z <= 4; z += 2) { a.SpawnsA.Add(b.Spawn(-7f, z, 90f)); a.SpawnsB.Add(b.Spawn(7f, z, 270f)); }
             a.Spawns.AddRange(a.SpawnsA);
             a.Spawns.AddRange(a.SpawnsB);
-            foreach (var p in new[] { new[] { -4, -4 }, new[] { 4, 4 }, new[] { -4, 4 }, new[] { 4, -4 }, new[] { 0, -2 }, new[] { 0, 2 } }) a.Spawns.Add(b.Spawn(p[0], p[1], 0f));
+            if (!duel)
+                foreach (float x in new[] { -0.35f, 0.35f }) { a.Spawns.Add(FreeSpot(plot, x * plot.HalfX, plot.HalfZ - 4f, 180f)); a.Spawns.Add(FreeSpot(plot, -x * plot.HalfX, -plot.HalfZ + 4f, 0f)); }
+
+            // wide wooden barricades: one right in front of every spawn, so nobody starts in view, the rest at random and in pairs so both sides have the same cover
+            var used = new List<Vector2>();
+            foreach (var s in a.Spawns) Shield(plot, used, s);
+            int pairs = plot.Kind == "facecheck" ? 3 : plot.Kind == "box" ? 6 : plot.Kind == "duo" ? 10 : 7;
+            for (int n = 0, tries = 0; n < pairs && tries < 600; tries++)
+                if (Cover(plot, a, used, ((float)rng.NextDouble() * 2f - 1f) * (plot.HalfX - 3.5f), ((float)rng.NextDouble() * 2f - 1f) * (plot.HalfZ - 3f), 90f + ((float)rng.NextDouble() - 0.5f) * 80f)) n++;
+            Physics.SyncTransforms();
+            foreach (var s in Unreachable(a))
+            {
+                if ((a.SpawnsA.Contains(s) && a.SpawnsA.Count == 1) || (a.SpawnsB.Contains(s) && a.SpawnsB.Count == 1)) continue;     // lobbyworld.check reports it
+                a.Spawns.Remove(s);
+                a.SpawnsA.Remove(s);
+                a.SpawnsB.Remove(s);
+            }
             data.Arenas.Add(a);
         }
 
-        // ---------- Vorstadt: two houses across a street, fenced yards ----------
-
-        private void BuildSuburb(Builder b, ArenaData data)
+        private void Shield(MapForgePlot plot, List<Vector2> used, float[] spawn)
         {
-            House(b, -6, 0, E);   // west house, front door facing the street (east)
-            House(b, 6, 0, W);
-            // yard fences
-            for (int z = -6; z <= 6; z++)
+            foreach (float distance in new[] { 2.4f, 3f, 3.6f })
+            foreach (float turn in new[] { 0f, 20f, -20f })
             {
-                b.Found(-10, z, BuildingGrade.Enum.Wood); b.WallAt(-10, z, W, 0, WallLow, BuildingGrade.Enum.Wood);
-                b.Found(10, z, BuildingGrade.Enum.Wood); b.WallAt(10, z, E, 0, WallLow, BuildingGrade.Enum.Wood);
-            }
-            for (int x = -9; x <= 9; x++)
-            {
-                b.Found(x, -7, BuildingGrade.Enum.Wood); b.WallAt(x, -7, S, 0, WallLow, BuildingGrade.Enum.Wood);
-                b.Found(x, 7, BuildingGrade.Enum.Wood); b.WallAt(x, 7, N, 0, WallLow, BuildingGrade.Enum.Wood);
-            }
-            // street cover
-            b.Deploy(Concrete, 0f, -3f, 0f);
-            b.Deploy(Concrete, 0f, 3f, 0f);
-            b.Deploy(Sandbags, -1.5f, 0f, 90f);
-            b.Deploy(Sandbags, 1.5f, 0f, 90f);
-            var a = NewArena("vorstadt", "Vorstadt", b, 0f, 0f, 36f);
-            foreach (var p in new[] { new[] { -6f, -1f, 0f }, new[] { -6f, 1f, 1f }, new[] { -9f, -5f, 0f }, new[] { -9f, 5f, 0f } }) a.SpawnsA.Add(b.Spawn(p[0], p[1], 90f, p[2]));
-            foreach (var p in new[] { new[] { 6f, -1f, 0f }, new[] { 6f, 1f, 1f }, new[] { 9f, -5f, 0f }, new[] { 9f, 5f, 0f } }) a.SpawnsB.Add(b.Spawn(p[0], p[1], 270f, p[2]));
-            a.Spawns.AddRange(a.SpawnsA);
-            a.Spawns.AddRange(a.SpawnsB);
-            data.Arenas.Add(a);
-        }
-
-        // 3 x 3 cells, two storeys, windows all round, front and back door, flat roof
-        private void House(Builder b, int cx, int cz, int front)
-        {
-            for (int x = cx - 1; x <= cx + 1; x++)
-            for (int z = cz - 1; z <= cz + 1; z++)
-            {
-                b.Found(x, z, BuildingGrade.Enum.Wood);
-                b.FloorAt(x, z, 1, BuildingGrade.Enum.Wood);
-                b.FloorAt(x, z, 2, BuildingGrade.Enum.Stone);
-                foreach (var side in new[] { S, W, N, E })
-                {
-                    bool outer = (side == S && z == cz - 1) || (side == N && z == cz + 1) || (side == W && x == cx - 1) || (side == E && x == cx + 1);
-                    if (!outer) continue;
-                    bool middle = (side == S || side == N) ? x == cx : z == cz;
-                    string ground = middle && (side == front || side == Opposite(front)) ? Doorway : middle ? Window : Wall;
-                    b.WallAt(x, z, side, 0, ground, BuildingGrade.Enum.Wood);
-                    b.WallAt(x, z, side, 1, middle || (x + z) % 2 == 0 ? Window : Wall, BuildingGrade.Enum.Wood);
-                }
-            }
-            // shortcut: no stairs inside, the upper storey is reached only by spawning there; add stairs when the houses get used a lot
-        }
-
-        // ---------- Facecheck: 4 lanes, a room at each end, doorways facing down a corridor ----------
-
-        private void BuildFacecheck(Builder b, ArenaData data)
-        {
-            for (int lane = 0; lane < 4; lane++)
-            {
-                int x = -9 + lane * 6;
-                for (int z = -4; z <= 4; z++)
-                {
-                    b.Found(x, z, BuildingGrade.Enum.Stone);
-                    b.FloorAt(x, z, 1, BuildingGrade.Enum.Metal);
-                    b.WallAt(x, z, W, 0, Wall, BuildingGrade.Enum.Stone);
-                    b.WallAt(x, z, E, 0, Wall, BuildingGrade.Enum.Stone);
-                }
-                b.WallAt(x, -4, S, 0, Wall, BuildingGrade.Enum.Stone);
-                b.WallAt(x, 4, N, 0, Wall, BuildingGrade.Enum.Stone);
-                b.WallAt(x, -3, S, 0, Doorway, BuildingGrade.Enum.Metal);   // south room door, opens north
-                b.WallAt(x, 3, N, 0, Doorway, BuildingGrade.Enum.Metal);    // north room door, opens south
-                b.WallAt(x, 0, S, 0, WallLow, BuildingGrade.Enum.Stone);    // waist-high cover mid-lane
-                var a = NewArena("facecheck_" + (lane + 1), "Facecheck " + (lane + 1), b, x, 0f, 16f, "facecheck", true);
-                a.SpawnsA.Add(b.Spawn(x, -4f, 0f));
-                a.SpawnsB.Add(b.Spawn(x, 4f, 180f));
-                a.Spawns.AddRange(a.SpawnsA);
-                a.Spawns.AddRange(a.SpawnsB);
-                data.Arenas.Add(a);
+                var dir = Quaternion.Euler(0f, spawn[3] + turn, 0f) * Vector3.forward * distance;
+                var at = Ground(plot, spawn[0] - plot.X + dir.x, spawn[2] - plot.Z + dir.z);
+                var normal = TerrainMeta.HeightMap.GetNormal(at);
+                if (normal.y < 0.8f || Physics.CheckBox(at + Vector3.up * 1.7f, new Vector3(1.7f, 0.9f, 0.4f), Quaternion.Euler(0f, spawn[3] + turn, 0f), FightMask, QueryTriggerInteraction.Ignore)) continue;
+                Entity(WideCover, at, Quaternion.FromToRotation(Vector3.up, normal) * Quaternion.Euler(0f, spawn[3] + turn, 0f));
+                used.Add(new Vector2(at.x - plot.X, at.z - plot.Z));
+                return;
             }
         }
 
-        // ---------- Duell-Boxen: 2 x 2 boxes, 7 x 7 cells each ----------
-
-        private void BuildBoxes(Builder b, ArenaData data)
+        // one barricade and its twin on the other side, or none when one of the two has no room
+        private bool Cover(MapForgePlot plot, Arena arena, List<Vector2> used, float x, float z, float yaw)
         {
-            int n = 0;
-            foreach (var ox in new[] { -9, 3 })
-            foreach (var oz in new[] { -9, 3 })
+            float gap = plot.Kind == "facecheck" ? 4f : 6f;
+            var p = new Vector2(x, z);
+            if (p.magnitude * 2f < gap || used.Any(u => Vector2.Distance(u, p) < gap || Vector2.Distance(u, -p) < gap)) return false;
+            for (int side = 0; side < 2; side++)
             {
-                Ring(b, ox, oz, ox + 6, oz + 6, 2);
-                foreach (var c in new[] { new[] { 2, 2 }, new[] { 4, 4 }, new[] { 2, 4 }, new[] { 4, 2 } })
-                {
-                    b.Found(ox + c[0], oz + c[1], BuildingGrade.Enum.Metal);
-                    b.WallAt(ox + c[0], oz + c[1], (c[0] + c[1]) % 4 == 0 ? E : N, 0, WallHalf, BuildingGrade.Enum.Metal);
-                }
-                n++;
-                var a = NewArena("duell_" + n, "Duell-Box " + n, b, ox + 3, oz + 3, 12f, "duell", true);
-                a.SpawnsA.Add(b.Spawn(ox + 1, oz + 1, 45f));
-                a.SpawnsB.Add(b.Spawn(ox + 5, oz + 5, 225f));
-                a.Spawns.AddRange(a.SpawnsA);
-                a.Spawns.AddRange(a.SpawnsB);
-                data.Arenas.Add(a);
+                var at = Ground(plot, side == 0 ? x : -x, side == 0 ? z : -z);
+                if (arena.Spawns.Any(s => Vector2.Distance(new Vector2(s[0], s[2]), new Vector2(at.x, at.z)) < 2.4f)) return false;
+                if (TerrainMeta.HeightMap.GetNormal(at).y < 0.85f) return false;
+                if (Physics.CheckBox(at + Vector3.up * 1.7f, new Vector3(1.8f, 0.9f, 0.9f), Quaternion.Euler(0f, yaw, 0f), FightMask, QueryTriggerInteraction.Ignore)) return false;
             }
+            for (int side = 0; side < 2; side++)
+            {
+                var at = Ground(plot, side == 0 ? x : -x, side == 0 ? z : -z);
+                Entity(WideCover, at, Quaternion.FromToRotation(Vector3.up, TerrainMeta.HeightMap.GetNormal(at)) * Quaternion.Euler(0f, yaw + side * 180f, 0f));
+            }
+            used.Add(p);
+            used.Add(-p);
+            return true;
         }
 
-        // ---------- Labyrinth: 11 x 11 maze (fixed seed), walls one storey ----------
-
-        private void BuildMaze(Builder b, ArenaData data)
+        private static Vector3 Ground(MapForgePlot plot, float x, float z)
         {
-            const int size = 11, off = -5;
-            var rng = new System.Random(4242);
-            // passages[x, z, side] = open; carve with depth-first search
-            var open = new bool[size, size, 5];
-            var seen = new bool[size, size];
-            var stack = new Stack<int[]>();
-            stack.Push(new[] { 0, 0 });
-            seen[0, 0] = true;
-            int[] dx = { 0, 0, -1, 0, 1 }, dz = { 0, -1, 0, 1, 0 };
-            while (stack.Count > 0)
+            var p = new Vector3(plot.X + x, 0f, plot.Z + z);
+            p.y = TerrainMeta.HeightMap.GetHeight(p);
+            return p;
+        }
+
+        // the nearest place to (x, z) where a player can stand
+        private static float[] FreeSpot(MapForgePlot plot, float x, float z, float yaw)
+        {
+            for (int n = 0; n < 60; n++)
             {
-                var cur = stack.Peek();
-                var options = new List<int>();
-                for (int s = 1; s <= 4; s++)
+                float r = n * 0.12f, angle = n * 2.4f;
+                var p = Ground(plot, Mathf.Clamp(x + Mathf.Cos(angle) * r, -plot.HalfX + 1.5f, plot.HalfX - 1.5f), Mathf.Clamp(z + Mathf.Sin(angle) * r, -plot.HalfZ + 1.5f, plot.HalfZ - 1.5f));
+                if (!Physics.CheckCapsule(p + Vector3.up * 0.9f, p + Vector3.up * 1.6f, 0.5f, FightMask, QueryTriggerInteraction.Ignore)) return new[] { p.x, p.y + 0.1f, p.z, yaw };
+            }
+            var c = Ground(plot, x, z);
+            return new[] { c.x, c.y + 0.1f, c.z, yaw };
+        }
+
+        // spawns that a player cannot reach on foot from the first one
+        private static List<float[]> Unreachable(Arena a)
+        {
+            const float step = 0.6f;
+            var start = new Vector3(a.Spawns[0][0], a.Spawns[0][1], a.Spawns[0][2]);
+            var seen = new Dictionary<Vector2i, float> { { new Vector2i(0, 0), start.y } };
+            var open = new Queue<Vector2i>();
+            open.Enqueue(new Vector2i(0, 0));
+            while (open.Count > 0)
+            {
+                var c = open.Dequeue();
+                foreach (var n in new[] { new Vector2i(c.x + 1, c.y), new Vector2i(c.x - 1, c.y), new Vector2i(c.x, c.y + 1), new Vector2i(c.x, c.y - 1) })
                 {
-                    int nx = cur[0] + dx[s], nz = cur[1] + dz[s];
-                    if (nx >= 0 && nz >= 0 && nx < size && nz < size && !seen[nx, nz]) options.Add(s);
+                    if (seen.ContainsKey(n)) continue;
+                    var p = new Vector3(start.x + n.x * step, seen[c] + 1f, start.z + n.y * step);
+                    if (Vector2.Distance(new Vector2(p.x, p.z), new Vector2(a.X, a.Z)) > a.Radius) continue;
+                    RaycastHit hit;
+                    if (!Physics.Raycast(p, Vector3.down, out hit, 4f, FightMask, QueryTriggerInteraction.Ignore)) continue;
+                    if (Physics.CheckCapsule(hit.point + Vector3.up * 0.8f, hit.point + Vector3.up * 1.5f, 0.3f, FightMask, QueryTriggerInteraction.Ignore)) continue;
+                    seen[n] = hit.point.y;
+                    open.Enqueue(n);
                 }
-                if (options.Count == 0) { stack.Pop(); continue; }
-                int side = options[rng.Next(options.Count)];
-                int tx = cur[0] + dx[side], tz = cur[1] + dz[side];
-                open[cur[0], cur[1], side] = true;
-                open[tx, tz, Opposite(side)] = true;
-                seen[tx, tz] = true;
-                stack.Push(new[] { tx, tz });
             }
-            // extra openings so it plays as an arena, not a puzzle
-            for (int i = 0; i < 25; i++)
-            {
-                int x = rng.Next(1, size - 1), z = rng.Next(1, size - 1), s = rng.Next(1, 5);
-                open[x, z, s] = true;
-                open[x + dx[s], z + dz[s], Opposite(s)] = true;
-            }
-            for (int x = 0; x < size; x++)
-            for (int z = 0; z < size; z++)
-            {
-                b.Found(x + off, z + off, BuildingGrade.Enum.Stone);
-                // each inner wall once: only the north and east sides, plus the outer south and west edges
-                if (!open[x, z, N]) b.WallAt(x + off, z + off, N, 0, Wall, BuildingGrade.Enum.Stone);
-                if (!open[x, z, E]) b.WallAt(x + off, z + off, E, 0, Wall, BuildingGrade.Enum.Stone);
-                if (z == 0) b.WallAt(x + off, z + off, S, 0, Wall, BuildingGrade.Enum.Stone);
-                if (x == 0) b.WallAt(x + off, z + off, W, 0, Wall, BuildingGrade.Enum.Stone);
-            }
-            var a = NewArena("labyrinth", "Labyrinth", b, 0f, 0f, 22f);
-            foreach (var p in new[] { new[] { -5, -5 }, new[] { -5, 5 }, new[] { 5, -5 }, new[] { 5, 5 }, new[] { 0, 0 }, new[] { -2, 3 }, new[] { 3, -2 }, new[] { -3, -3 } })
-                a.Spawns.Add(b.Spawn(p[0], p[1], 0f));
-            a.SpawnsA.AddRange(a.Spawns.Take(4).Where((s, i) => i % 2 == 0));
-            a.SpawnsB.AddRange(a.Spawns.Take(4).Where((s, i) => i % 2 == 1));
-            data.Arenas.Add(a);
+            return a.Spawns.Where(s => !seen.Keys.Any(k => Mathf.Abs(start.x + k.x * step - s[0]) < step && Mathf.Abs(start.z + k.y * step - s[2]) < step)).ToList();
         }
     }
 }

@@ -43,11 +43,17 @@ $byName['Assembly-CSharp.dll'] = $public
 $rsp = Join-Path $out 'refs.rsp'
 ($byName.Values | Where-Object { $_ -notmatch 'Carbon\.Test|CompilerPolyfills|\\x64\\|\\x86\\|Interop' } | ForEach-Object { "/r:`"$_`"" }) | Set-Content $rsp
 
+# a plugin with "// Requires: X" uses the types of plugins/X.cs, so that file is compiled along with it
+function Get-Sources([string]$path) {
+    $path
+    foreach ($m in Select-String -Path $path -Pattern '^// Requires: (\w+)') { Get-Sources (Join-Path (Split-Path $path) ($m.Matches[0].Groups[1].Value + '.cs')) }
+}
+
 $failed = 0
 foreach ($file in Get-ChildItem (Join-Path $root 'plugins') -Filter "$Plugin.cs") {
     Write-Host "== $($file.Name)"
     & $csc /nologo /noconfig /nostdlib /target:library /langversion:latest /nowarn:CS1701,CS1702,CS0618 `
-        "/out:$out\$($file.BaseName).dll" "@$rsp" $file.FullName
+        "/out:$out\$($file.BaseName).dll" "@$rsp" (Get-Sources $file.FullName | Select-Object -Unique)
     if ($LASTEXITCODE -ne 0) { $failed++ } else { Write-Host "   ok" }
 }
 exit $failed

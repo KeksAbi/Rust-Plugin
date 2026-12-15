@@ -10,3 +10,8 @@ carbon/
 *.dll
 *.exe
 *.zip
+
+# ui tools
+node_modules/
+tools/ui/package-lock.json
+tools/ui/out/

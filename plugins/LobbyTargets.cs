@@ -1,13 +1,13 @@
+// Requires: UiKit
 using System.Collections.Generic;
 using System.Linq;
 using Oxide.Core;
-using Oxide.Game.Rust.Cui;
 using UnityEngine;
 using Random = UnityEngine.Random;
 
 namespace Oxide.Plugins
 {
-    [Info("Lobby Targets", "Alex", "1.0.0")]
+    [Info("Lobby Targets", "Alex", "1.2.0")]
     [Description("Aim training in the lobby: armoured targets that never die and camouflaged runners that do")]
     public class LobbyTargets : RustPlugin
     {
@@ -21,7 +21,9 @@ namespace Oxide.Plugins
         private const float WakeRange = 150f;                   // nobody this close: the runners rest
         private const float ImmortalHealth = 100000f;
         private const string PlayerPrefab = "assets/prefabs/player/player.prefab";
-        private const string HitUi = "LobbyTargets.Hit";
+        private const float StatsWindow = 300f;                // the panel counts the last 5 minutes
+        private const float StatsRange = 110f;                 // and shows only in the lobby
+        private const string StatsUi = "LobbyTargets.Stats";
 
         // ---------- outfits: item or item:skin ----------
 
@@ -32,19 +34,19 @@ namespace Oxide.Plugins
         }
 
         private static readonly Outfit
-            ForestMetal = new Outfit("Forest Raiders Metall", "metal.facemask:2551475709 metal.plate.torso:2551474093 roadsign.kilt:2570237224 roadsign.gloves:2575539874 hoodie:2563940111 pants:2563935722 shoes.boots:2575506021"),
+            ForestMetal = new Outfit("Forest Raiders Metal", "metal.facemask:2551475709 metal.plate.torso:2551474093 roadsign.kilt:2570237224 roadsign.gloves:2575539874 hoodie:2563940111 pants:2563935722 shoes.boots:2575506021"),
             ForestRoad = new Outfit("Forest Raiders Roadsign", "coffeecan.helmet:2570227850 roadsign.jacket:2570233552 roadsign.kilt:2570237224 roadsign.gloves:2575539874 hoodie:2563940111 pants:2563935722 shoes.boots:2575506021"),
             ForestCamo = new Outfit("Elite Forest Camo", "coffeecan.helmet:2570227850 metal.plate.torso:794169855 hoodie:2131784896 pants:2131787171 shoes.boots:2575506021"),
             Ghillie = new Outfit("Ghillie", "coffeecan.helmet:2570227850 jacket:3023836945 pants:2131787171 roadsign.gloves:2575539874 shoes.boots:2575506021"),
-            WhiteMetal = new Outfit("Whiteout Metall", "metal.facemask:2432948498 metal.plate.torso:2432947351 roadsign.kilt:2469019097 roadsign.gloves:2469031994 hoodie:2416648557 pants:2416647256 shoes.boots:2752873720"),
+            WhiteMetal = new Outfit("Whiteout Metal", "metal.facemask:2432948498 metal.plate.torso:2432947351 roadsign.kilt:2469019097 roadsign.gloves:2469031994 hoodie:2416648557 pants:2416647256 shoes.boots:2752873720"),
             WhiteRoad = new Outfit("Whiteout Roadsign", "coffeecan.helmet:2503956851 roadsign.jacket:2503955663 roadsign.kilt:2469019097 roadsign.gloves:2469031994 hoodie:2416648557 pants:2416647256 shoes.boots:2752873720"),
             SnowWarrior = new Outfit("Snow Warrior", "coffeecan.helmet:2503956851 hoodie:2138199381 pants:2138201022 shoes.boots:1100926907"),
             ArcticWolf = new Outfit("Arctic Wolf", "metal.facemask:2432948498 hoodie:1100931254 pants:1100930207 burlap.gloves:1100928373 shoes.boots:1100926907"),
-            DesertMetal = new Outfit("Desert Raiders Metall", "metal.facemask:2475428991 metal.plate.torso:2475407123 roadsign.kilt:2496523983 roadsign.gloves:2510097681 hoodie:2503910428 pants:2503903214 shoes.boots:2510093391"),
+            DesertMetal = new Outfit("Desert Raiders Metal", "metal.facemask:2475428991 metal.plate.torso:2475407123 roadsign.kilt:2496523983 roadsign.gloves:2510097681 hoodie:2503910428 pants:2503903214 shoes.boots:2510093391"),
             DesertRoad = new Outfit("Desert Raiders Roadsign", "coffeecan.helmet:2496517898 roadsign.jacket:2496520042 roadsign.kilt:2496523983 roadsign.gloves:2510097681 hoodie:2503910428 pants:2503903214 shoes.boots:2510093391"),
             DesertBeast = new Outfit("Desert Beast", "metal.facemask:3116010495 metal.plate.torso:3116009206 hoodie:3144139260 pants:3144138363 shoes.boots:2510093391"),
             DesertPatrol = new Outfit("Desert Patrol", "coffeecan.helmet:938020581 roadsign.jacket:934926427 roadsign.kilt:934937654 hoodie:889718910 pants:889714798 shoes.boots:2510093391"),
-            NavalMetal = new Outfit("Naval Camo Metall", "metal.facemask:3686303538 metal.plate.torso:3686301009 roadsign.kilt:3672608559 roadsign.gloves:3706512087 hoodie:3616396073 pants:3616396704 shoes.boots:3706510652"),
+            NavalMetal = new Outfit("Naval Camo Metal", "metal.facemask:3686303538 metal.plate.torso:3686301009 roadsign.kilt:3672608559 roadsign.gloves:3706512087 hoodie:3616396073 pants:3616396704 shoes.boots:3706510652"),
             NavalRoad = new Outfit("Naval Camo Roadsign", "coffeecan.helmet:3672554246 roadsign.jacket:3672557338 roadsign.kilt:3672608559 roadsign.gloves:3706512087 hoodie:3616396073 pants:3616396704 shoes.boots:3706510652"),
             Hazmat = new Outfit("Hazmat", "hazmatsuit");
 
@@ -61,10 +63,10 @@ namespace Oxide.Plugins
         // the standing targets, in the order LobbyWorld lists them: every armour tier, then the camo sets
         private static readonly Outfit[] DummyOutfits =
         {
-            new Outfit("Ohne Rüstung", "pants shoes.boots"),
-            new Outfit("Holz", "wood.armor.helmet wood.armor.jacket wood.armor.pants hoodie shoes.boots"),
+            new Outfit("No armor", "pants shoes.boots"),
+            new Outfit("Wood", "wood.armor.helmet wood.armor.jacket wood.armor.pants hoodie shoes.boots"),
             new Outfit("Roadsign", "coffeecan.helmet roadsign.jacket roadsign.kilt roadsign.gloves hoodie pants shoes.boots"),
-            new Outfit("Metall", "metal.facemask metal.plate.torso roadsign.kilt tactical.gloves hoodie pants shoes.boots"),
+            new Outfit("Metal", "metal.facemask metal.plate.torso roadsign.kilt tactical.gloves hoodie pants shoes.boots"),
             new Outfit("Hazmat", "hazmatsuit"),
             new Outfit("Heavy Plate", "heavy.plate.helmet heavy.plate.jacket heavy.plate.pants"),
             DesertMetal, ForestMetal, DesertRoad, ForestRoad, DesertBeast, ForestCamo,
@@ -84,10 +86,7 @@ namespace Oxide.Plugins
             public int Sector;
             public Vector3 Dir;
             public float Speed, Until;
-            public bool Strafe, Pending;      // Pending: a hit waits for its damage number
-            public float HealthBefore;
-            public BasePlayer Shooter;
-            public bool Head;
+            public bool Strafe, Pending;      // Pending: hit, gets healed next frame
         }
 
         private readonly Dictionary<BasePlayer, Target> _targets = new Dictionary<BasePlayer, Target>();
@@ -105,6 +104,7 @@ namespace Oxide.Plugins
             _blocking = LayerMask.GetMask("World", "Construction", "Deployed", "Tree", "Default");
             SpawnAll();
             timer.Every(StepTime, Step);
+            timer.Every(0.5f, StatsTick);
         }
 
         private void OnLobbyWorldBuilt() => SpawnAll();
@@ -112,7 +112,7 @@ namespace Oxide.Plugins
         private void Unload()
         {
             KillAll();
-            foreach (var p in BasePlayer.activePlayerList) CuiHelper.DestroyUi(p, HitUi);
+            foreach (var p in BasePlayer.activePlayerList) UiKit.Hide(p, StatsUi);
         }
 
         private void KillAll()
@@ -264,26 +264,20 @@ namespace Oxide.Plugins
             if (body == null || !_targets.TryGetValue(body, out t)) return null;
             var shooter = info?.InitiatorPlayer;
             if (shooter == null || shooter.IsBot) return true;       // only players hurt targets: no falls, no fire
-            if (!t.Pending)
+            StatsOf(shooter).Hit(info.ProjectileID, info.isHeadshot);
+            if (!t.Runner && !t.Pending)
             {
                 t.Pending = true;
-                t.HealthBefore = body.health;
-                t.Head = false;
-                NextTick(() => Resolve(t));
+                NextTick(() => Restore(t));
             }
-            t.Shooter = shooter;
-            t.Head |= info.isHeadshot;
             return null;
         }
 
-        // after the game has applied armour: show the real damage, make standing targets whole again
-        private void Resolve(Target t)
+        // standing targets are whole again after every hit
+        private void Restore(Target t)
         {
             t.Pending = false;
-            bool dead = t.Body == null || t.Body.IsDestroyed || t.Body.IsDead();
-            float damage = t.HealthBefore - (dead ? 0f : t.Body.health);
-            ShowHit(t.Shooter, damage, t.Head, dead);
-            if (dead || t.Runner) return;
+            if (t.Body == null || t.Body.IsDestroyed) return;
             t.Body.health = ImmortalHealth;
             t.Body.metabolism.bleeding.SetValue(0f);
             foreach (var item in t.Body.inventory.containerWear.itemList) if (item.hasCondition) item.condition = item.maxCondition;
@@ -314,26 +308,114 @@ namespace Oxide.Plugins
 
         private object CanLootEntity(BasePlayer player, LootableCorpse corpse) => corpse != null && corpse.playerSteamID != 0 && corpse.playerSteamID < 10000000 ? (object)false : null;
 
-        // ---------- hit number next to the crosshair ----------
+        // ---------- statistics of the last 5 minutes, top right ----------
 
-        private readonly Dictionary<ulong, int> _hitShown = new Dictionary<ulong, int>();
+        private class Shot { public float Time; public List<int> Ids; public bool Hit, Head; }
 
-        private void ShowHit(BasePlayer player, float damage, bool head, bool kill)
+        private class Stats
         {
-            if (player == null || !player.IsConnected) return;
-            int serial;
-            _hitShown.TryGetValue(player.userID, out serial);
-            _hitShown[player.userID] = ++serial;
-            CuiHelper.DestroyUi(player, HitUi);
-            string text = Mathf.RoundToInt(damage) + (head ? "  KOPF" : "") + (kill ? "  KILL" : "");
-            var ui = new CuiElementContainer();
-            ui.Add(new CuiLabel
+            public readonly Queue<Shot> Shots = new Queue<Shot>();
+            private readonly Dictionary<int, Shot> _byProjectile = new Dictionary<int, Shot>();
+            public string[] Shown;      // what the panel says now, null = no panel
+
+            // one pull of the trigger is one shot, however many pellets it fires
+            public void Fire(List<int> projectiles, float now)
             {
-                Text = { Text = text, FontSize = 20, Font = "robotocondensed-bold.ttf", Align = TextAnchor.MiddleLeft, Color = kill ? "1 0.48 0.1 1" : head ? "1 0.85 0.3 1" : "1 1 1 0.95" },
-                RectTransform = { AnchorMin = "0.52 0.51", AnchorMax = "0.7 0.56" },
-            }, "Hud", HitUi);
-            CuiHelper.AddUi(player, ui);
-            timer.Once(0.9f, () => { int now; if (player != null && _hitShown.TryGetValue(player.userID, out now) && now == serial) CuiHelper.DestroyUi(player, HitUi); });
+                var shot = new Shot { Time = now, Ids = projectiles };
+                Shots.Enqueue(shot);
+                foreach (var id in projectiles) _byProjectile[id] = shot;
+            }
+
+            public void Hit(int projectile, bool head)
+            {
+                Shot shot;
+                if (!_byProjectile.TryGetValue(projectile, out shot)) return;
+                shot.Hit = true;
+                shot.Head |= head;
+            }
+
+            // shots, accuracy (hits per shot), headshots (share of the hits)
+            public string[] Values(float now)
+            {
+                while (Shots.Count > 0 && now - Shots.Peek().Time > StatsWindow)
+                {
+                    var old = Shots.Dequeue();
+                    Shot current;
+                    foreach (var id in old.Ids) if (_byProjectile.TryGetValue(id, out current) && current == old) _byProjectile.Remove(id);
+                }
+                int hits = Shots.Count(s => s.Hit), heads = Shots.Count(s => s.Head);
+                return new[] { Shots.Count.ToString(), Percent(hits, Shots.Count), Percent(heads, hits) };
+            }
+
+            private static string Percent(int part, int whole) => whole == 0 ? "-" : Mathf.RoundToInt(100f * part / whole) + "%";
+        }
+
+        private readonly Dictionary<ulong, Stats> _stats = new Dictionary<ulong, Stats>();
+
+        private Stats StatsOf(BasePlayer player)
+        {
+            Stats stats;
+            if (!_stats.TryGetValue(player.userID, out stats)) _stats[player.userID] = stats = new Stats();
+            return stats;
+        }
+
+        private bool ShowsStats(BasePlayer player) => _ready && !player.IsSleeping() && Vector3.Distance(player.transform.position, _center) < StatsRange;
+
+        private void OnWeaponFired(BaseProjectile weapon, BasePlayer player, ItemModProjectile mod, ProtoBuf.ProjectileShoot shoot)
+        {
+            if (player == null || shoot?.projectiles == null || !ShowsStats(player)) return;
+            StatsOf(player).Fire(shoot.projectiles.Select(x => x.projectileID).ToList(), Time.realtimeSinceStartup);
+        }
+
+        private void OnPlayerDisconnected(BasePlayer player, string reason) => _stats.Remove(player.userID);
+
+        private void StatsTick()
+        {
+            float now = Time.realtimeSinceStartup;
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                var stats = StatsOf(player);
+                if (!ShowsStats(player) || UiKit.PrefsOf(player).NoAimStats)
+                {
+                    if (stats.Shown != null) UiKit.Hide(player, StatsUi);
+                    stats.Shown = null;
+                    continue;
+                }
+                var values = stats.Values(now);
+                if (stats.Shown != null && stats.Shown.SequenceEqual(values)) continue;
+                DrawStats(player, values, stats.Shown);
+                stats.Shown = values;
+            }
+        }
+
+        private static readonly string[] StatNames = { "Shots", "Accuracy", "Headshots" };
+
+        // three columns, 8 px from the corner; later only the changed numbers are sent and fade in, nothing else moves
+        private static void DrawStats(BasePlayer player, string[] values, string[] shown)
+        {
+            const int column = 80, width = column * 3 + 12, height = 72;
+            System.Action<UiKit.Ui, int, bool> number = (ui, i, change) =>
+                ui.Text(ui.Root, 6 + i * column, 24, column, 26, values[i], 22, UiKit.White, TextAnchor.MiddleCenter, UiKit.Strong, ui.Root + ".value" + i, change ? 0.25f : 0f, change);
+            if (shown == null)
+                UiKit.Panel(player, StatsUi, "Hud", 1f, 1f, -8, -8, width, height, false, ui =>
+                {
+                    ui.Text(ui.Root, 0, 7, width, 16, "Last 5 minutes", 11, ui.T.Muted, TextAnchor.MiddleCenter);
+                    for (int i = 0; i < StatNames.Length; i++)
+                    {
+                        number(ui, i, false);
+                        ui.Text(ui.Root, 6 + i * column, 49, column, 16, StatNames[i], 11, ui.T.Muted, TextAnchor.MiddleCenter);
+                        if (i > 0) ui.Panel(ui.Root, 6 + i * column, 30, 1, 30, ui.T.Line);
+                    }
+                });
+            else
+                UiKit.Patch(player, StatsUi, ui => { for (int i = 0; i < values.Length; i++) if (shown[i] != values[i]) number(ui, i, true); });
+        }
+
+        private void OnUiPreview(BasePlayer bot, System.Action<string> snap)
+        {
+            DrawStats(bot, new[] { "-", "-", "-" }, null);
+            DrawStats(bot, new[] { "128", "64%", "31%" }, new[] { "-", "-", "-" });
+            snap("hud-stats");
         }
 
         // RCON self-check: everybody stands on ground, wears the whole outfit and has armour values; run it twice to see the runners move
@@ -341,6 +423,12 @@ namespace Oxide.Plugins
         private void CmdCheck(ConsoleSystem.Arg arg)
         {
             if (arg.Connection != null) return;
+            // 4 shots (one a shotgun with two pellets on target), 3 hit, 1 of them a headshot; the first shot is too old later on
+            var s = new Stats();
+            s.Fire(new List<int> { 1 }, 0f); s.Fire(new List<int> { 2, 3 }, 100f); s.Fire(new List<int> { 4 }, 100f); s.Fire(new List<int> { 5 }, 100f);
+            s.Hit(1, false); s.Hit(2, false); s.Hit(3, false); s.Hit(4, true); s.Hit(99, true);
+            string early = string.Join(" ", s.Values(200f)), late = string.Join(" ", s.Values(350f)), empty = string.Join(" ", s.Values(999f));
+            Puts("stats " + (early == "4 75% 33%" && late == "3 67% 50%" && empty == "0 - -" ? "ok" : "WRONG: " + early + " | " + late + " | " + empty));
             foreach (var o in RunnerOutfits.SelectMany(x => x).Concat(DummyOutfits).Distinct())
                 foreach (var entry in o.Items.Split(' ')) if (ItemManager.FindItemDefinition(entry.Split(':')[0]) == null) Puts("unknown item " + entry + " in " + o.Name);
             foreach (var t in _targets.Values)
@@ -366,7 +454,8 @@ namespace Oxide.Plugins
             timer.Repeat(0.5f, 19, () => { foreach (var s in start) if (s.Key.Body != null && !s.Key.Body.IsDestroyed) { float m, now = Vector3.Distance(s.Value, s.Key.Body.transform.position); far.TryGetValue(s.Key, out m); far[s.Key] = Mathf.Max(m, now); } });
             timer.Once(10.5f, () => Puts("runners moved, farthest from start in 10 s: " + string.Join(" ", far.Values.Select(v => v.ToString("0")))));
             var runner = _targets.Values.FirstOrDefault(x => x.Runner);
-            if (runner != null) { int count = _targets.Count; runner.Body.Die(); timer.Once(RespawnDelay + 1f, () => Puts("runner killed and replaced: " + (_targets.Count == count) + ", old body gone " + (runner.Body == null || runner.Body.IsDestroyed))); }
+            if (runner != null) { int count = _targets.Count; runner.Body.Die(); timer.Once(RespawnDelay + 1f, () => Puts("runner killed and replaced: " + (_targets.Count == count) + ", old body gone " + (runner.Body == null || runner.Body.IsDestroyed)));
+                timer.Once(CorpseTime + 2f, () => Puts("loot left on the ground: " + BaseNetworkable.serverEntities.OfType<BaseEntity>().Count(e => (e is DroppedItem || e is DroppedItemContainer || e is PlayerCorpse) && Vector3.Distance(e.transform.position, _center) < 100f))); }
         }
     }
 }

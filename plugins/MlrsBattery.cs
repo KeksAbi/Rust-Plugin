@@ -99,7 +99,7 @@ namespace Oxide.Plugins
         [ChatCommand("mlrs")]
         private void CmdMlrs(BasePlayer player, string command, string[] args)
         {
-            if (!player.IsAdmin) { SendReply(player, "Nur für Admins."); return; }
+            if (!player.IsAdmin) { SendReply(player, "Admins only."); return; }
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             switch (sub)
             {
@@ -119,22 +119,22 @@ namespace Oxide.Plugins
         private void Usage(BasePlayer player)
         {
             SendReply(player,
-                "<color=#ffd966>/mlrs spawn [1-" + MaxCount + "]</color>  Trucks nebeneinander vor dir (Standard " + DefaultCount + ", merkt sich die Zahl)\n" +
-                "<color=#ffd966>/mlrs load [Anzahl]</color>  Raketen in alle Trucks, bis " + MaxRockets + " (ohne Zahl: " + MaxRockets + ")\n" +
-                "<color=#ffd966>/mlrs pos [G4 | x z]</color>  Ziel für alle, ohne Angabe: deine Position\n" +
-                "<color=#ffd966>/mlrs start</color>  feuern, Truck nach Truck\n" +
-                "<color=#ffd966>/mlrs start sync</color>  alle gleichzeitig\n" +
-                "<color=#ffd966>/mlrs battery [Anzahl | off]</color>  danach feuert /mlrs start in Gruppen: so viele gleichzeitig, dann die nächsten\n" +
-                "<color=#ffd966>/mlrs battery cd [ms]</color>  in einer Gruppe startet jeder Truck zufällig 0 bis ms nach dem vorigen (0 = aus)\n" +
-                "<color=#ffd966>/mlrs stop</color>  Feuer stoppen, Raketen bleiben drin\n" +
-                "<color=#ffd966>/mlrs tppos | tptruck</color>  zum Ziel oder zu den Trucks teleportieren\n" +
-                "<color=#ffd966>/mlrs delete</color>  alle Trucks löschen\n" +
-                "Raketen einlegen oder Ziel im Truck setzen gilt für alle. Feuern im Truck startet die Reihe.");
+                "<color=#ffd966>/mlrs spawn [1-" + MaxCount + "]</color>  trucks side by side in front of you (default " + DefaultCount + ", remembers the number)\n" +
+                "<color=#ffd966>/mlrs load [amount]</color>  rockets into all trucks, up to " + MaxRockets + " (no number: " + MaxRockets + ")\n" +
+                "<color=#ffd966>/mlrs pos [G4 | x z]</color>  target for all, nothing given: your position\n" +
+                "<color=#ffd966>/mlrs start</color>  fire, truck by truck\n" +
+                "<color=#ffd966>/mlrs start sync</color>  all at once\n" +
+                "<color=#ffd966>/mlrs battery [amount | off]</color>  /mlrs start then fires in groups: that many at once, then the next ones\n" +
+                "<color=#ffd966>/mlrs battery cd [ms]</color>  within a group every truck starts randomly 0 to ms after the previous one (0 = off)\n" +
+                "<color=#ffd966>/mlrs stop</color>  stop firing, rockets stay loaded\n" +
+                "<color=#ffd966>/mlrs tppos | tptruck</color>  teleport to the target or to the trucks\n" +
+                "<color=#ffd966>/mlrs delete</color>  delete all trucks\n" +
+                "Loading rockets or setting the target in one truck counts for all. Firing in a truck starts the row.");
         }
 
         private void Spawn(BasePlayer player, string countArg)
         {
-            if (_prefab == null) { SendReply(player, "MLRS-Prefab nicht gefunden."); return; }
+            if (_prefab == null) { SendReply(player, "MLRS prefab not found."); return; }
             int count;
             if (countArg == null || !int.TryParse(countArg, out count))
                 count = _counts.ContainsKey(player.userID) ? _counts[player.userID] : DefaultCount;
@@ -179,8 +179,8 @@ namespace Oxide.Plugins
                 }
                 if (b.Trucks.Count > 0) { b.Target = b.Trucks[0].UserTargetHitPos; b.Ammo = AmmoOf(b.Trucks[0]); }
             });
-            SendReply(player, b.Trucks.Count + " MLRS gespawnt" + (skipped > 0 ? ", " + skipped + " Plätze ohne Boden übersprungen" : "") +
-                ". Raketen: /mlrs load oder in einen Truck legen. Ziel: /mlrs pos G4.");
+            SendReply(player, b.Trucks.Count + " MLRS spawned" + (skipped > 0 ? ", " + skipped + " spots without ground skipped" : "") +
+                ". Rockets: /mlrs load or put them into a truck. Target: /mlrs pos G4.");
         }
 
         // the battery shows on the map like a shop with a yellow circle until its last truck is gone
@@ -189,7 +189,7 @@ namespace Oxide.Plugins
             var shop = GameManager.server.CreateEntity("assets/prefabs/deployable/vendingmachine/vending_mapmarker.prefab", at) as VendingMachineMapMarker;
             if (shop != null)
             {
-                shop.markerShopName = "MLRS Batterie (" + count + " Trucks)";
+                shop.markerShopName = "MLRS battery (" + count + " Trucks)";
                 shop.enableSaving = false;
                 shop.Spawn();
                 b.Markers.Add(shop);
@@ -283,18 +283,18 @@ namespace Oxide.Plugins
         {
             var b = Mine(player);
             if (b == null) return;
-            if (b.Mode != Mode.Idle) { SendReply(player, "Die Trucks feuern gerade."); return; }
+            if (b.Mode != Mode.Idle) { SendReply(player, "The trucks are firing right now."); return; }
             int n;
             if (countArg == null || !int.TryParse(countArg, out n)) n = int.MaxValue;
             int set = SetAmmoAll(b, Mathf.Max(0, n), null);
-            SendReply(player, set + " Raketen in jedem der " + b.Trucks.Count + " Trucks.");
+            SendReply(player, set + " rockets in each of the " + b.Trucks.Count + " trucks.");
         }
 
         private void Pos(BasePlayer player, string[] args)
         {
             var b = Mine(player);
             if (b == null) return;
-            if (b.Mode != Mode.Idle) { SendReply(player, "Die Trucks feuern gerade."); return; }
+            if (b.Mode != Mode.Idle) { SendReply(player, "The trucks are firing right now."); return; }
             Vector3 target;
             string label;
             float x, z;
@@ -306,20 +306,20 @@ namespace Oxide.Plugins
             else if (args.Length >= 2)
             {
                 var grid = MapHelper.StringToPosition(args[1]);
-                if (!grid.HasValue) { SendReply(player, "Unbekanntes Feld: " + args[1] + " (z. B. G4)."); return; }
+                if (!grid.HasValue) { SendReply(player, "Unknown grid: " + args[1] + " (e.g. G4)."); return; }
                 target = grid.Value;
                 label = args[1].ToUpperInvariant();
             }
             else
             {
                 target = player.transform.position;
-                label = "deine Position (" + MapHelper.PositionToString(target) + ")";
+                label = "your position (" + MapHelper.PositionToString(target) + ")";
             }
             SetTargetAll(b, target, null);
             float near = float.MaxValue;
             foreach (var t in b.Trucks) near = Mathf.Min(near, Dist2D(t.transform.position, target));
-            SendReply(player, "Ziel für alle " + b.Trucks.Count + " Trucks: " + label +
-                (near < b.Trucks[0].minRange ? ". <color=#ff8040>Achtung: unter " + b.Trucks[0].minRange.ToString("0") + " m, so nah schießt der MLRS nicht.</color>" : "."));
+            SendReply(player, "Target for all " + b.Trucks.Count + " trucks: " + label +
+                (near < b.Trucks[0].minRange ? ". <color=#ff8040>Warning: below " + b.Trucks[0].minRange.ToString("0") + " m, the MLRS cannot fire that close.</color>" : "."));
         }
 
         // /mlrs battery [n | off] and /mlrs battery cd [ms]: settings only, /mlrs start fires
@@ -333,29 +333,29 @@ namespace Oxide.Plugins
             int n;
             if (a1 == "cd")
             {
-                if (args.Length < 3 || !int.TryParse(args[2], out n)) { SendReply(player, "Benutzung: /mlrs battery cd 0-" + MaxCd + " (ms)"); return; }
+                if (args.Length < 3 || !int.TryParse(args[2], out n)) { SendReply(player, "Usage: /mlrs battery cd 0-" + MaxCd + " (ms)"); return; }
                 cd = Mathf.Clamp(n, 0, MaxCd);
             }
             else if (a1 == "off" || a1 == "aus") size = 0;
             else if (a1 != null)
             {
-                if (!int.TryParse(a1, out n)) { SendReply(player, "Benutzung: /mlrs battery Anzahl | off | cd ms"); return; }
+                if (!int.TryParse(a1, out n)) { SendReply(player, "Usage: /mlrs battery amount | off | cd ms"); return; }
                 size = Mathf.Clamp(n, 0, MaxCount);
             }
             _groupSizes[id] = size;
             _cds[id] = cd;
             Battery b;
             if (_batteries.TryGetValue(id, out b)) { b.GroupSize = size; b.CdMs = cd; }
-            SendReply(player, (size > 0 ? "Battery: " + size + " Trucks gleichzeitig" : "Battery aus: Truck nach Truck") +
-                ", Verzögerung " + (cd > 0 ? "zufällig 0-" + cd + " ms" : "aus") + ". Feuern: /mlrs start");
+            SendReply(player, (size > 0 ? "Battery: " + size + " trucks at once" : "Battery off: truck by truck") +
+                ", delay " + (cd > 0 ? "random 0-" + cd + " ms" : "off") + ". Fire: /mlrs start");
         }
 
         private void Start(BasePlayer player, bool all)
         {
             var b = Mine(player);
             if (b == null) return;
-            if (b.Mode != Mode.Idle) { SendReply(player, "Läuft schon. /mlrs stop"); return; }
-            if (b.Ammo <= 0) { SendReply(player, "Keine Raketen drin: /mlrs load."); return; }
+            if (b.Mode != Mode.Idle) { SendReply(player, "Already running. /mlrs stop"); return; }
+            if (b.Ammo <= 0) { SendReply(player, "No rockets loaded: /mlrs load."); return; }
             var mode = all ? Mode.Sync : b.GroupSize > 0 ? Mode.Groups : Mode.Sequence;
             b.Owner = player;
             b.Mode = mode;
@@ -363,9 +363,9 @@ namespace Oxide.Plugins
             b.Waiting.Clear();
             b.NextAt = 0f;
             b.Started.Clear();
-            SendReply(player, mode == Mode.Sync ? "Alle " + b.Trucks.Count + " Trucks feuern gleichzeitig." :
-                mode == Mode.Groups ? "Feuer in Gruppen zu " + b.GroupSize + ", " + b.Trucks.Count + " Trucks." :
-                "Feuer: Truck nach Truck, " + b.Trucks.Count + " Trucks.");
+            SendReply(player, mode == Mode.Sync ? "All " + b.Trucks.Count + " trucks fire at once." :
+                mode == Mode.Groups ? "Firing in groups of " + b.GroupSize + ", " + b.Trucks.Count + " trucks." :
+                "Firing: truck by truck, " + b.Trucks.Count + " trucks.");
         }
 
         // stops every truck; rockets not yet fired stay, and all trucks get the same count again for the next start
@@ -385,7 +385,7 @@ namespace Oxide.Plugins
             b.Waiting.Clear();
             b.NextAt = 0f;
             SetAmmoAll(b, left, null);
-            SendReply(player, "Gestoppt. " + b.Trucks.Count + " Trucks mit je " + left + " Raketen.");
+            SendReply(player, "Stopped. " + b.Trucks.Count + " trucks with " + left + " rockets each.");
         }
 
         private void TpPos(BasePlayer player)
@@ -393,12 +393,12 @@ namespace Oxide.Plugins
             Battery b;
             Vector3 target;
             if (_batteries.TryGetValue(player.userID, out b) && b.Target != Vector3.zero) target = b.Target;
-            else if (!_lastTarget.TryGetValue(player.userID, out target)) { SendReply(player, "Noch kein Ziel. /mlrs pos"); return; }
+            else if (!_lastTarget.TryGetValue(player.userID, out target)) { SendReply(player, "No target yet. /mlrs pos"); return; }
             Vector3 ground;
             if (!Ground(target, out ground))
                 ground = new Vector3(target.x, Mathf.Max(TerrainMeta.HeightMap.GetHeight(target), TerrainMeta.WaterMap.GetHeight(target)) + 0.5f, target.z);
             player.Teleport(ground + Vector3.up);
-            SendReply(player, "Am Ziel (" + MapHelper.PositionToString(ground) + ").");
+            SendReply(player, "At the target (" + MapHelper.PositionToString(ground) + ").");
         }
 
         // behind the first truck
@@ -410,7 +410,7 @@ namespace Oxide.Plugins
             Vector3 ground;
             if (!Ground(t.transform.position - t.transform.forward * 8f, out ground)) ground = t.transform.position + Vector3.up * 4f;
             player.Teleport(ground + Vector3.up);
-            SendReply(player, "Bei den Trucks (" + b.Trucks.Count + ").");
+            SendReply(player, "At the trucks (" + b.Trucks.Count + ").");
         }
 
         private void Delete(BasePlayer player)
@@ -420,7 +420,7 @@ namespace Oxide.Plugins
             int n = b.Trucks.Count;
             Remove(b);
             _batteries.Remove(player.userID);
-            SendReply(player, n + " MLRS gelöscht.");
+            SendReply(player, n + " MLRS deleted.");
         }
 
         private Battery Mine(BasePlayer player)
@@ -431,7 +431,7 @@ namespace Oxide.Plugins
                 b.Trucks.RemoveAll(t => t == null || t.IsDestroyed);
                 if (b.Trucks.Count > 0) return b;
             }
-            SendReply(player, "Du hast keine MLRS. /mlrs spawn");
+            SendReply(player, "You have no MLRS. /mlrs spawn");
             return null;
         }
 
@@ -468,7 +468,7 @@ namespace Oxide.Plugins
                 b.Started.Add(t);
                 b.Trucks.Remove(t);
                 b.Trucks.Insert(0, t);   // the clicked truck goes first
-                if (b.Owner != null) SendReply(b.Owner, "Feuer: Truck nach Truck, " + b.Trucks.Count + " Trucks.");
+                if (b.Owner != null) SendReply(b.Owner, "Firing: truck by truck, " + b.Trucks.Count + " trucks.");
                 return;
             }
             foreach (var t in b.Trucks)
@@ -535,7 +535,7 @@ namespace Oxide.Plugins
             {
                 b.Mode = Mode.Idle;
                 b.Ammo = 0;
-                if (b.Owner != null) SendReply(b.Owner, "MLRS fertig, alle Raketen raus.");
+                if (b.Owner != null) SendReply(b.Owner, "MLRS done, all rockets fired.");
             }
         }
 

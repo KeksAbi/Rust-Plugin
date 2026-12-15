@@ -1,9 +1,9 @@
+// Requires: UiKit
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using HarmonyLib;
 using Oxide.Core;
-using Oxide.Game.Rust.Cui;
 using UnityEngine;
 
 namespace Oxide.Plugins
@@ -70,26 +70,39 @@ namespace Oxide.Plugins
             // workbench level 3 for buffed players: the game derives crafting, research and the
             // client's workbench flags from this one getter
             _instance = this;
+            _tunnelFriends = Interface.Oxide.DataFileSystem.ReadObject<HashSet<ulong>>("AdminChatCommands_TunnelFriends") ?? new HashSet<ulong>();
             _harmony = new Harmony(HarmonyId);
             _harmony.Patch(AccessTools.PropertyGetter(typeof(BasePlayer), "currentCraftLevel"),
                 postfix: new HarmonyMethod(typeof(AdminChatCommands), nameof(CraftLevelPostfix)));
 
             // Steam rejects tickets with NetworkIdentityFailure when a friend joins over the
-            // Tailscale IP instead of the public IP. Accept that one error for Tailscale peers only.
+            // Tailscale IP instead of the public IP. Accept that one error for Tailscale peers and for
+            // players from the playit tunnel. Admins from the tunnel stay out, because a stolen ticket would carry their rights;
+            // only the Steam IDs in data/AdminChatCommands_TunnelFriends.json are let in anyway.
             _harmony.Patch(AccessTools.Method(typeof(Auth_Steam), "ValidateConnecting"),
                 prefix: new HarmonyMethod(typeof(AdminChatCommands), nameof(SteamAuthPrefix)));
         }
 
         private static readonly System.Reflection.FieldInfo AuthWaitingList = AccessTools.Field(typeof(Auth_Steam), "waitingList");
 
+        private static HashSet<ulong> _tunnelFriends = new HashSet<ulong>();
+
         private static void SteamAuthPrefix(ulong steamid, ref AuthResponse response)
         {
             if (response != AuthResponse.NetworkIdentityFailure) return;
             var waiting = AuthWaitingList?.GetValue(null) as List<Network.Connection>;
             var connection = waiting?.Find(c => c.userid == steamid);
-            if (connection == null || !IsTailscaleAddress(connection.ipaddress)) return;
-            Debug.LogWarning($"[AdminChatCommands] Steam NetworkIdentityFailure for {steamid} from Tailscale {connection.ipaddress} - accepted");
+            if (connection == null) return;
+            if (!AcceptsMismatch(steamid, connection.ipaddress)) return;
+            Debug.LogWarning($"[AdminChatCommands] Steam NetworkIdentityFailure for {steamid} from {connection.ipaddress} - accepted");
             response = AuthResponse.OK;
+        }
+
+        private static bool AcceptsMismatch(ulong steamid, string address)
+        {
+            if (IsTailscaleAddress(address)) return true;
+            if (!(address ?? "").StartsWith("127.")) return false;      // the playit agent on this PC hands every tunnel player a 127.x address
+            return _tunnelFriends.Contains(steamid) || !(ServerUsers.Is(steamid, ServerUsers.UserGroup.Owner) || ServerUsers.Is(steamid, ServerUsers.UserGroup.Moderator));
         }
 
         // Tailscale hands out addresses from 100.64.0.0/10
@@ -106,7 +119,7 @@ namespace Oxide.Plugins
             if (_harmony != null) _harmony.UnpatchAll(HarmonyId);
             SaveBuildStates();
             foreach (var boost in UnityEngine.Object.FindObjectsOfType<VehicleSpeedBoost>()) UnityEngine.Object.Destroy(boost);
-            foreach (var player in BasePlayer.activePlayerList) CuiHelper.DestroyUi(player, MenuUi);
+            foreach (var player in BasePlayer.activePlayerList) CloseMenu(player);
             _instance = null;
         }
 
@@ -142,7 +155,6 @@ namespace Oxide.Plugins
             _godPlayers.Remove(id);
             _speed.Remove(id);
             _keep.Remove(id);
-            _menuOpen.Remove(id);
             _rambo.Remove(id);
         }
 
@@ -198,7 +210,7 @@ namespace Oxide.Plugins
         {
             if (player == null) return false;
             if (player.IsAdmin) return true;
-            SendReply(player, "Nur für Admins.");
+            SendReply(player, "Admins only.");
             return false;
         }
 
@@ -208,12 +220,12 @@ namespace Oxide.Plugins
             if (player != null && _lobbyBuffs.TryGetValue(player.userID, out forced))
             {
                 if (forced) return true;
-                SendReply(player, "Hier nicht: Buffs gibt es nur in Bau-Räumen der Lobby.");
+                SendReply(player, "Not here: buffs are only available in the lobby build rooms.");
                 return false;
             }
             if (!IsAllowed(player)) return false;
             if (HasBuffs(player)) return true;
-            SendReply(player, "Du spielst legit. Mit /creative schaltest du die Admin-Buffs wieder an.");
+            SendReply(player, "You are playing legit. Use /creative to turn the admin buffs back on.");
             return false;
         }
 
@@ -229,6 +241,8 @@ namespace Oxide.Plugins
         {
             if (!IsAllowed(player)) return;
             string topic = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            // German topic names still work, English ones are shown
+            topic = topic == "spieler" ? "player" : topic == "bauen" ? "build" : topic == "natur" ? "nature" : topic;
             var names = new List<string>();
             var pick = new List<string[]>();
             foreach (var t in HelpTopics)
@@ -238,61 +252,61 @@ namespace Oxide.Plugins
             }
             if (pick.Count == 0)
             {
-                SendReply(player, "Kein Thema '" + topic + "'. Themen: " + string.Join(", ", names.ToArray()));
+                SendReply(player, "No topic '" + topic + "'. Topics: " + string.Join(", ", names.ToArray()));
                 return;
             }
             if (topic == "")
             {
-                string mode = HasBuffs(player) ? "<color=#7ed957>Creative AN</color>" : "<color=#ff6b6b>Legit</color>";
-                SendReply(player, "<size=16><color=#ffb400>Admin-Befehle</color></size>   Modus: " + mode + "\n" +
-                    "<color=#9a9a9a>Nur ein Thema: /help " + string.Join(" | ", names.ToArray()) + "</color>");
+                string mode = HasBuffs(player) ? "<color=#7ed957>Creative ON</color>" : "<color=#ff6b6b>Legit</color>";
+                SendReply(player, "<size=16><color=#ffb400>Admin commands</color></size>   Mode: " + mode + "\n" +
+                    "<color=#9a9a9a>One topic only: /help " + string.Join(" | ", names.ToArray()) + "</color>");
             }
             // one message per topic: one long chat message gets cut off by the client
             foreach (var t in pick) SendReply(player, HelpText(t));
-            if (topic == "") SendReply(player, "<size=11><color=#9a9a9a>Im Creative automatisch: Insta-Craft, gratis Craften und Bauen, keine Workbench, unendlich Munition</color></size>");
+            if (topic == "") SendReply(player, "<size=11><color=#9a9a9a>Automatic in creative: instant craft, free crafting and building, no workbench, infinite ammo</color></size>");
         }
 
         // topic name, title, then command/text pairs
         private static readonly string[][] HelpTopics =
         {
-            new[] { "spieler", "Spieler",
-                "/creative", "Admin-Buffs an/aus (legit spielen)",
-                "/noclip", "fliegen an/aus",
-                "/god", "God Mode an/aus",
-                "/heal", "Leben, Essen, Wasser voll",
-                "/speed 0.1-10", "Fahrzeug-Tempo, 1 = normal",
-                "/rambo [real|hv|pyro|off]", "jeder Schuss eine Rakete, Sprengstoff ohne Ende",
-                "/unlockall", "alle Blueprints freischalten",
-                "Map-Marker", "Teleport dorthin" },
-            new[] { "bauen", "Bauen",
-                "/menu", "Bau-Menü (oder Mausrad-Klick mit Hammer/Bauplan)",
-                "Hammer + R", "Bauteil vor dir entfernen",
-                "/farbe", "Container-Teile in einer Farbe",
-                "/merge", "eigene Bauteile (40 m) zu einem Gebäude verbinden",
-                "/clear [Radius]", "alles im Umkreis löschen (Standard 80 Foundations)",
-                "/clear Art [Radius]", "nur walls, floors, foundations, doors oder deployables",
-                "/clear except", "Foundations wählen, die bleiben, dann /clear confirm" },
-            new[] { "base", "Basen speichern und laden (Base Manager)",
-                "/base", "Menü: Basen, Phasen, Kosten, Raid-Rechner",
-                "/base start Name", "mitschreiben: bauen, upgraden, abreißen",
-                "/base save [Name]", "laufende Phase speichern, nächste startet",
-                "/base save finish", "letzte Phase speichern, Base fertig",
-                "/base area", "Bereich mit dem Hammer wählen, als Phase speichern",
-                "/base load Name [Phase]", "Werkzeug mit Vorschau, Linksklick baut",
-                "/base next | prev | complete", "beim Bauen: Phase vor, zurück, alles",
-                "/base speed | fake | real", "Teile pro Sekunde, Farb-Modus, echte Materialien",
-                "/base delete Name | list", "löschen, alle zeigen (max. 10)",
-                "/base snap | lock | tol", "mit Werkzeug: besten Platz, Vorschau festhalten, Toleranz",
-                "/base stop | desc Text", "nicht mehr mitschreiben, Beschreibung setzen",
-                "Mausrad-Klick", "mit Werkzeug: Modus, drehen, schieben, Snap" },
-            new[] { "natur", "Natur (Lorax)",
-                "/lorax Was [1-500]", "nodes, trees, farm, animals oder all schneller",
-                "/lorax off | status | list", "normal, Werte, Spawn-Gruppen" },
+            new[] { "player", "Player",
+                "/creative", "admin buffs on/off (play legit)",
+                "/noclip", "fly on/off",
+                "/god", "god mode on/off",
+                "/heal", "full health, food, water",
+                "/speed 0.1-10", "vehicle speed, 1 = normal",
+                "/rambo [real|hv|pyro|off]", "every shot a rocket, endless explosives",
+                "/unlockall", "unlock all blueprints",
+                "Map marker", "teleport there" },
+            new[] { "build", "Build",
+                "/menu", "build menu (or middle-click with hammer/building plan)",
+                "Hammer + R", "remove the piece in front of you",
+                "/color", "container pieces in one color",
+                "/merge", "join your own pieces (40 m) into one building",
+                "/clear [radius]", "delete everything around you (default 80 foundations)",
+                "/clear type [radius]", "only walls, floors, foundations, doors or deployables",
+                "/clear except", "pick foundations to keep, then /clear confirm" },
+            new[] { "base", "Save and load bases (Base Manager)",
+                "/base", "menu: bases, phases, costs, raid calculator",
+                "/base start name", "record: build, upgrade, demolish",
+                "/base save [name]", "save current phase, next one starts",
+                "/base save finish", "save last phase, base done",
+                "/base area", "pick an area with the hammer, save as phase",
+                "/base load name [phase]", "tool with preview, left-click builds",
+                "/base next | prev | complete", "while building: next phase, previous, all",
+                "/base speed | fake | real", "pieces per second, color mode, real materials",
+                "/base delete name | list", "delete, show all (max. 10)",
+                "/base snap | lock | tol", "with tool: best spot, freeze preview, tolerance",
+                "/base stop | desc text", "stop recording, set description",
+                "Middle-click", "with tool: mode, rotate, move, snap" },
+            new[] { "nature", "Nature (Lorax)",
+                "/lorax what [1-500]", "nodes, trees, farm, animals or all faster",
+                "/lorax off | status | list", "normal, values, spawn groups" },
             new[] { "server", "Server",
-                "/time hh:mm", "Uhrzeit setzen",
-                "/save", "sofort speichern",
-                "/giveadmin Name", "Admin vergeben (Name, Link oder ID)",
-                "/adminlist", "alle Admins" },
+                "/time hh:mm", "set the time of day",
+                "/save", "save now",
+                "/giveadmin name", "grant admin (name, link or ID)",
+                "/adminlist", "all admins" },
         };
 
         private static string HelpText(string[] topic)
@@ -314,8 +328,8 @@ namespace Oxide.Plugins
             if (nowLegit) { _godPlayers.Remove(id); _speed.Remove(id); }
             ApplyMode(player);
             SendReply(player, nowLegit
-                ? "Legit-Modus: Creative und Admin-Buffs AUS. Noclip ggf. mit /noclip vorher ausschalten."
-                : "Creative-Modus: Admin-Buffs AN.");
+                ? "Legit mode: creative and admin buffs OFF. Turn off noclip with /noclip first if needed."
+                : "Creative mode: admin buffs ON.");
         }
 
         [ChatCommand("noclip")]
@@ -333,7 +347,7 @@ namespace Oxide.Plugins
             ulong id = player.userID;
             bool on = _godPlayers.Add(id);
             if (!on) _godPlayers.Remove(id);
-            SendReply(player, on ? "God Mode AN" : "God Mode AUS");
+            SendReply(player, on ? "God mode ON" : "God mode OFF");
         }
 
         [ChatCommand("heal")]
@@ -346,7 +360,7 @@ namespace Oxide.Plugins
             player.metabolism.bleeding.SetValue(0f);
             player.metabolism.radiation_poison.SetValue(0f);
             player.SendNetworkUpdateImmediate();
-            SendReply(player, "Geheilt.");
+            SendReply(player, "Healed.");
         }
 
         [ChatCommand("unlockall")]
@@ -354,7 +368,7 @@ namespace Oxide.Plugins
         {
             if (!IsBuffAllowed(player)) return;
             player.blueprints.UnlockAll();
-            SendReply(player, "Alle Blueprints freigeschaltet.");
+            SendReply(player, "All blueprints unlocked.");
         }
 
         [ChatCommand("time")]
@@ -367,12 +381,12 @@ namespace Oxide.Plugins
             int minutes = match.Success && match.Groups[2].Success ? int.Parse(match.Groups[2].Value) : 0;
             if (hours < 0 || hours > 24 || minutes > 59 || (hours == 24 && minutes > 0))
             {
-                SendReply(player, "Benutzung: /time [0:00 bis 24:00], z. B. /time 10:00");
+                SendReply(player, "Usage: /time [0:00 to 24:00], e.g. /time 10:00");
                 return;
             }
             float time = (hours % 24) + minutes / 60f;
             ConsoleSystem.Run(ConsoleSystem.Option.Server.Quiet(), "env.time", time.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            SendReply(player, string.Format("Uhrzeit auf {0:00}:{1:00} gesetzt.", hours, minutes));
+            SendReply(player, string.Format("Time set to {0:00}:{1:00}.", hours, minutes));
         }
 
         [ChatCommand("save")]
@@ -380,7 +394,7 @@ namespace Oxide.Plugins
         {
             if (!IsAllowed(player)) return;
             ConsoleSystem.Run(ConsoleSystem.Option.Server, "server.save");
-            SendReply(player, "Server gespeichert.");
+            SendReply(player, "Server saved.");
             Puts(string.Format("{0} saved the server", player.displayName));
         }
 
@@ -402,21 +416,21 @@ namespace Oxide.Plugins
             if (sub == "except")
             {
                 _keep[player.userID] = new HashSet<BuildingBlock>();
-                SendReply(player, "Schlag mit dem Hammer auf die Foundations, die bleiben sollen (nochmal = abwählen). " +
-                    "Dann /clear confirm [Radius] löscht alles andere, /clear cancel bricht ab.");
+                SendReply(player, "Hit the foundations you want to keep with the hammer (again = deselect). " +
+                    "Then /clear confirm [radius] deletes everything else, /clear cancel aborts.");
                 return;
             }
             if (sub == "cancel")
             {
-                SendReply(player, _keep.Remove(player.userID) ? "Auswahl verworfen." : "Keine Auswahl aktiv.");
+                SendReply(player, _keep.Remove(player.userID) ? "Selection discarded." : "No selection active.");
                 return;
             }
             HashSet<BuildingBlock> keep = null;
             if (sub == "confirm")
             {
-                if (!_keep.TryGetValue(player.userID, out keep)) { SendReply(player, "Erst /clear except und Foundations mit dem Hammer wählen."); return; }
+                if (!_keep.TryGetValue(player.userID, out keep)) { SendReply(player, "First use /clear except and pick foundations with the hammer."); return; }
                 keep.RemoveWhere(b => b == null || b.IsDestroyed);
-                if (keep.Count == 0) { SendReply(player, "Keine Foundation gewählt. Schlag mit dem Hammer drauf oder /clear cancel."); return; }
+                if (keep.Count == 0) { SendReply(player, "No foundation selected. Hit one with the hammer or use /clear cancel."); return; }
                 args = args.Length > 1 ? new[] { args[1] } : new string[0];
             }
             // optional kind first: only walls, floors, foundations, doors or deployables
@@ -425,9 +439,9 @@ namespace Oxide.Plugins
             int radius = DefaultClearRadius;
             if (args.Length > 1 || (args.Length == 1 && (!int.TryParse(args[0], out radius) || radius < 1 || radius > MaxClearRadius)))
             {
-                SendReply(player, "Benutzung: /clear [Art] [Radius in Foundations, 1-" + MaxClearRadius + ", Standard " + DefaultClearRadius + "]\n" +
-                    "Art: walls, floors, foundations, doors, deployables (ohne Art = alles)\n" +
-                    "/clear except = Foundations wählen, die bleiben; /clear confirm [Radius] = alles andere löschen");
+                SendReply(player, "Usage: /clear [type] [radius in foundations, 1-" + MaxClearRadius + ", default " + DefaultClearRadius + "]\n" +
+                    "Type: walls, floors, foundations, doors, deployables (no type = everything)\n" +
+                    "/clear except = pick foundations to keep; /clear confirm [radius] = delete everything else");
                 return;
             }
             // Vis has a fixed collider buffer that a 240 m radius can overflow, so scan every entity by distance
@@ -451,7 +465,7 @@ namespace Oxide.Plugins
                 entity.Kill(BaseNetworkable.DestroyMode.None);
                 removed++;
             }
-            SendReply(player, string.Format("{0} Bauteile und Gebäude-Objekte im Umkreis von {1} Foundations ({2:0} m) entfernt.", removed, radius, radius * FoundationSize));
+            SendReply(player, string.Format("Removed {0} building parts and building objects within {1} foundations ({2:0} m).", removed, radius, radius * FoundationSize));
             Puts(string.Format("{0} cleared {1} entities in {2} m", player.displayName, removed, radius * FoundationSize));
         }
 
@@ -506,7 +520,7 @@ namespace Oxide.Plugins
                 if (hit == null || !IsFoundation(hit)) return null;
                 bool picked = sym.Pick.Add(hit);
                 if (!picked) sym.Pick.Remove(hit);
-                SendReply(player, (picked ? "Muster: " : "Abgewählt: ") + sym.Pick.Count + " Foundations. Fertig: /menu, MUSTER FERTIG.");
+                SendReply(player, (picked ? "Pattern: " : "Deselected: ") + sym.Pick.Count + " foundations. Then press Finish pattern in the menu.");
                 DrawPick(player, sym.Pick, KeepMarkInterval + 0.1f);
                 return true;
             }
@@ -516,7 +530,7 @@ namespace Oxide.Plugins
             if (block == null || !block.ShortPrefabName.Contains("foundation")) return null;
             bool added = keep.Add(block);
             if (!added) keep.Remove(block);
-            SendReply(player, (added ? "Bleibt: " : "Abgewählt: ") + keep.Count + " Foundations gewählt.");
+            SendReply(player, (added ? "Kept: " : "Deselected: ") + keep.Count + " foundations selected.");
             DrawKeep(player, keep, KeepMarkInterval + 0.1f);
             return true;
         }
@@ -532,7 +546,7 @@ namespace Oxide.Plugins
             }
         }
 
-        // client-side marks: a green box and a "BLEIBT" text (text keeps its colour at distance) on every kept foundation
+        // client-side marks: a green box and a "KEEP" text (text keeps its colour at distance) on every kept foundation
         private static void DrawKeep(BasePlayer player, HashSet<BuildingBlock> keep, float duration)
         {
             var green = new Color(0.25f, 1f, 0.25f);
@@ -541,7 +555,7 @@ namespace Oxide.Plugins
                 if (f == null || f.IsDestroyed) continue;
                 Vector3 top = f.transform.position + Vector3.up * 0.2f;
                 player.SendConsoleCommand("ddraw.box", duration, green, top, 2.6f);
-                player.SendConsoleCommand("ddraw.text", duration, green, top + Vector3.up * 0.6f, "<size=16><b>BLEIBT</b></size>");
+                player.SendConsoleCommand("ddraw.text", duration, green, top + Vector3.up * 0.6f, "<size=16><b>KEEP</b></size>");
             }
         }
 
@@ -553,7 +567,7 @@ namespace Oxide.Plugins
                 if (f == null || f.IsDestroyed) continue;
                 Vector3 top = f.transform.position + Vector3.up * 0.2f;
                 player.SendConsoleCommand("ddraw.box", duration, blue, top, 2.6f);
-                player.SendConsoleCommand("ddraw.text", duration, blue, top + Vector3.up * 0.6f, "<size=16><b>MUSTER</b></size>");
+                player.SendConsoleCommand("ddraw.text", duration, blue, top + Vector3.up * 0.6f, "<size=16><b>PATTERN</b></size>");
             }
         }
 
@@ -561,7 +575,7 @@ namespace Oxide.Plugins
         private void CmdGiveAdmin(BasePlayer player, string command, string[] args)
         {
             if (!IsAllowed(player)) return;
-            const string usage = "Benutzung: /giveadmin [Steam-Name aus dem Profil-Link, z. B. StumblyPenguin] oder [SteamID64]";
+            const string usage = "Usage: /giveadmin [Steam name from the profile link, e.g. StumblyPenguin] or [SteamID64]";
             if (args.Length != 1)
             {
                 SendReply(player, usage);
@@ -585,7 +599,7 @@ namespace Oxide.Plugins
                 return;
             }
 
-            SendReply(player, string.Format("Suche Steam-Profil '{0}'...", input));
+            SendReply(player, string.Format("Looking up Steam profile '{0}'...", input));
             webrequest.Enqueue("https://steamcommunity.com/id/" + input + "/?xml=1", null, (code, body) =>
             {
                 if (player == null || !player.IsConnected) return;
@@ -595,7 +609,7 @@ namespace Oxide.Plugins
                 ulong resolvedId;
                 if (!found.Success || !IsSteamId64(found.Groups[1].Value, out resolvedId))
                 {
-                    SendReply(player, string.Format("Kein Steam-Profil mit dem Namen '{0}' gefunden.", input));
+                    SendReply(player, string.Format("No Steam profile named '{0}' found.", input));
                     return;
                 }
                 GiveAdmin(player, resolvedId);
@@ -612,7 +626,7 @@ namespace Oxide.Plugins
         {
             if (ServerUsers.Is(targetId, ServerUsers.UserGroup.Owner))
             {
-                SendReply(player, string.Format("{0} ist schon Admin.", targetId));
+                SendReply(player, string.Format("{0} is already an admin.", targetId));
                 return;
             }
 
@@ -627,9 +641,9 @@ namespace Oxide.Plugins
                 if (target.net != null && target.net.connection != null) target.net.connection.authLevel = 2;
                 target.SendNetworkUpdateImmediate();
                 ApplyMode(target);
-                SendReply(target, "Du bist jetzt Admin. Befehle: /help");
+                SendReply(target, "You are an admin now. Commands: /help");
             }
-            SendReply(player, string.Format("Admin vergeben: {0} ({1})", name, targetId));
+            SendReply(player, string.Format("Admin granted: {0} ({1})", name, targetId));
             Puts(string.Format("{0} gave admin to {1} ({2})", player.displayName, name, targetId));
         }
 
@@ -643,12 +657,12 @@ namespace Oxide.Plugins
             {
                 var p = BasePlayer.FindByID(user.steamid) ?? BasePlayer.FindSleeping(user.steamid);
                 string name = p != null ? p.displayName : user.username;
-                if (string.IsNullOrEmpty(name) || name == "unnamed") name = "unbekannt";
+                if (string.IsNullOrEmpty(name) || name == "unnamed") name = "unknown";
                 sb.Append('\n').Append(name).Append(" - ").Append(user.steamid);
                 if (p != null && p.IsConnected) sb.Append(" (online)");
                 count++;
             }
-            if (count == 0) sb.Append("\nkeine");
+            if (count == 0) sb.Append("\nnone");
             SendReply(player, sb.ToString());
         }
 
@@ -666,20 +680,20 @@ namespace Oxide.Plugins
             float value;
             if (args.Length == 0)
             {
-                SendReply(player, string.Format("Fahrzeug-Tempo: {0:0.##}x. Benutzung: /speed [0.1-10], /speed 1 = normal", SpeedOf(id)));
+                SendReply(player, string.Format("Vehicle speed: {0:0.##}x. Usage: /speed [0.1-10], /speed 1 = normal", SpeedOf(id)));
                 return;
             }
             if (args.Length != 1 || !float.TryParse(args[0].Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value)
                 || value < MinSpeed || value > MaxSpeed)
             {
-                SendReply(player, "Benutzung: /speed [0.1-10], z. B. /speed 2.5 (1 = normal)");
+                SendReply(player, "Usage: /speed [0.1-10], e.g. /speed 2.5 (1 = normal)");
                 return;
             }
             if (Mathf.Approximately(value, 1f)) _speed.Remove(id);
             else _speed[id] = value;
             var vehicle = player.GetMountedVehicle();
             if (vehicle != null) AttachSpeed(player, vehicle);
-            SendReply(player, string.Format("Fahrzeug-Tempo {0:0.##}x{1}", value, vehicle != null ? "" : " (gilt ab dem nächsten Einsteigen)"));
+            SendReply(player, string.Format("Vehicle speed {0:0.##}x{1}", value, vehicle != null ? "" : " (applies the next time you mount)"));
         }
 
         private float SpeedOf(ulong id)
@@ -778,7 +792,7 @@ namespace Oxide.Plugins
                 player.SetParent(null, true, true);
                 player.Teleport(target);
                 player.SendNetworkUpdateImmediate();
-                SendReply(player, string.Format("Teleportiert zu {0:0} / {1:0} / {2:0}", target.x, target.y, target.z));
+                SendReply(player, string.Format("Teleported to {0:0} / {1:0} / {2:0}", target.x, target.y, target.z));
             });
         }
 
@@ -859,13 +873,13 @@ namespace Oxide.Plugins
             if (type == "off" || (type == null && _rambo.ContainsKey(id)))
             {
                 _rambo.Remove(id);
-                SendReply(player, "Rambo AUS.");
+                SendReply(player, "Rambo OFF.");
                 return;
             }
             if (type == null) type = "real";
             if (args.Length > 1 || RocketPrefab(type) == null)
             {
-                SendReply(player, "Benutzung: /rambo [real|hv|pyro|he|smoke|40mm|off] (ohne Wort = an/aus)");
+                SendReply(player, "Usage: /rambo [real|hv|pyro|he|smoke|40mm|off] (no word = on/off)");
                 return;
             }
             _rambo[id] = type;
@@ -873,7 +887,7 @@ namespace Oxide.Plugins
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
             RefillMagazine(weapon);
             TopUpAmmo(player, weapon);
-            SendReply(player, "Rambo " + type.ToUpperInvariant() + ": jeder Schuss ist eine Rakete oder Granate, unendlich Munition. Wechseln: /rambo real|hv|pyro|he|smoke|40mm, aus: /rambo off");
+            SendReply(player, "Rambo " + type.ToUpperInvariant() + ": every shot is a rocket or grenade, infinite ammo. Switch: /rambo real|hv|pyro|he|smoke|40mm, off: /rambo off");
         }
 
         private static string RocketPrefab(string type)
@@ -1007,7 +1021,7 @@ namespace Oxide.Plugins
             // middle mouse with hammer or building plan opens the build menu, or closes it when it is open
             if (middle && (shortname == "hammer" || shortname == "building.planner"))
             {
-                if (_menuOpen.Contains(player.userID)) CloseMenu(player);
+                if (UiKit.PageOf(player) == ToolsPage) CloseMenu(player);
                 else ShowMenu(player);
                 return;
             }
@@ -1023,7 +1037,7 @@ namespace Oxide.Plugins
             var twins = entity is BuildingBlock ? SymmetricTwins((BuildingBlock)entity, StateOf(player)).Cast<BaseEntity>().ToList() : DeployableTwins(entity, StateOf(player));
             entity.Kill(BaseNetworkable.DestroyMode.Gib);
             foreach (var twin in twins) if (!twin.IsDestroyed) twin.Kill(BaseNetworkable.DestroyMode.Gib);
-            SendReply(player, "Entfernt: " + name + (twins.Count > 0 ? " (+" + twins.Count + " symmetrisch)" : ""));
+            SendReply(player, "Removed: " + name + (twins.Count > 0 ? " (+" + twins.Count + " symmetric)" : ""));
         }
 
         // ---------- hammer + Ctrl+E: honeycomb cell ----------
@@ -1046,12 +1060,12 @@ namespace Oxide.Plugins
             string floorPrefab;
             if (block == null || !FloorAbove.TryGetValue(block.ShortPrefabName, out floorPrefab))
             {
-                SendReply(player, "Ctrl+E: auf eine Foundation oder einen Floor schauen.");
+                SendReply(player, "Ctrl+E: look at a foundation or a floor.");
                 return;
             }
             bool roof;
             int walls = HoneycombAt(block, floorPrefab, player.userID, out roof);
-            SendReply(player, "Honeycomb: " + walls + " Wände" + (roof ? " und Decke" : "") + " gesetzt.");
+            SendReply(player, "Honeycomb: placed " + walls + (walls == 1 ? " wall" : " walls") + (roof ? " and a ceiling." : "."));
         }
 
         private static int HoneycombAt(BuildingBlock block, string floorPrefab, ulong ownerId, out bool roof)
@@ -1215,7 +1229,6 @@ namespace Oxide.Plugins
 
         // ---------- build menu: auto-upgrade grade/skin and symmetry ----------
 
-        private const string MenuUi = "AdminChatCommands.Menu";
         private const string FoundationPrefab = "assets/prefabs/building core/foundation/foundation.prefab";
         private const float SymmetryTolerance = 0.35f;
         private const float CenterSearchRadius = 6f;
@@ -1328,17 +1341,9 @@ namespace Oxide.Plugins
         [ChatCommand("bgrade")]
         private void CmdBgrade(BasePlayer player, string command, string[] args) => CmdMenu(player, command, args);
 
-        // ---------- menu look (dark cards, like the usual build servers) ----------
+        // ---------- building tools page (window and components come from UiKit) ----------
 
-        private const string ColWindow = "0.07 0.08 0.12 0.98";
-        private const string ColCard = "0.11 0.12 0.18 1";
-        private const string ColTile = "0.16 0.17 0.25 1";
-        private const string ColAccent = "0.33 0.44 0.75 1";
-        private const string ColOn = "0.35 0.6 0.25 1";
-        private const string ColOff = "0.25 0.25 0.3 1";
-        private const string ColDanger = "0.45 0.15 0.15 1";
-        private const string ColText = "0.92 0.92 0.95 1";
-        private const string ColMuted = "0.6 0.62 0.7 1";
+        private const string ToolsPage = "tools";
 
         private static readonly Dictionary<BuildingGrade.Enum, string> GradeIcons = new Dictionary<BuildingGrade.Enum, string>
         {
@@ -1349,51 +1354,6 @@ namespace Oxide.Plugins
         };
 
         private static string F(float v) => v.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
-        private static string Anchor(float x, float y) => F(x) + " " + F(y);
-
-        private static void Panel(CuiElementContainer ui, string parent, string name, string color, float x0, float y0, float x1, float y1)
-        {
-            ui.Add(new CuiPanel { Image = { Color = color }, RectTransform = { AnchorMin = Anchor(x0, y0), AnchorMax = Anchor(x1, y1) } }, parent, name);
-        }
-
-        private static void Text(CuiElementContainer ui, string parent, string text, int size, string color, TextAnchor align, float x0, float y0, float x1, float y1)
-        {
-            ui.Add(new CuiLabel
-            {
-                Text = { Text = text, FontSize = size, Align = align, Color = color },
-                RectTransform = { AnchorMin = Anchor(x0, y0), AnchorMax = Anchor(x1, y1) }
-            }, parent);
-        }
-
-        private static void Button(CuiElementContainer ui, string parent, string text, string command, string color, float x0, float y0, float x1, float y1, int size = 13)
-        {
-            ui.Add(new CuiButton
-            {
-                Button = { Command = command, Color = color },
-                Text = { Text = text, FontSize = size, Align = TextAnchor.MiddleCenter, Color = ColText },
-                RectTransform = { AnchorMin = Anchor(x0, y0), AnchorMax = Anchor(x1, y1) }
-            }, parent);
-        }
-
-        // green/grey switch like in the reference design
-        private static void Toggle(CuiElementContainer ui, string parent, string command, bool on, float x0, float y0, float x1, float y1)
-        {
-            float knob = (x1 - x0) * 0.42f;
-            Panel(ui, parent, null, on ? ColOn : ColOff, x0, y0, x1, y1);
-            Panel(ui, parent, null, on ? "0.6 0.9 0.45 1" : "0.6 0.6 0.65 1", on ? x1 - knob - 0.006f : x0 + 0.006f, y0 + 0.012f, on ? x1 - 0.006f : x0 + knob + 0.006f, y1 - 0.012f);
-            Button(ui, parent, "", command, "0 0 0 0", x0, y0, x1, y1);
-        }
-
-        private static string CardHeader(CuiElementContainer ui, string window, string name, string title, float x0, float x1)
-        {
-            string card = MenuUi + "." + name;
-            Panel(ui, window, card, ColCard, x0, 0.04f, x1, 0.88f);
-            Panel(ui, card, null, ColAccent, 0f, 0.995f, 1f, 1f);
-            Panel(ui, card, null, ColAccent, 0.04f, 0.928f, 0.055f, 0.948f);
-            Text(ui, card, title, 15, ColText, TextAnchor.MiddleLeft, 0.075f, 0.90f, 0.7f, 0.98f);
-            Panel(ui, card, null, "1 1 1 0.08", 0.04f, 0.885f, 0.96f, 0.888f);
-            return card;
-        }
 
         private readonly Dictionary<ulong, Color[]> _palettes = new Dictionary<ulong, Color[]>();
 
@@ -1431,155 +1391,148 @@ namespace Oxide.Plugins
             if (_grades.Count == 0) LoadGradeOptions();
             var state = StateOf(player);
             SaveBuildStates(); // every menu change ends here, so this is the one save point
-            CuiHelper.DestroyUi(player, MenuUi);
-            _menuOpen.Add(player.userID);
-
-            var ui = new CuiElementContainer();
-            ui.Add(new CuiPanel { Image = { Color = "0 0 0 0.45" }, RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" }, CursorEnabled = true }, "Overlay", MenuUi);
-            const string window = MenuUi + ".Window";
-            Panel(ui, MenuUi, window, ColWindow, 0.17f, 0.2f, 0.83f, 0.82f);
-            Text(ui, window, "BAU-MENÜ", 20, ColText, TextAnchor.MiddleLeft, 0.025f, 0.91f, 0.5f, 0.99f);
-            Panel(ui, window, null, ColAccent, 0f, 0.905f, 1f, 0.908f);
-            Button(ui, window, "SCHLIESSEN  ✕", "menu.close", "0.13 0.14 0.2 1", 0.83f, 0.925f, 0.98f, 0.98f, 13);
-            Text(ui, window, "AUTO-LOCK" + (state.LockCode.Length > 0 ? "  Code " + state.LockCode : ""), 12, ColText, TextAnchor.MiddleRight, 0.45f, 0.925f, 0.73f, 0.98f);
-            Toggle(ui, window, "menu.autolock", state.AutoLock, 0.745f, 0.93f, 0.815f, 0.975f);
-            Text(ui, window, "AUTO-STROM", 12, ColText, TextAnchor.MiddleRight, 0.2f, 0.925f, 0.355f, 0.98f);
-            Toggle(ui, window, "menu.autopower", state.AutoPower, 0.365f, 0.93f, 0.435f, 0.975f);
-
-            DrawBgradeCard(ui, window, state);
-            DrawSymmetryCard(ui, window, state);
-            CuiHelper.AddUi(player, ui);
+            UiKit.Show(player, ToolsPage, "play", ui => DrawTools(ui, state));
         }
 
-        private void DrawBgradeCard(CuiElementContainer ui, string window, BuildState state)
+        private void DrawTools(UiKit.Ui ui, BuildState state)
         {
-            string card = CardHeader(ui, window, "Bgrade", "BGRADE", 0.02f, 0.49f);
-            Toggle(ui, card, "menu.bgtoggle", state.BgradeOn, 0.80f, 0.915f, 0.95f, 0.965f);
-            var selected = SelectedGrade(state);
+            ui.Header("Building tools", "Apply to everything you build from now on.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
+            DrawGradeCard(ui, ui.Card(ui.Root, 28, 76, 464, 356), state);
+            DrawSymmetryCard(ui, ui.Card(ui.Root, 508, 76, 464, 356), state);
+            AutoCard(ui, 28, "lock", "Auto lock", state.LockCode.Length > 0 ? "New doors lock with code " + state.LockCode : "New doors get a code lock", state.AutoLock, "menu.autolock");
+            AutoCard(ui, 508, "zap", "Auto power", "Electrics run without wires, turrets get ammo", state.AutoPower, "menu.autopower");
+        }
 
-            // material tiles
-            Text(ui, card, "BAUSTUFE", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.80f, 0.5f, 0.86f);
-            Text(ui, card, selected != null ? _skins[selected.Grade][0].Name : "-", 12, ColText, TextAnchor.MiddleRight, 0.5f, 0.80f, 0.95f, 0.86f);
-            float tileW = 0.9f / Mathf.Max(_grades.Count, 1);
+        private static string GradeName(GradeOption option) => option.Skin == 0 && option.Name == "Default" ? "Default" : option.Name.Replace("Upgrade to ", "");
+
+        private static void AutoCard(UiKit.Ui ui, float x, string icon, string title, string text, bool on, string command)
+        {
+            string card = ui.Card(ui.Root, x, 444, 464, 70);
+            ui.Icon(card, icon, 22, 24, 22, on ? UiKit.Success : ui.T.Muted);
+            ui.Text(card, 62, 14, 320, 22, title, 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            ui.Text(card, 62, 35, 330, 20, text, 13, ui.T.Muted);
+            ui.Toggle(card, 400, 22, on, command);
+        }
+
+        private static void CardTitle(UiKit.Ui ui, string card, string title, string text, bool on, string command)
+        {
+            ui.Text(card, 20, 14, 300, 26, title, 18, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
+            ui.Text(card, 20, 38, 340, 18, text, 12, ui.T.Muted);
+            ui.Toggle(card, 400, 22, on, command);
+        }
+
+        private void DrawGradeCard(UiKit.Ui ui, string card, BuildState state)
+        {
+            var selected = SelectedGrade(state);
+            CardTitle(ui, card, "Building grade", selected == null ? "Pick the material you want to build with" : (state.BgradeOn ? "Parts are placed as " : "Off. Picked: ") + GradeName(_skins[selected.Grade][0]), state.BgradeOn, "menu.bgtoggle");
+
+            // materials
+            float tile = (424f + 10f) / Mathf.Max(_grades.Count, 1) - 10f;
             for (int i = 0; i < _grades.Count; i++)
             {
                 var grade = _grades[i];
                 bool active = selected != null && selected.Grade == grade;
-                float x0 = 0.05f + i * tileW, x1 = x0 + tileW - 0.015f;
-                Panel(ui, card, null, active ? ColAccent : ColTile, x0, 0.60f, x1, 0.79f);
-                string tile = card + ".Grade" + i;
-                Panel(ui, card, tile, ColTile, x0 + 0.006f, 0.61f, x1 - 0.006f, 0.78f);
+                float x = 20 + i * (tile + 10f);
+                string cell = active ? ui.Panel(card, x, 70, tile, 82, UiKit.Alpha(UiKit.Build, 0.55f), 14) : ui.Tap(card, x, 70, tile, 82, "menu.gradeset " + (int)grade, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 14);
                 string shortname;
-                var def = GradeIcons.TryGetValue(grade, out shortname) ? ItemManager.FindItemDefinition(shortname) : null;
-                if (def != null)
-                    ui.Add(new CuiElement
-                    {
-                        Parent = tile,
-                        Components = { new CuiImageComponent { ItemId = def.itemid }, new CuiRectTransformComponent { AnchorMin = "0.15 0.12", AnchorMax = "0.85 0.88" } }
-                    });
-                else Text(ui, tile, grade.ToString(), 11, ColText, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
-                Button(ui, card, "", "menu.gradeset " + (int)grade, "0 0 0 0", x0, 0.60f, x1, 0.79f);
+                if (GradeIcons.TryGetValue(grade, out shortname)) ui.Item(cell, shortname, (tile - 46f) / 2f, 8, 46);
+                ui.Text(cell, 0, 57, tile, 18, GradeName(_skins[grade][0]), 12, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+                if (active) ui.Outline(cell, 0, 0, tile, 82, UiKit.Build, 14, 2);
             }
 
             // skins of the selected material
-            Text(ui, card, "SKIN", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.52f, 0.5f, 0.58f);
+            ui.Text(card, 20, 162, 200, 22, "Skin", 13, ui.T.Muted);
             if (selected != null)
             {
                 var skins = _skins[selected.Grade];
                 for (int i = 0; i < skins.Count && i < 6; i++)
                 {
-                    int col = i % 3, row = i / 3;
-                    float x0 = 0.05f + col * 0.3f, y1 = 0.51f - row * 0.1f;
-                    bool active = skins[i].Skin == selected.Skin;
-                    Button(ui, card, skins[i].Skin == 0 ? "Standard" : skins[i].Name, "menu.skinset " + skins[i].Skin,
-                        active ? ColAccent : ColTile, x0, y1 - 0.085f, x0 + 0.285f, y1, 11);
+                    float x = 20 + i % 3 * 143, y = 186 + i / 3 * 38;
+                    string name = skins[i].Skin == 0 ? "Default" : GradeName(skins[i]);
+                    if (skins[i].Skin == selected.Skin) ui.Primary(card, x, y, 138, 32, name, "menu.skinset " + skins[i].Skin, UiKit.Build, null, 12);
+                    else ui.Secondary(card, x, y, 138, 32, name, "menu.skinset " + skins[i].Skin, null, 12);
                 }
             }
-            else Text(ui, card, "Erst eine Baustufe wählen", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.42f, 0.95f, 0.5f);
+            else ui.Text(card, 20, 186, 400, 32, "Pick a material first.", 13, ui.T.Faint);
 
             // container colours, only for skins that have a palette
             var palette = PaletteFor(selected);
-            Text(ui, card, "FARBE", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.22f, 0.5f, 0.28f);
-            if (palette != null && palette.Length > 0)
+            ui.Text(card, 20, 270, 200, 22, "Color", 13, ui.T.Muted);
+            if (palette == null || palette.Length == 0) { ui.Text(card, 20, 294, 400, 32, "This skin has no colors.", 13, ui.T.Faint); return; }
+            float step = Mathf.Min(424f / palette.Length, 40f), size = Mathf.Min(step - 6f, 32f);
+            for (int i = 0; i < palette.Length; i++)
             {
-                float sw = Mathf.Min(0.9f / palette.Length, 0.09f);
-                for (int i = 0; i < palette.Length; i++)
-                {
-                    uint index = (uint)(i + 1);
-                    float x0 = 0.05f + i * sw, x1 = x0 + sw - 0.01f;
-                    var c = palette[i];
-                    if (state.ContainerColour == index) Panel(ui, card, null, "1 1 1 1", x0 - 0.004f, 0.085f, x1 + 0.004f, 0.215f);
-                    Panel(ui, card, null, F(c.r) + " " + F(c.g) + " " + F(c.b) + " 1", x0, 0.095f, x1, 0.205f);
-                    Button(ui, card, "", "menu.colour " + index, "0 0 0 0", x0, 0.095f, x1, 0.205f);
-                }
+                uint index = (uint)(i + 1);
+                float x = 20 + i * step;
+                var c = palette[i];
+                string color = F(c.r) + " " + F(c.g) + " " + F(c.b) + " 1";
+                if (state.ContainerColour == index) ui.Outline(card, x - 3, 293, size + 6, size + 6, UiKit.Build, 10, 2);
+                ui.Tap(card, x, 296, size, size, "menu.colour " + index, color, UiKit.Alpha(color, 0.8f), UiKit.Alpha(color, 0.6f), 8);
             }
-            else Text(ui, card, "Dieser Skin hat keine Farben", 11, ColMuted, TextAnchor.MiddleLeft, 0.05f, 0.12f, 0.95f, 0.2f);
         }
 
-        private void DrawSymmetryCard(CuiElementContainer ui, string window, BuildState state)
+        private void DrawSymmetryCard(UiKit.Ui ui, string card, BuildState state)
         {
-            string card = CardHeader(ui, window, "Symmetry", "SYMMETRIE", 0.51f, 0.98f);
-            Toggle(ui, card, "menu.toggle", state.HasCenter && state.Enabled, 0.80f, 0.915f, 0.95f, 0.965f);
-
             int shown = state.HasCenter && state.Orders.Count > 0 ? state.Orders[Mathf.Clamp(state.Order, 0, state.Orders.Count - 1)] : 0;
-            Panel(ui, card, null, state.HasCenter ? ColOn : ColOff, 0.05f, 0.825f, 0.07f, 0.855f);
-            Text(ui, card, state.HasCenter ? (state.Enabled ? "Aktiv" : "Pausiert") : "Nicht gesetzt", 13, ColText, TextAnchor.MiddleLeft, 0.09f, 0.81f, 0.95f, 0.87f);
+            bool on = state.HasCenter && state.Enabled;
+            CardTitle(ui, card, "Symmetry", !state.HasCenter ? "No center set yet" : on ? "Active, " + shown + "-sided" : "Paused, " + shown + "-sided", on, "menu.toggle");
 
             // preview with arrows to step through the symmetries this base allows
-            const string preview = MenuUi + ".Preview";
-            Panel(ui, card, preview, "0.08 0.09 0.13 1", 0.16f, 0.36f, 0.84f, 0.80f);
-            DrawSymmetryShape(ui, preview, state.HasCenter ? shown : 0, state.HasCenter && state.Enabled, 1.6f);
-            Text(ui, preview, !state.HasCenter ? "Symmetry Not Set" : "Normal " + shown + " Sided", 17, ColText, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
-            Button(ui, card, "◀", "menu.sym -1", ColTile, 0.05f, 0.36f, 0.14f, 0.80f, 16);
-            Button(ui, card, "▶", "menu.sym 1", ColTile, 0.86f, 0.36f, 0.95f, 0.80f, 16);
+            string preview = ui.Panel(card, 70, 70, 324, 170, ui.T.Fill, 14);
+            DrawSymmetryShape(ui, preview, shown, on);
+            ui.Text(preview, 0, 0, 324, 170, shown == 0 ? "Not set" : shown + "-sided", 16, shown == 0 ? ui.T.Faint : ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+            ui.Secondary(card, 20, 137, 36, 36, null, state.Orders.Count > 1 ? "menu.sym -1" : null, "chevron-left", 15);
+            ui.Secondary(card, 408, 137, 36, 36, null, state.Orders.Count > 1 ? "menu.sym 1" : null, "chevron-right", 15);
 
-            Text(ui, card, state.Pick != null ? "Foundations des Musters mit dem Hammer wählen." : state.HasCenter ? state.CenterInfo : "SET SYMMETRY, dann die symmetrischen Foundations mit dem Hammer wählen.", 11, ColMuted, TextAnchor.MiddleCenter, 0.05f, 0.27f, 0.95f, 0.35f);
-            Button(ui, card, state.Pick != null ? "MUSTER FERTIG (" + state.Pick.Count + ")" : "SET SYMMETRY", "menu.center", ColAccent, 0.05f, 0.15f, 0.49f, 0.25f, 13);
-            Button(ui, card, "COPY SYMMETRY", "menu.copysym", ColTile, 0.51f, 0.15f, 0.95f, 0.25f, 13);
-            Button(ui, card, "DELETE SYMMETRY", "menu.delete", ColDanger, 0.05f, 0.04f, 0.95f, 0.13f, 13);
+            ui.Text(card, 20, 246, 424, 38, state.Pick != null ? "Hit the pattern foundations with the hammer, then finish here." : state.HasCenter ? state.CenterInfo : "Set symmetry, then hit the symmetric foundations with the hammer.", 12, ui.T.Muted, TextAnchor.MiddleCenter);
+            ui.Primary(card, 20, 296, 186, 38, state.Pick != null ? "Finish pattern (" + state.Pick.Count + ")" : "Set symmetry", "menu.center", UiKit.Build, "hexagon");
+            ui.Secondary(card, 214, 296, 120, 38, "Copy nearby", "menu.copysym", "download");
+            ui.Danger(card, 342, 296, 102, 38, "Delete", state.HasCenter ? "menu.delete" : null, "trash-2");
         }
 
-        // Draws a regular outline with dots (CUI has no rotated lines). aspect = preview width / height on screen.
-        private static void DrawSymmetryShape(CuiElementContainer ui, string parent, int sides, bool active, float aspect)
+        // a regular outline, the edges that repeat are marked
+        private static void DrawSymmetryShape(UiKit.Ui ui, string parent, int sides, bool active)
         {
+            const float cx = 162f, cy = 85f, radius = 66f;
             var vertices = new List<Vector2>();
             if (sides == 2 || sides == 0 || sides == 4)
             {
                 // 2-sided: wide rectangle; 4-sided and not set: square
-                float hy = sides == 2 ? 0.30f : 0.36f;
-                float hx = sides == 2 ? 0.40f : hy / aspect;
-                vertices.Add(new Vector2(0.5f - hx, 0.5f + hy));
-                vertices.Add(new Vector2(0.5f + hx, 0.5f + hy));
-                vertices.Add(new Vector2(0.5f + hx, 0.5f - hy));
-                vertices.Add(new Vector2(0.5f - hx, 0.5f - hy));
+                float hx = sides == 2 ? 100f : 58f, hy = sides == 2 ? 46f : 58f;
+                vertices.AddRange(new[] { new Vector2(cx - hx, cy - hy), new Vector2(cx + hx, cy - hy), new Vector2(cx + hx, cy + hy), new Vector2(cx - hx, cy + hy) });
             }
             else
-            {
-                const float radius = 0.40f;
                 for (int i = 0; i < sides; i++)
                 {
                     float angle = (90f - 360f * i / sides) * Mathf.Deg2Rad;
-                    vertices.Add(new Vector2(0.5f + radius * Mathf.Cos(angle) / aspect, 0.5f + radius * Mathf.Sin(angle) - (sides == 3 ? 0.08f : 0f)));
+                    vertices.Add(new Vector2(cx + radius * Mathf.Cos(angle), cy - radius * Mathf.Sin(angle) + (sides == 3 ? 14f : 0f)));
                 }
-            }
 
             int every = sides > 0 ? vertices.Count / sides : int.MaxValue; // rectangle: every 2nd edge for 2-sided
-            const int steps = 22;
-            const float dot = 0.008f;
             for (int e = 0; e < vertices.Count; e++)
             {
                 Vector2 a = vertices[e], b = vertices[(e + 1) % vertices.Count];
-                bool highlighted = active && e % every == 0;
-                for (int s = 0; s <= steps; s++)
-                {
-                    float t = (float)s / steps;
-                    bool blue = highlighted && t >= 0.08f && t <= 0.5f;
-                    float w = blue ? dot * 2.2f : dot;
-                    Vector2 p = Vector2.Lerp(a, b, t);
-                    Panel(ui, parent, null, blue ? "0.25 0.5 1 1" : (sides == 0 ? "1 1 1 0.3" : "1 1 1 0.85"),
-                        p.x - w / 2f, p.y - w * aspect / 2f, p.x + w / 2f, p.y + w * aspect / 2f);
-                }
+                ui.Line(parent, a.x, a.y, b.x, b.y, 2f, sides == 0 ? ui.T.Line : ui.T.Faint);
+                if (!active || e % every != 0) continue;
+                Vector2 from = Vector2.Lerp(a, b, 0.08f), to = Vector2.Lerp(a, b, 0.5f);
+                ui.Line(parent, from.x, from.y, to.x, to.y, 5f, UiKit.Ink(UiKit.Build));
             }
+        }
+
+        private void OnUiPreview(BasePlayer bot, System.Action<string> snap)
+        {
+            if (_grades.Count == 0) LoadGradeOptions();
+            var state = new BuildState();
+            System.Action<string> draw = name => { UiKit.Show(bot, ToolsPage, "play", ui => DrawTools(ui, state)); snap(name); };
+            draw("tools-empty");
+            state.BgradeOn = true;
+            state.GradeType = (int)BuildingGrade.Enum.Metal;
+            foreach (var option in _skins[BuildingGrade.Enum.Metal]) if (PaletteFor(option) != null) state.SkinId = option.Skin;
+            state.ContainerColour = 3;
+            state.HasCenter = state.Enabled = state.AutoLock = true;
+            state.CenterInfo = "Center between 8 foundations";
+            state.Orders.AddRange(new[] { 2, 3, 4, 6 });
+            for (int i = 0; i < 4; i++) { state.Order = i; draw("tools-symmetry" + state.Orders[i]); }
         }
 
         private static int Cycle(int value, int delta, int min, int max)
@@ -1663,7 +1616,7 @@ namespace Oxide.Plugins
             if (player == null) return;
             var state = StateOf(player);
             if (state.HasCenter) state.Enabled = !state.Enabled;
-            else SendReply(player, "Erst Set Symmetry drücken.");
+            else SendReply(player, "Press Set Symmetry first.");
             ShowMenu(player);
         }
 
@@ -1700,7 +1653,7 @@ namespace Oxide.Plugins
                 from = entry.Value;
                 fromId = entry.Key;
             }
-            if (from == null) { SendReply(player, "Keine Symmetrie in der Nähe (" + CopyRange + " m)."); return; }
+            if (from == null) { SendReply(player, "No symmetry within " + CopyRange + " m."); return; }
             var state = StateOf(player);
             state.Pick = null;
             state.Center = from.Center;
@@ -1710,7 +1663,7 @@ namespace Oxide.Plugins
             state.HasCenter = true;
             state.Enabled = true;
             var owner = BasePlayer.FindByID(fromId) ?? BasePlayer.FindSleeping(fromId);
-            SendReply(player, "Symmetrie übernommen von " + (owner != null ? owner.displayName : fromId.ToString()) + ": " + state.ActiveOrder + "-seitig.");
+            SendReply(player, "Symmetry copied from " + (owner != null ? owner.displayName : fromId.ToString()) + ": " + state.ActiveOrder + "-sided.");
             ShowMenu(player);
         }
 
@@ -1724,8 +1677,8 @@ namespace Oxide.Plugins
             {
                 state.Pick = new HashSet<BuildingBlock>();
                 CloseMenu(player);
-                SendReply(player, "Schlag mit dem Hammer auf die Foundations, die symmetrisch sind (nochmal = abwählen). " +
-                    "Dann im Menü MUSTER FERTIG drücken. Ohne Auswahl zählt die ganze Base um dich herum.");
+                SendReply(player, "Hit the symmetric foundations with the hammer (again = deselect). " +
+                    "Then press Finish pattern in the menu. With no selection, the whole base around you counts.");
                 return;
             }
             var pick = state.Pick;
@@ -1735,6 +1688,13 @@ namespace Oxide.Plugins
             ShowMenu(player);
         }
 
+        [ConsoleCommand("menu.open")]
+        private void ConMenuOpen(ConsoleSystem.Arg arg)
+        {
+            var player = arg.Player();
+            if (player != null && IsBuffAllowed(player)) ShowMenu(player);
+        }
+
         [ConsoleCommand("menu.close")]
         private void ConMenuClose(ConsoleSystem.Arg arg)
         {
@@ -1742,12 +1702,9 @@ namespace Oxide.Plugins
             if (player != null) CloseMenu(player);
         }
 
-        private readonly HashSet<ulong> _menuOpen = new HashSet<ulong>();
-
         private void CloseMenu(BasePlayer player)
         {
-            _menuOpen.Remove(player.userID);
-            CuiHelper.DestroyUi(player, MenuUi);
+            if (UiKit.PageOf(player) == ToolsPage) UiKit.Close(player);
         }
 
         [ConsoleCommand("menu.autolock")]
@@ -1890,7 +1847,7 @@ namespace Oxide.Plugins
             {
                 state.LockCode = UnityEngine.Random.Range(0, 10000).ToString("0000");
                 SaveBuildStates();
-                SendReply(player, "Auto-Lock: dein Code ist " + state.LockCode + " (steht auch im Bau-Menü).");
+                SendReply(player, "Auto-lock: your code is " + state.LockCode + " (also shown in the build menu).");
             }
             codeLock.code = state.LockCode;
             codeLock.hasCode = true;
@@ -1947,12 +1904,12 @@ namespace Oxide.Plugins
             }
             if (anchor == null)
             {
-                SendReply(player, "Keine Foundation in der Nähe gefunden.");
+                SendReply(player, "No foundation found nearby.");
                 return;
             }
 
             int merged = MergeOwnBlocks(player, anchor);
-            if (merged > 0) SendReply(player, merged + " abgetrennte Bauteile mit deinem Gebäude verbunden.");
+            if (merged > 0) SendReply(player, merged + " detached pieces joined to your building.");
 
             var building = anchor.GetBuilding();
             var foundations = new List<BuildingBlock>();
@@ -2009,15 +1966,15 @@ namespace Oxide.Plugins
 
             if (!state.HasCenter)
             {
-                SendReply(player, pick != null ? "Die gewählten Foundations sind nicht symmetrisch. SET SYMMETRY und neu wählen."
-                    : "Um diesen Punkt ist die Base nicht symmetrisch. Stell dich näher ans Zentrum.");
+                SendReply(player, pick != null ? "The selected foundations are not symmetric. Press Set symmetry and pick again."
+                    : "The base is not symmetric around this point. Stand closer to the center.");
                 return;
             }
             var names = new List<string>();
             foreach (var n in state.Orders) names.Add(n + "x");
-            state.CenterInfo = string.Format("Zentrum {0:0.0} / {1:0.0}\n{2} Foundations, möglich: {3}", state.Center.x, state.Center.z, foundations.Count, string.Join(", ", names.ToArray()));
+            state.CenterInfo = string.Format("Center {0:0.0} / {1:0.0}\n{2} foundations, possible: {3}", state.Center.x, state.Center.z, foundations.Count, string.Join(", ", names.ToArray()));
             player.SendConsoleCommand("ddraw.sphere", 15f, Color.green, state.Center + Vector3.up * 0.3f, 0.35f);
-            SendReply(player, "Zentrum gesetzt. Symmetrie: " + string.Join(", ", names.ToArray()));
+            SendReply(player, "Center set. Symmetry: " + string.Join(", ", names.ToArray()));
         }
 
         private const float MergeRadius = 40f;
@@ -2052,10 +2009,10 @@ namespace Oxide.Plugins
                     anchor = block;
             if (anchor == null)
             {
-                SendReply(player, "Stell dich auf eine Foundation deiner Base.");
+                SendReply(player, "Stand on a foundation of your base.");
                 return;
             }
-            SendReply(player, MergeOwnBlocks(player, anchor) + " Bauteile mit deinem Gebäude verbunden (" + MergeRadius + " m Umkreis).");
+            SendReply(player, MergeOwnBlocks(player, anchor) + " pieces joined to your building (" + MergeRadius + " m radius).");
         }
 
         // world corners of a foundation (each corner socket appears twice, so deduplicate)
@@ -2191,6 +2148,10 @@ namespace Oxide.Plugins
             return state.ContainerColour;
         }
 
+        // English name; /farbe stays as the German alias
+        [ChatCommand("color")]
+        private void CmdColor(BasePlayer player, string command, string[] args) => CmdFarbe(player, command, args);
+
         [ChatCommand("farbe")]
         private void CmdFarbe(BasePlayer player, string command, string[] args)
         {
@@ -2202,7 +2163,7 @@ namespace Oxide.Plugins
             var building = anchor != null ? anchor.GetBuilding() : null;
             if (building == null)
             {
-                SendReply(player, "Stell dich auf deine Base.");
+                SendReply(player, "Stand on your base.");
                 return;
             }
             var state = StateOf(player);
@@ -2210,7 +2171,7 @@ namespace Oxide.Plugins
             uint colour = ResolveColour(player, anchor, state, chosen != null && chosen.Skin != 0 ? chosen.Skin : anchor.skinID);
             if (colour == 0)
             {
-                SendReply(player, "Keine Container-Farbe gefunden. Bau oder sprüh erst ein Container-Teil.");
+                SendReply(player, "No container color found. Build or spray a container piece first.");
                 return;
             }
             int changed = 0;
@@ -2223,7 +2184,7 @@ namespace Oxide.Plugins
             }
             state.ContainerColour = colour;
             SaveBuildStates();
-            SendReply(player, changed + " Container-Teile auf eine Farbe gebracht.");
+            SendReply(player, changed + " container pieces set to one color.");
         }
 
         private void SpawnCopy(BuildingBlock source, Vector3 center, float angle, ulong ownerId, uint colour, List<Vector3> reserved)

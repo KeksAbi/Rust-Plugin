@@ -1,0 +1,7 @@
+{
+  "name": "rust-server-ui-tools",
+  "private": true,
+  "description": "Builds plugins/UiAssets.cs (icons) and renders offline previews of the plugin menus",
+  "scripts": { "icons": "node build-icons.js", "preview": "node preview.js" },
+  "dependencies": { "@fontsource/roboto": "^5", "@fontsource/roboto-condensed": "^5", "@fontsource/source-sans-3": "^5", "lucide-static": "*", "puppeteer-core": "*" }
+}

@@ -2,7 +2,7 @@
 # Falls back to the local file:/// URL if the tunnel does not come up, so the server always boots.
 # Usage in a bat: for /f "usebackq delims=" %%u in (`powershell -ExecutionPolicy Bypass -File PublicMapUrl.ps1`) do set LEVELURL=%%u
 param(
-    [string]$Map = "lobby_v2.map",
+    [string]$Map = "lobby_v3.map",
     [int]$Port = 8099,
     [string]$Cloudflared = "${env:ProgramFiles(x86)}\cloudflared\cloudflared.exe"
 )

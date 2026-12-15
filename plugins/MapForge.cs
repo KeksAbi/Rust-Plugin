@@ -6,27 +6,28 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Map Forge", "Alex", "1.1.0")]
-    [Description("Builds the lobby map from the loaded map: flat build plots per biome and godrock, flat arena plots")]
+    [Info("Map Forge", "Alex", "2.0.0")]
+    [Description("Builds the server map: a bigger world, islands for lobby, build plots and arenas far out at sea, walled fight boxes in the landscape")]
     public class MapForge : RustPlugin
     {
         // ---------- layout knobs ----------
 
+        private const int NewSize = 6000;        // the game allows no bigger world
+        private const float Shift = -648f;       // the old land moves into one corner; 3 x 216 m keeps the train tunnel grid
         private const float Half = 80f;          // flat square half size: 160 m, more than 50x50 foundations (150 m)
-        private const float Blend = 40f;         // slope from the flat square back to the old terrain
-        private const float Sample = 15f;        // sample spacing when judging a spot
-        private const float GridStep = 30f;      // candidate spacing
-        private const float EdgeMargin = 160f;   // keep away from the map border
-        private const float MonumentGap = 40f;   // extra room around every monument
-        private const float MaxLandRange = 45f;  // highest minus lowest point of a land spot
-        private const float IslandHeight = 8f;   // plots built out of shallow sea stand this high
-        private const float MaxSeaDepth = 160f;  // deepest sea floor a plot may be raised from (islands)
+        private const float RimUp = 34f;         // width of the inner slope of the hills around an island
+        private const float RimDown = 60f;       // width of the outer slope down to the sea floor
+        private const float IslandHeight = 8f;   // the flat part stands this high above the sea
+        private const float IslandGap = 400f;    // between two island centres
+        private const float Reach = Half + RimUp + RimDown;
+        private const float MonumentGap = 50f;   // extra room between a fight box and a monument
         public const string PlotFile = "MapForge_Plots";
 
-        // spots the forge may never touch
+        // spots a fight box may never touch
         private const int Forbidden = TerrainTopology.MONUMENT | TerrainTopology.ROAD | TerrainTopology.ROADSIDE |
             TerrainTopology.RIVER | TerrainTopology.RIVERSIDE | TerrainTopology.LAKE | TerrainTopology.LAKESIDE |
-            TerrainTopology.RAIL | TerrainTopology.RAILSIDE | TerrainTopology.BUILDING | TerrainTopology.SWAMP;
+            TerrainTopology.RAIL | TerrainTopology.RAILSIDE | TerrainTopology.BUILDING | TerrainTopology.SWAMP |
+            TerrainTopology.OCEAN | TerrainTopology.BEACH | TerrainTopology.CLIFF;
 
         // topology cleared on a plot so nothing there counts as cliff, beach, forest, ocean...
         private const int Cleared = TerrainTopology.CLIFF | TerrainTopology.CLIFFSIDE | TerrainTopology.SUMMIT |
@@ -40,13 +41,14 @@ namespace Oxide.Plugins
         {
             public string Key;
             public string Name;
-            public string Kind;      // build, godrock, arena, lobby
+            public string Kind;      // lobby, build, godrock, arena (island), box, duo, facecheck (walled spot in the landscape)
             public int Biome;        // TerrainBiome bit
             public int Splat;        // TerrainSplat bit
             public string Prefab;    // godrock prefab, or null
             public float X, Y, Z;
             public float Size;       // flat square edge in metres
-            public bool Island;
+            public float HalfX, HalfZ;   // walls of arenas and boxes
+            [Newtonsoft.Json.JsonIgnore] public float Relief;   // how many metres of hill a box may have
         }
 
         public class PlotData
@@ -61,30 +63,37 @@ namespace Oxide.Plugins
             var list = new List<Plot>
             {
                 P("lobby", "Lobby", "lobby", TerrainBiome.TEMPERATE, TerrainSplat.GRAVEL),
-                P("arena_paintball", "Paintball", "arena", TerrainBiome.TEMPERATE, TerrainSplat.GRASS),
-                P("arena_vorstadt", "Vorstadt", "arena", TerrainBiome.TEMPERATE, TerrainSplat.GRASS),
-                P("arena_facecheck", "Facecheck", "arena", TerrainBiome.ARID, TerrainSplat.SAND),
-                P("arena_duell", "Duell-Boxen", "arena", TerrainBiome.TUNDRA, TerrainSplat.GRAVEL),
-                P("arena_container", "Containerhof", "arena", TerrainBiome.ARID, TerrainSplat.DIRT),
-                P("build_wiese", "Wiese", "build", TerrainBiome.TEMPERATE, TerrainSplat.GRASS),
-                P("build_wald", "Waldboden", "build", TerrainBiome.TEMPERATE, TerrainSplat.FOREST),
-                P("build_wueste", "Wüste", "build", TerrainBiome.ARID, TerrainSplat.SAND),
-                P("build_schnee", "Schnee", "build", TerrainBiome.ARCTIC, TerrainSplat.SNOW),
+                A("nuketown", "Nuketown", 42f, 24f, TerrainBiome.TEMPERATE, TerrainSplat.GRASS),
+                A("shipment", "Shipment", 24f, 24f, TerrainBiome.ARID, TerrainSplat.GRAVEL),
+                A("busdepot", "Bus depot", 36f, 24f, TerrainBiome.ARID, TerrainSplat.DIRT),
+                A("ruins", "Ruins", 30f, 30f, TerrainBiome.TUNDRA, TerrainSplat.GRAVEL),
+                P("build_wiese", "Meadow", "build", TerrainBiome.TEMPERATE, TerrainSplat.GRASS),
+                P("build_wald", "Forest floor", "build", TerrainBiome.TEMPERATE, TerrainSplat.FOREST),
+                P("build_wueste", "Desert", "build", TerrainBiome.ARID, TerrainSplat.SAND),
+                P("build_schnee", "Snow", "build", TerrainBiome.ARCTIC, TerrainSplat.SNOW),
                 P("build_tundra", "Tundra", "build", TerrainBiome.TUNDRA, TerrainSplat.GRASS),
-                P("build_dschungel", "Dschungel", "build", TerrainBiome.JUNGLE, TerrainSplat.FOREST),
-                P("build_steine", "Steinfeld", "build", TerrainBiome.ARID, TerrainSplat.STONES),
+                P("build_dschungel", "Jungle", "build", TerrainBiome.JUNGLE, TerrainSplat.FOREST),
+                P("build_steine", "Stone field", "build", TerrainBiome.ARID, TerrainSplat.STONES),
             };
             foreach (var c in "abcdefghij")
                 list.Add(R("godrock_" + c, "Godrock " + char.ToUpper(c), Rocks + "v3_rock_formations_large/rock_formation_" + c + ".prefab", TerrainBiome.TEMPERATE, TerrainSplat.GRASS));
             foreach (var c in "ab")
-                list.Add(R("godrock_arid_" + c, "Wüsten-Godrock " + char.ToUpper(c), Rocks + "v3_arid_rock_formations/formation_large_arid_" + c + ".prefab", TerrainBiome.ARID, TerrainSplat.SAND));
+                list.Add(R("godrock_arid_" + c, "Desert godrock " + char.ToUpper(c), Rocks + "v3_arid_rock_formations/formation_large_arid_" + c + ".prefab", TerrainBiome.ARID, TerrainSplat.SAND));
             foreach (var c in "abcd")
-                list.Add(R("godrock_coast_" + c, "Küsten-Godrock " + char.ToUpper(c), "assets/content/nature/rock_formations_v2/coastal_prefabs/rock_formation_large_" + c + "_coastal.prefab", TerrainBiome.TEMPERATE, TerrainSplat.SAND));
+                list.Add(R("godrock_coast_" + c, "Coastal godrock " + char.ToUpper(c), "assets/content/nature/rock_formations_v2/coastal_prefabs/rock_formation_large_" + c + "_coastal.prefab", TerrainBiome.TEMPERATE, TerrainSplat.SAND));
             return list;
         }
 
         private static Plot P(string key, string name, string kind, int biome, int splat) =>
             new Plot { Key = key, Name = name, Kind = kind, Biome = biome, Splat = splat, Size = Half * 2f };
+
+        private static Plot A(string key, string name, float halfX, float halfZ, int biome, int splat)
+        {
+            var p = P("arena_" + key, name, "arena", biome, splat);
+            p.HalfX = halfX;
+            p.HalfZ = halfZ;
+            return p;
+        }
 
         private static Plot R(string key, string name, string prefab, int biome, int splat)
         {
@@ -121,9 +130,11 @@ namespace Oxide.Plugins
             int mask = LayerMask.GetMask("Terrain", "World", "Default");
             foreach (var p in data.Plots)
             {
+                bool box = p.Kind == "box" || p.Kind == "duo" || p.Kind == "facecheck";
+                float reach = box ? p.HalfX : Half;
                 float lo = float.MaxValue, hi = float.MinValue;
-                for (float dx = -Half + 5f; dx <= Half - 5f; dx += 10f)
-                for (float dz = -Half + 5f; dz <= Half - 5f; dz += 10f)
+                for (float dx = -reach + 2f; dx <= reach - 2f; dx += reach / 8f)
+                for (float dz = -reach + 2f; dz <= reach - 2f; dz += reach / 8f)
                 {
                     float h = TerrainMeta.HeightMap.GetHeight(new Vector3(p.X + dx, 0f, p.Z + dz));
                     lo = Mathf.Min(lo, h);
@@ -131,10 +142,55 @@ namespace Oxide.Plugins
                 }
                 RaycastHit hit;
                 float top = Physics.Raycast(new Vector3(p.X, 400f, p.Z), Vector3.down, out hit, 500f, mask) ? hit.point.y : float.NaN;
-                sb.AppendLine(string.Format("  {0,-20} ground {1:0.0}..{2:0.0}  centre top {3:0.0}  {4}", p.Key, lo, hi, top,
-                    hi - lo < 0.5f ? "flat" : p.Kind == "lobby" ? "landscape" : "NOT FLAT"));
+                string state = box ? "walls " + WallsFound(p, mask) : (hi - lo < 0.5f ? "flat" : p.Kind == "lobby" ? "landscape" : "NOT FLAT") + ", other land in view " + LandInView(p) + " %";
+                if (p.Kind == "arena") state += ", walls " + WallsFound(p, mask);
+                sb.AppendLine(string.Format("  {0,-22} {1,6:0} {2,6:0} ground {3:0.0}..{4:0.0}  centre top {5:0.0}  {6}", p.Key, p.X, p.Z, lo, hi, top, state));
             }
             Puts(sb.ToString());
+        }
+
+        // how much of the horizon shows land beyond the island's own hills, from eye height on the middle and the four edges of the plot
+        private static int LandInView(Plot p)
+        {
+            int seen = 0, all = 0;
+            foreach (var from in new[] { Vector2.zero, new Vector2(70f, 0f), new Vector2(-70f, 0f), new Vector2(0f, 70f), new Vector2(0f, -70f) })
+            for (int a = 0; a < 72; a++)
+            {
+                float sin = Mathf.Sin(a * 5f * Mathf.Deg2Rad), cos = Mathf.Cos(a * 5f * Mathf.Deg2Rad), best = -10f;
+                float eye = TerrainMeta.HeightMap.GetHeight(new Vector3(p.X + from.x, 0f, p.Z + from.y)) + 1.7f;
+                bool visible = false;
+                for (float d = 10f; d < 5000f && !visible; d += 10f)
+                {
+                    var at = new Vector3(p.X + from.x + sin * d, 0f, p.Z + from.y + cos * d);
+                    if (Mathf.Abs(at.x) > World.Size / 2f || Mathf.Abs(at.z) > World.Size / 2f) break;
+                    float h = TerrainMeta.HeightMap.GetHeight(at), slope = (h - eye) / d;
+                    bool own = Mathf.Max(Mathf.Abs(at.x - p.X), Mathf.Abs(at.z - p.Z)) < Reach;
+                    if (!own && h > 1f && slope > best) visible = true;
+                    best = Mathf.Max(best, slope);
+                }
+                all++;
+                if (visible) seen++;
+            }
+            return seen * 100 / all;
+        }
+
+        // rays from the inside at 4 m above the local ground: every one must end at the concrete wall
+        private static string WallsFound(Plot p, int mask)
+        {
+            int hits = 0, all = 0;
+            for (int side = 0; side < 4; side++)
+            {
+                float yaw = side * 90f, along = side % 2 == 0 ? p.HalfX : p.HalfZ, depth = side % 2 == 0 ? p.HalfZ : p.HalfX;
+                var rot = Quaternion.Euler(0f, yaw, 0f);
+                for (float a = -along + 1f; a < along; a += 2f)
+                {
+                    var from = new Vector3(p.X, 0f, p.Z) + rot * new Vector3(a, 0f, depth - 1.2f);
+                    from.y = TerrainMeta.HeightMap.GetHeight(from) + 4f;
+                    all++;
+                    if (Physics.Raycast(from, rot * Vector3.forward, 2.5f, mask)) hits++;
+                }
+            }
+            return hits + "/" + all;
         }
 
         // forge.prefabs <regex>: list prefab paths the game knows (for picking rocks, building parts...)
@@ -169,68 +225,317 @@ namespace Oxide.Plugins
             Puts(sb.ToString());
         }
 
-        [ConsoleCommand("forge.scan")]
-        private void CmdScan(ConsoleSystem.Arg arg)
+        // ---------- step 1: the bigger world ----------
+
+        // forge.world <file name>: moves the loaded procedural map into one corner of a 6000 world, the rest is open sea.
+        // The running server keeps the old picture: stop it and load the new file.
+        [ConsoleCommand("forge.world")]
+        private void CmdWorld(ConsoleSystem.Arg arg)
         {
             if (arg.Connection != null) return;
-            var land = new List<Spot>();
-            var sea = new List<Spot>();
-            FindSpots(land, sea);
-            Puts("land spots " + land.Count + ", sea spots " + sea.Count + "; picked " + Pick(land, sea, Specs().Count).Count + " of " + Specs().Count +
-                 "; rejected: monument " + _rejMonument + ", topology " + _rejTopology + ", steep " + _rejSteep + ", deep/mixed " + _rejWater);
-            var bits = new StringBuilder();
-            foreach (var pair in _rejBits.OrderByDescending(p => p.Value).Take(8)) bits.Append(" " + pair.Key + "=" + pair.Value);
-            Puts("forbidden topology hits:" + bits);
+            string name = arg.GetString(0, "");
+            var ws = World.Serialization;
+            float old = World.Size;
+            if (name == "" || ws == null || ws.world == null || ws.world.prefabs.Count == 0 || old >= NewSize) { Puts("Usage: forge.world <new map name>, with the untouched procedural map loaded."); return; }
+
+            var maps = new Dictionary<string, byte[]>
+            {
+                { "height", Grow(TerrainMeta.HeightMap.ToByteArray(), 2, TerrainMeta.HeightMap.res, old, true) },
+                { "water", Grow(TerrainMeta.WaterMap.ToByteArray(), 2, TerrainMeta.WaterMap.res, old, true) },
+                { "splat", Grow(TerrainMeta.SplatMap.ToByteArray(), 1, TerrainMeta.SplatMap.res, old, false) },
+                { "biome", Grow(TerrainMeta.BiomeMap.ToByteArray(), 1, TerrainMeta.BiomeMap.res, old, false) },
+                { "alpha", Grow(TerrainMeta.AlphaMap.ToByteArray(), 1, TerrainMeta.AlphaMap.res, old, false) },
+                { "topology", Grow(TerrainMeta.TopologyMap.ToByteArray(), 4, TerrainMeta.TopologyMap.res, old, false) },
+            };
+            maps["terrain"] = maps["height"];
+            foreach (var p in ws.world.prefabs) { var v = p.position; v.x += Shift; v.z += Shift; p.position = v; }
+            foreach (var path in ws.world.paths)
+                for (int i = 0; i < path.nodes.Count; i++) { var v = path.nodes[i]; v.x += Shift; v.z += Shift; path.nodes[i] = v; }
+            ws.ClearMaps();
+            foreach (var m in maps) ws.AddMap(m.Key, m.Value);
+            ws.world.size = NewSize;
+            Puts("Saved " + Write(ws, name) + " (" + old + " into " + NewSize + ", " + ws.world.prefabs.Count + " prefabs, " + ws.world.paths.Count + " paths). Restart with this map, then forge.build.");
         }
 
-        private int _rejMonument, _rejTopology, _rejSteep, _rejWater;
-        private readonly Dictionary<int, int> _rejBits = new Dictionary<int, int>();
+        // resamples one terrain map (layout [channel][z][x]) onto the bigger world; outside the old one its border goes on
+        private static byte[] Grow(byte[] src, int bytes, int res, float old, bool heights)
+        {
+            int layer = res * res * bytes, channels = src.Length / layer;
+            var dst = new byte[src.Length];
+            var at = new float[res];
+            for (int i = 0; i < res; i++)
+            {
+                float world = (heights ? i / (float)(res - 1) : (i + 0.5f) / res) * NewSize - NewSize / 2f;
+                float u = (world - Shift + old / 2f) / old;
+                at[i] = Mathf.Clamp(heights ? u * (res - 1) : Mathf.Floor(u * res), 0f, res - 1);
+            }
+            System.Threading.Tasks.Parallel.For(0, res, z =>
+            {
+                for (int c = 0; c < channels; c++)
+                for (int x = 0; x < res; x++)
+                {
+                    int to = c * layer + (z * res + x) * bytes;
+                    if (!heights)
+                    {
+                        int from = c * layer + ((int)at[z] * res + (int)at[x]) * bytes;
+                        for (int b = 0; b < bytes; b++) dst[to + b] = src[from + b];
+                        continue;
+                    }
+                    int x0 = (int)at[x], z0 = (int)at[z], x1 = System.Math.Min(x0 + 1, res - 1), z1 = System.Math.Min(z0 + 1, res - 1);
+                    float fx = at[x] - x0, fz = at[z] - z0;
+                    float h = (Short(src, (z0 * res + x0) * 2) * (1f - fx) + Short(src, (z0 * res + x1) * 2) * fx) * (1f - fz)
+                            + (Short(src, (z1 * res + x0) * 2) * (1f - fx) + Short(src, (z1 * res + x1) * 2) * fx) * fz;
+                    short v = (short)System.Math.Round(h);
+                    dst[to] = (byte)v;
+                    dst[to + 1] = (byte)(v >> 8);
+                }
+            });
+            return dst;
+        }
 
-        // forge.build <file name>: flattens and paints the plots on the live terrain, then saves the whole map
+        private static short Short(byte[] a, int i) => (short)(a[i] | a[i + 1] << 8);
+
+        // ---------- step 2: islands and fight boxes ----------
+
+        // forge.build <file name>: raises the islands, walls in the fight boxes, then saves the whole map
         [ConsoleCommand("forge.build")]
         private void CmdBuild(ConsoleSystem.Arg arg)
         {
             if (arg.Connection != null) return;
-            string name = arg.GetString(0, "lobby_v1");
+            string name = arg.GetString(0, "");
             var ws = World.Serialization;
-            if (ws == null || ws.world == null || ws.world.prefabs.Count == 0) { Puts("No map data loaded."); return; }
+            if (name == "" || ws == null || ws.world == null || World.Size != NewSize) { Puts("Usage: forge.build <new map name>, with the map from forge.world loaded."); return; }
 
             var specs = Specs();
-            var land = new List<Spot>();
-            var sea = new List<Spot>();
-            FindSpots(land, sea);
-            var spots = Pick(land, sea, specs.Count);
-            if (spots.Count < specs.Count) Puts("Only room for " + spots.Count + " of " + specs.Count + " plots, the rest are left out.");
-
+            var spots = IslandSpots(specs.Count);
+            if (spots.Count < specs.Count) { Puts("Only room for " + spots.Count + " of " + specs.Count + " islands."); return; }
             var data = new PlotData { Map = name + ".map" };
-            for (int i = 0; i < spots.Count; i++)
+            for (int i = 0; i < specs.Count; i++)
             {
-                var plot = specs[i];
-                var s = spots[i];
-                plot.X = Mathf.Round(s.X);
-                plot.Z = Mathf.Round(s.Z);
-                plot.Island = s.Sea;
-                plot.Y = s.Sea ? IslandHeight : Mathf.Round(Mathf.Max(s.Median, IslandHeight * 0.5f));
-                data.Plots.Add(plot);
+                specs[i].X = spots[i].x;
+                specs[i].Z = spots[i].y;
+                specs[i].Y = IslandHeight;
+                ShapeTerrain(specs[i]);
+                data.Plots.Add(specs[i]);
+            }
+            int removed = ws.world.prefabs.RemoveAll(p => specs.Any(q => Mathf.Abs(p.position.x - q.X) < Reach && Mathf.Abs(p.position.z - q.Z) < Reach));
+
+            foreach (var plot in specs)
+            {
+                if (plot.Prefab != null) Put(ws, plot.Prefab, new Vector3(plot.X, plot.Y, plot.Z), (plot.Key.GetHashCode() & 0xff) * 1.4f);
+                if (plot.Kind != "arena") continue;
+                WallRing(ws, plot);
+                foreach (var p in Props(plot.Key)) Put(ws, p.Prefab, new Vector3(plot.X + p.X, plot.Y + p.Y, plot.Z + p.Z), p.Yaw);
             }
 
-            foreach (var plot in data.Plots) ShapeTerrain(plot);
-            int removed = ClearPrefabs(ws, data.Plots);
-            foreach (var plot in data.Plots)
+            var boxes = FindBoxes(ws, specs);
+            foreach (var box in boxes)
             {
-                if (plot.Prefab == null) continue;
-                uint id = StringPool.Get(plot.Prefab);
-                if (id == 0) { Puts("Unknown prefab " + plot.Prefab); continue; }
-                ws.AddPrefab("Decor", id, new Vector3(plot.X, plot.Y, plot.Z), Quaternion.Euler(0f, (plot.Key.GetHashCode() & 0xff) * 1.4f, 0f), Vector3.one);
+                removed += Soften(ws, box);
+                // nothing that is as high as the wall may stand next to it
+                removed += ws.world.prefabs.RemoveAll(p => p.category != "Monument" && Mathf.Abs(Mathf.Max(Mathf.Abs(p.position.x - box.X), Mathf.Abs(p.position.z - box.Z)) - box.HalfX) < 5f);
+                WallRing(ws, box);
+                data.Plots.Add(box);
             }
 
             string path = SaveMap(ws, name);
             Interface.Oxide.DataFileSystem.WriteObject(PlotFile, data);
-
-            var sb = new StringBuilder();
-            sb.AppendLine("Saved " + path + " (" + data.Plots.Count + " plots, " + removed + " prefabs cleared).");
-            foreach (var p in data.Plots) sb.AppendLine(string.Format("  {0,-22} {1,7:0} {2,6:0} {3,7:0} {4}", p.Key, p.X, p.Y, p.Z, p.Island ? "island" : ""));
+            var sb = new StringBuilder("Saved " + path + " (" + specs.Count + " islands, " + boxes.Count + " fight boxes, " + removed + " prefabs cleared). Next: forge.lobby.\n");
+            foreach (var p in data.Plots) sb.AppendLine(string.Format("  {0,-22} {1,7:0} {2,6:0} {3,7:0}", p.Key, p.X, p.Y, p.Z));
             Puts(sb.ToString());
+        }
+
+        private static bool Put(WorldSerialization ws, string prefab, Vector3 pos, float yaw)
+        {
+            uint id = StringPool.Get(prefab);
+            if (id == 0) { Interface.Oxide.LogWarning("[Map Forge] unknown prefab " + prefab); return false; }
+            ws.AddPrefab("Decor", id, pos, Quaternion.Euler(0f, yaw, 0f), Vector3.one);
+            return true;
+        }
+
+        // forge.boxes: dry run, where would the fight boxes go?
+        [ConsoleCommand("forge.boxes")]
+        private void CmdBoxes(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null || World.Serialization == null) return;
+            var islands = Interface.Oxide.DataFileSystem.ReadObject<PlotData>(PlotFile).Plots.Where(p => p.Kind == "lobby" || p.Kind == "build" || p.Kind == "godrock" || p.Kind == "arena").ToList();
+            var boxes = FindBoxes(World.Serialization, islands);
+            Puts(boxes.Count + " fight boxes: " + string.Join(", ", boxes.Select(b => b.Key + " " + b.X + "," + b.Z)));
+        }
+
+        // the spots farthest from any land, one after the other
+        private static List<Vector2> IslandSpots(int count)
+        {
+            var land = new List<Vector2>();
+            float half = World.Size / 2f;
+            for (float x = -half; x <= half; x += 60f)
+            for (float z = -half; z <= half; z += 60f)
+                if (TerrainMeta.HeightMap.GetHeight(new Vector3(x, 0f, z)) > 0.5f) land.Add(new Vector2(x, z));
+            var free = new List<KeyValuePair<float, Vector2>>();
+            float edge = half - Reach - 10f;
+            for (float x = -edge; x <= edge; x += 25f)
+            for (float z = -edge; z <= edge; z += 25f)
+            {
+                var p = new Vector2(x, z);
+                float d = float.MaxValue;
+                foreach (var l in land) d = Mathf.Min(d, (l - p).sqrMagnitude);
+                if (d > 500f * 500f) free.Add(new KeyValuePair<float, Vector2>(d, p));
+            }
+            var picked = new List<Vector2>();
+            foreach (var f in free.OrderByDescending(f => f.Key))
+            {
+                if (picked.Count >= count) break;
+                if (picked.All(p => (p - f.Value).sqrMagnitude >= IslandGap * IslandGap)) picked.Add(f.Value);
+            }
+            return picked;
+        }
+
+        private static readonly KeyValuePair<int, string>[] BoxBiomes =
+        {
+            new KeyValuePair<int, string>(TerrainBiome.TEMPERATE, "Forest"), new KeyValuePair<int, string>(TerrainBiome.ARID, "Desert"),
+            new KeyValuePair<int, string>(TerrainBiome.TUNDRA, "Tundra"), new KeyValuePair<int, string>(TerrainBiome.ARCTIC, "Snow"), new KeyValuePair<int, string>(TerrainBiome.JUNGLE, "Jungle"),
+        };
+
+        // random spots in the natural landscape of every biome: one big box for teams, four for duels, two small ones for facecheck
+        private static List<Plot> FindBoxes(WorldSerialization ws, List<Plot> islands)
+        {
+            var rng = new System.Random(1337);
+            var found = new List<Plot>();
+            var big = ws.world.prefabs.Where(p => { string n = StringPool.Get(p.id); return n.Contains("cliff") || n.Contains("formation_large") || n.Contains("rock_formation_huge") || n.Contains("canyon"); })
+                .Select(p => new Vector2(p.position.x, p.position.z)).ToList();
+            var monuments = TerrainMeta.Path != null ? TerrainMeta.Path.Monuments.Where(m => m != null).ToList() : new List<MonumentInfo>();
+            float half = World.Size / 2f - 100f;
+            foreach (var want in new[] { new { Kind = "duo", Half = 36f, Count = 1, Range = 10f, Name = " arena" }, new { Kind = "box", Half = 24f, Count = 4, Range = 8f, Name = " box " }, new { Kind = "facecheck", Half = 12f, Count = 2, Range = 3.5f, Name = " facecheck " } })
+            foreach (var biome in BoxBiomes)
+            {
+                int n = 0;
+                // gentle ground first, hilly ground (Soften lowers it, big rocks go) only when there is not enough of it
+                for (int tries = 0; tries < 150000 && n < want.Count; tries++)
+                {
+                    float relax = tries < 25000 ? 1f : 4f;
+                    var c = new Vector3((float)(rng.NextDouble() * 2 - 1) * half, 0f, (float)(rng.NextDouble() * 2 - 1) * half);
+                    if (TerrainMeta.BiomeMap.GetBiomeMaxType(c) != biome.Key || TerrainMeta.HeightMap.GetHeight(c) < 4f) continue;
+                    if (islands.Any(i => Mathf.Abs(i.X - c.x) < Reach + want.Half && Mathf.Abs(i.Z - c.z) < Reach + want.Half)) continue;
+                    if (found.Any(f => Mathf.Abs(f.X - c.x) < f.HalfX + want.Half + 60f && Mathf.Abs(f.Z - c.z) < f.HalfZ + want.Half + 60f)) continue;
+                    if (relax == 1f && big.Any(b => Mathf.Abs(b.x - c.x) < want.Half + 15f && Mathf.Abs(b.y - c.z) < want.Half + 15f)) continue;
+                    if (monuments.Any(m => Mathf.Abs(m.transform.position.x - c.x) < Mathf.Min(m.Bounds.extents.x, 150f) + want.Half + MonumentGap && Mathf.Abs(m.transform.position.z - c.z) < Mathf.Min(m.Bounds.extents.z, 150f) + want.Half + MonumentGap)) continue;
+                    float lo = float.MaxValue, hi = float.MinValue, steep = 0f;
+                    bool bad = false;
+                    for (float dx = -want.Half - 3f; dx <= want.Half + 3f && !bad; dx += 3f)
+                    for (float dz = -want.Half - 3f; dz <= want.Half + 3f; dz += 3f)
+                    {
+                        var p = c + new Vector3(dx, 0f, dz);
+                        if ((TerrainMeta.TopologyMap.GetTopology(p) & (relax == 1f ? Forbidden : Forbidden & ~TerrainTopology.CLIFF)) != 0) { bad = true; break; }
+                        float h = TerrainMeta.HeightMap.GetHeight(p);
+                        lo = Mathf.Min(lo, h);
+                        hi = Mathf.Max(hi, h);
+                        steep = Mathf.Max(steep, Mathf.Abs(TerrainMeta.HeightMap.GetHeight(p + Vector3.right * 3f) - h), Mathf.Abs(TerrainMeta.HeightMap.GetHeight(p + Vector3.forward * 3f) - h));
+                    }
+                    if (bad || lo < 3f || hi - lo > want.Range * relax || steep * Mathf.Min(1f, want.Range / (hi - lo)) > 1.7f) continue;
+                    n++;
+                    found.Add(new Plot
+                    {
+                        Key = want.Kind + "_" + biome.Value.ToLowerInvariant() + "_" + n, Name = biome.Value + want.Name + (want.Count > 1 ? n.ToString() : ""), Kind = want.Kind, Biome = biome.Key,
+                        X = Mathf.Round(c.x), Y = TerrainMeta.HeightMap.GetHeight(c), Z = Mathf.Round(c.z), Size = want.Half * 2f, Relief = want.Range, HalfX = want.Half, HalfZ = want.Half,
+                    });
+                }
+            }
+            return found;
+        }
+
+        // a box on hilly ground: the same hills, only lower, and the big rocks gone
+        private static int Soften(WorldSerialization ws, Plot box)
+        {
+            var hm = TerrainMeta.HeightMap;
+            float lo = float.MaxValue, hi = float.MinValue;
+            ForPixels(hm.res, box, box.HalfX, (i, j, x, z) => { float h = hm.GetHeight(i, j); lo = Mathf.Min(lo, h); hi = Mathf.Max(hi, h); });
+            if (hi - lo <= box.Relief) return 0;
+            float middle = (lo + hi) / 2f, factor = box.Relief / (hi - lo);
+            const float blend = 24f;
+            ForPixels(hm.res, box, box.HalfX + blend, (i, j, x, z) =>
+            {
+                float off = Mathf.Max(Mathf.Abs(x - box.X), Mathf.Abs(z - box.Z)) - box.HalfX - 2f;
+                float k = Mathf.Lerp(factor, 1f, Smooth(off / (blend - 2f)));
+                hm.SetHeight(i, j, (middle + (hm.GetHeight(i, j) - middle) * k - TerrainMeta.Position.y) / TerrainMeta.Size.y);
+            });
+            box.Y = hm.GetHeight(new Vector3(box.X, 0f, box.Z));
+            return ws.world.prefabs.RemoveAll(p => p.category != "Monument" && Mathf.Abs(p.position.x - box.X) < box.HalfX + blend && Mathf.Abs(p.position.z - box.Z) < box.HalfX + blend);
+        }
+
+        // grey concrete wall around an arena: 12 m pieces, each stands on the lowest ground under it; a second row where a slope would let players over
+        private const string WallPart = "assets/content/structures/perimeter_walls/perimeter_wall_straight.prefab";
+
+        private static void WallRing(WorldSerialization ws, Plot plot)
+        {
+            for (int side = 0; side < 4; side++)
+            {
+                float yaw = side * 90f, along = side % 2 == 0 ? plot.HalfX : plot.HalfZ, depth = side % 2 == 0 ? plot.HalfZ : plot.HalfX;
+                var rot = Quaternion.Euler(0f, yaw, 0f);
+                for (float a = -along + 6f; a < along; a += 12f)
+                {
+                    float lo = float.MaxValue, hi = float.MinValue;
+                    for (float d = -6f; d <= 6f; d += 1f)
+                    for (float w = -3f; w <= 0f; w += 1f)
+                    {
+                        float h = TerrainMeta.HeightMap.GetHeight(new Vector3(plot.X, 0f, plot.Z) + rot * new Vector3(a + d, 0f, depth + w));
+                        if (w == 0f) lo = Mathf.Min(lo, h);
+                        hi = Mathf.Max(hi, h);
+                    }
+                    // the piece reaches from its origin 12 m to the left and 6 m up
+                    var at = new Vector3(plot.X, lo, plot.Z) + rot * new Vector3(a + 6f, 0f, depth);
+                    Put(ws, WallPart, at, yaw);
+                    if (lo + 6f - hi < 4.5f) Put(ws, WallPart, at + Vector3.up * 5.9f, yaw);
+                }
+            }
+        }
+
+        // ---------- what stands on the arena islands ----------
+
+        private class Prop { public string Prefab; public float X, Y, Z, Yaw; }
+
+        private const string Ruin = "assets/content/structures/house_ruins/rowhouse_ruin_";
+        private const string Box = "assets/content/props/shipping_containers/shipping_container_";
+        private const string Cars = "assets/content/vehicles/";
+
+        // x, z in metres from the middle, the same for both sides: Twin adds the part turned by 180 degrees, Four by 90 each
+        private static List<Prop> Props(string key)
+        {
+            var list = new List<Prop>();
+            System.Action<string, float, float, float, float> one = (prefab, x, z, yaw, y) => list.Add(new Prop { Prefab = prefab + ".prefab", X = x, Y = y, Z = z, Yaw = yaw });
+            System.Action<string, float, float, float, float> twin = (prefab, x, z, yaw, y) => { one(prefab, x, z, yaw, y); one(prefab, -x, -z, yaw + 180f, y); };
+            System.Action<string, float, float, float, float> four = (prefab, x, z, yaw, y) => { twin(prefab, x, z, yaw, y); twin(prefab, z, -x, yaw + 90f, y); };
+            switch (key)
+            {
+                case "arena_nuketown":     // two houses with garages look at each other across a street with a bus and a truck
+                    twin(Ruin + "2st_9x12", -24f, 8f, 90f, 0f);
+                    twin("assets/content/structures/portacabin_buildings/portacabin_building_900_1200_a", -25f, -12f, 270f, 0f);
+                    one(Cars + "bus/bus_green", -3.5f, 8f, 12f, 0f);
+                    one(Cars + "trailer/trailer_lorry", 4f, -14f, 350f, 0f);
+                    twin(Cars + "compact/compact_car_a_light_blue", -13f, -10f, 100f, 0f);
+                    twin(Cars + "van/van_e_white", -10f, 20f, 80f, 0f);
+                    twin(Cars + "compact/compact_car_a_red", -35f, 17f, 15f, 0f);
+                    break;
+                case "arena_shipment":     // containers in a pinwheel, tight corners
+                    one(Box + "300_a_yellow", 0f, 0f, 45f, 0f);
+                    four(Box + "600_a_blue", 7f, 8f, 0f, 0f);
+                    four(Box + "900_a_red", 14f, 16.5f, 0f, 0f);
+                    four(Box + "300_a_white", 14f, 16.5f, 8f, 3f);
+                    break;
+                case "arena_busdepot":     // rows of parked buses and trucks
+                    twin(Cars + "bus/bus_green", -18f, 7f, 0f, 0f);
+                    twin(Cars + "bus/bus_white", -11f, -8f, 0f, 0f);
+                    twin(Cars + "bus/bus_white", -4f, 8f, 4f, 0f);
+                    twin(Cars + "truck_cabin/truck_trailer_a", -25f, -10f, 350f, 0f);
+                    twin(Cars + "van/van_f_yellow", -27f, 14f, 70f, 0f);
+                    twin(Cars + "compact/compact_car_a_rusty", 0f, -17f, 80f, 0f);
+                    break;
+                case "arena_ruins":        // a block of burnt out row houses
+                    one(Ruin + "2st_9x12b", 0f, 0f, 45f, 0f);
+                    twin(Ruin + "1st_6x12", -16f, 13f, 0f, 0f);
+                    twin(Ruin + "2st_6x12", -14f, -14f, 90f, 0f);
+                    break;
+            }
+            return list;
         }
 
         private static string SaveMap(WorldSerialization ws, string name)
@@ -244,7 +549,11 @@ namespace Oxide.Plugins
             ws.AddMap("topology", TerrainMeta.TopologyMap.ToByteArray());
             ws.AddMap("water", TerrainMeta.WaterMap.ToByteArray());
             ws.world.size = (uint)World.Size;
+            return Write(ws, name);
+        }
 
+        private static string Write(WorldSerialization ws, string name)
+        {
             string folder = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "..", "..", "maps_public"));
             System.IO.Directory.CreateDirectory(folder);
             string path = System.IO.Path.Combine(folder, name + ".map");
@@ -382,115 +691,50 @@ namespace Oxide.Plugins
             return hill + (ground + ridge) * pad;
         }
 
-        // ---------- finding spots ----------
-
-        private class Spot
-        {
-            public float X, Z, Score, Median;
-            public bool Sea;
-        }
-
-        private void FindSpots(List<Spot> land, List<Spot> sea)
-        {
-            float half = World.Size / 2f - EdgeMargin;
-            float reach = Half + Blend;
-            var monuments = TerrainMeta.Path != null ? TerrainMeta.Path.Monuments : new List<MonumentInfo>();
-            var heights = new List<float>();
-            for (float x = -half; x <= half; x += GridStep)
-            for (float z = -half; z <= half; z += GridStep)
-            {
-                bool near = false;
-                foreach (var m in monuments)
-                {
-                    if (m == null) continue;
-                    // lakes, canyons and swamps count as monuments with huge bounds; their topology already keeps us out
-                    float r = Mathf.Min(Mathf.Max(m.Bounds.extents.x, m.Bounds.extents.z), 120f) + reach + MonumentGap;
-                    if (Mathf.Abs(m.transform.position.x - x) < r && Mathf.Abs(m.transform.position.z - z) < r) { near = true; break; }
-                }
-                if (near) { _rejMonument++; continue; }
-
-                heights.Clear();
-                bool bad = false;
-                for (float dx = -reach; dx <= reach && !bad; dx += Sample)
-                for (float dz = -reach; dz <= reach; dz += Sample)
-                {
-                    var pos = new Vector3(x + dx, 0f, z + dz);
-                    int hit = TerrainMeta.TopologyMap.GetTopology(pos) & Forbidden;
-                    if (hit != 0)
-                    {
-                        bad = true;
-                        int n;
-                        _rejBits.TryGetValue(hit, out n);
-                        _rejBits[hit] = n + 1;
-                        break;
-                    }
-                    heights.Add(TerrainMeta.HeightMap.GetHeight(pos));
-                }
-                if (bad || heights.Count == 0) { _rejTopology++; continue; }
-                heights.Sort();
-                float lo = heights[0], hi = heights[heights.Count - 1], median = heights[heights.Count / 2];
-                if (lo > 1f && hi - lo <= MaxLandRange)
-                    land.Add(new Spot { X = x, Z = z, Median = median, Score = hi - lo });
-                else if (hi < 1f && lo > -MaxSeaDepth)
-                    sea.Add(new Spot { X = x, Z = z, Median = median, Score = 1000f - lo, Sea = true });
-                else if (lo > 1f) _rejSteep++;
-                else _rejWater++;
-            }
-        }
-
-        // best spots first, land before sea, squares never overlap
-        private static List<Spot> Pick(List<Spot> land, List<Spot> sea, int count)
-        {
-            float gap = (Half + Blend) * 2f + 20f;
-            var picked = new List<Spot>();
-            foreach (var s in land.OrderBy(s => s.Score).Concat(sea.OrderBy(s => s.Score)))
-            {
-                if (picked.Count >= count) break;
-                bool clash = false;
-                foreach (var p in picked) if (Mathf.Abs(p.X - s.X) < gap && Mathf.Abs(p.Z - s.Z) < gap) { clash = true; break; }
-                if (!clash) picked.Add(s);
-            }
-            return picked;
-        }
-
         // ---------- shaping ----------
 
-        // weight 1 on the flat square, smooth fall-off over the blend band, 0 outside (square, not round)
-        private static float Weight(Plot plot, float x, float z)
+        // 0 on the flat square, then metres from it (rounded corners)
+        private static float Off(Plot plot, float x, float z)
         {
-            float d = Mathf.Max(Mathf.Abs(x - plot.X), Mathf.Abs(z - plot.Z));
-            if (d <= Half) return 1f;
-            if (d >= Half + Blend) return 0f;
-            float t = 1f - (d - Half) / Blend;
-            return t * t * (3f - 2f * t);
+            float dx = Mathf.Max(0f, Mathf.Abs(x - plot.X) - Half), dz = Mathf.Max(0f, Mathf.Abs(z - plot.Z) - Half);
+            return Mathf.Sqrt(dx * dx + dz * dz);
         }
 
+        // an island out of the sea floor: flat in the middle, a ring of hills that hides everything else, a beach
         private static void ShapeTerrain(Plot plot)
         {
             var pos = TerrainMeta.Position;
             var size = TerrainMeta.Size;
-            float reach = Half + Blend;
 
             var hm = TerrainMeta.HeightMap;
-            ForPixels(hm.res, plot, reach, (i, j, x, z) =>
+            ForPixels(hm.res, plot, Reach, (i, j, x, z) =>
             {
-                float w = Weight(plot, x, z);
-                if (w <= 0f) return;
-                hm.SetHeight(i, j, (Mathf.Lerp(hm.GetHeight(i, j), plot.Y, w) - pos.y) / size.y);   // SetHeight takes 0..1, GetHeight gives metres
+                float off = Off(plot, x, z);
+                if (off >= RimUp + RimDown) return;
+                float top = plot.Y + 24f + 14f * Noise(x - plot.X, z - plot.Z, 30f, 40f + plot.X);
+                float h = off <= RimUp ? Mathf.Lerp(plot.Y, top, Smooth(off / RimUp)) : Mathf.Lerp(top, Mathf.Min(hm.GetHeight(i, j), -3f), Smooth((off - RimUp) / RimDown));
+                hm.SetHeight(i, j, (h - pos.y) / size.y);   // SetHeight takes 0..1, GetHeight gives metres
             });
 
+            int hills = plot.Biome == TerrainBiome.ARID ? TerrainSplat.SAND : plot.Biome == TerrainBiome.ARCTIC ? TerrainSplat.SNOW : TerrainSplat.GRASS;
             var splat = TerrainMeta.SplatMap;
-            ForPixels(splat.res, plot, reach, (i, j, x, z) => { if (Weight(plot, x, z) > 0.5f) splat.SetSplat(i, j, plot.Splat); });
+            ForPixels(splat.res, plot, Reach, (i, j, x, z) =>
+            {
+                float off = Off(plot, x, z), noise = Noise(x - plot.X, z - plot.Z, 12f, 700f);
+                if (off < RimUp + RimDown) splat.SetSplat(i, j, off < 2f ? plot.Splat : off > RimUp + RimDown * 0.6f ? TerrainSplat.SAND : noise > 0.68f ? TerrainSplat.ROCK : noise < 0.35f && hills == TerrainSplat.GRASS ? TerrainSplat.FOREST : hills);
+            });
 
             var biome = TerrainMeta.BiomeMap;
-            ForPixels(biome.res, plot, reach, (i, j, x, z) => { if (Weight(plot, x, z) > 0.3f) biome.SetBiome(i, j, plot.Biome); });
+            ForPixels(biome.res, plot, Reach, (i, j, x, z) => { if (Off(plot, x, z) < RimUp + RimDown) biome.SetBiome(i, j, plot.Biome); });
 
+            // trees grow on the hills; on arenas and in the lobby nothing grows (monument)
             var topo = TerrainMeta.TopologyMap;
-            ForPixels(topo.res, plot, reach, (i, j, x, z) =>
+            ForPixels(topo.res, plot, Reach, (i, j, x, z) =>
             {
-                if (Weight(plot, x, z) <= 0f) return;
+                float off = Off(plot, x, z);
+                if (off >= RimUp + RimDown * 0.65f) return;
                 topo.RemoveTopology(i, j, Cleared);
-                topo.AddTopology(i, j, TerrainTopology.FIELD | TerrainTopology.MAINLAND);
+                topo.AddTopology(i, j, TerrainTopology.MAINLAND | (off > 4f ? TerrainTopology.FOREST : TerrainTopology.FIELD | (plot.Kind == "arena" ? TerrainTopology.MONUMENT : 0)));
             });
         }
 
@@ -505,19 +749,6 @@ namespace Oxide.Plugins
             for (int j = z0; j <= z1; j++)
             for (int i = x0; i <= x1; i++)
                 act(i, j, pos.x + i / (float)(res - 1) * size.x, pos.z + j / (float)(res - 1) * size.z);
-        }
-
-        // trees, bushes, rocks and the like inside a plot would float or stick out of the new ground
-        private static int ClearPrefabs(WorldSerialization ws, List<Plot> plots)
-        {
-            float reach = Half + Blend;
-            return ws.world.prefabs.RemoveAll(p =>
-            {
-                if (p.category == "Monument") return false;
-                foreach (var plot in plots)
-                    if (Mathf.Abs(p.position.x - plot.X) < reach && Mathf.Abs(p.position.z - plot.Z) < reach) return true;
-                return false;
-            });
         }
     }
 }

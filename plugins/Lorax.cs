@@ -72,7 +72,7 @@ namespace Oxide.Plugins
         private void CmdLorax(BasePlayer player, string command, string[] args)
         {
             if (player == null) return;
-            if (!player.IsAdmin) { SendReply(player, "Nur für Admins."); return; }
+            if (!player.IsAdmin) { SendReply(player, "Admins only."); return; }
             string what = args.Length > 0 ? args[0].ToLowerInvariant() : "";
 
             if (what == "" || what == "status") { SendReply(player, StatusText()); return; }
@@ -82,21 +82,21 @@ namespace Oxide.Plugins
                 _amounts.Clear();
                 SaveData();
                 ApplyFarm();
-                SendReply(player, "Lorax aus: alles wieder normal.");
+                SendReply(player, "Lorax off: everything back to normal.");
                 return;
             }
 
             bool all = what == "all";
             if (!all && System.Array.IndexOf(Categories, what) < 0)
             {
-                SendReply(player, "Benutzung: /lorax [nodes|trees|farm|animals|all] (1-" + MaxAmount + ", Standard " + DefaultAmount + ")\n/lorax off, /lorax status, /lorax list");
+                SendReply(player, "Usage: /lorax [nodes|trees|farm|animals|all] (1-" + MaxAmount + ", default " + DefaultAmount + ")\n/lorax off, /lorax status, /lorax list");
                 return;
             }
             float amount = DefaultAmount;
             if (args.Length > 1 && (!float.TryParse(args[1].Replace(',', '.'), System.Globalization.NumberStyles.Float,
                     System.Globalization.CultureInfo.InvariantCulture, out amount) || amount < 1f || amount > MaxAmount))
             {
-                SendReply(player, "Menge 1 bis " + MaxAmount + ", z. B. /lorax trees 100 (1 = normal)");
+                SendReply(player, "Amount 1 to " + MaxAmount + ", e.g. /lorax trees 100 (1 = normal)");
                 return;
             }
 
@@ -107,7 +107,7 @@ namespace Oxide.Plugins
             }
             SaveData();
             ApplyFarm();
-            SendReply(player, string.Format("Lorax {0}: {1:0.#}x\n{2}", all ? "alles" : what, amount, StatusText()));
+            SendReply(player, string.Format("Lorax {0}: {1:0.#}x\n{2}", all ? "everything" : what, amount, StatusText()));
         }
 
         private string StatusText()
@@ -123,7 +123,7 @@ namespace Oxide.Plugins
 
         private string PopulationList()
         {
-            var sb = new StringBuilder("<color=#7ed957>Spawn-Populationen</color>");
+            var sb = new StringBuilder("<color=#7ed957>Spawn populations</color>");
             foreach (var pop in Populations())
                 sb.Append("\n  " + pop.name + " -> " + (Category(pop) ?? "-"));
             return sb.ToString();
