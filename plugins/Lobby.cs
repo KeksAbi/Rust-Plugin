@@ -1780,7 +1780,15 @@ namespace Oxide.Plugins
                 TestLayout(bot, problems);
                 bot.Kill();
             }
-            TestMatch(problems);
+            try { TestMatch(problems); }
+            catch (System.Exception e)
+            {
+                problems.Add("match test stopped: " + e);
+                _queue.RemoveAll(t => _bots.ContainsKey(t.Id));
+                foreach (var b in _bots.Values.ToList()) { LeaveRoom(b, false); _run.Remove(b.userID); _stats.Remove(b.userID); b.Kill(); }
+                _bots.Clear();
+                SaveStats();
+            }
             TestSnow(problems);
             var spawnCounts = _arenas.Where(a => !a.Build).GroupBy(a => a.Category).Select(g => g.Key + " min " + g.Min(a => a.Spawns.Count) + " avg " + g.Average(a => a.Spawns.Count).ToString("0"));
             // counter-check of the view test: of all spawn pairs some must see each other, otherwise it tests nothing
@@ -1982,7 +1990,9 @@ namespace Oxide.Plugins
                     var ray = new Ray(bot.eyes.position, (dir * (2f + n / 12) - Vector3.up * 1.5f).normalized);
                     RaycastHit hit;
                     if (!Physics.Raycast(ray, out hit, 8f, LayerMask.GetMask("Terrain"), QueryTriggerInteraction.Ignore)) continue;
-                    planner.DoBuild(new Construction.Target { valid = true, onTerrain = true, player = bot, ray = ray, position = hit.point, normal = hit.normal, rotation = Vector3.zero }, part);
+                    // another bot in the way: Rust wants to tell its name and fails, because a bot has no connection. Blocked, so try the next direction
+                    try { planner.DoBuild(new Construction.Target { valid = true, onTerrain = true, player = bot, ray = ray, position = hit.point, normal = hit.normal, rotation = Vector3.zero }, part); }
+                    catch (System.NullReferenceException) { }
                 }
                 if (room.Placed.Count == placed) problems.Add(label + name + " cannot be placed at the start in " + ArenaOf(room)?.Name);
                 else if (bot.inventory.GetAmount(item.info.itemid) != before - 1) problems.Add(label + name + " costs " + (before - bot.inventory.GetAmount(item.info.itemid)) + " instead of 1");
