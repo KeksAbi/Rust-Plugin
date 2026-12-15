@@ -2768,16 +2768,12 @@ namespace Oxide.Plugins
                 return;
             }
             var mode = room.Mode;
+            if (mode.Duel) { DrawDuel(player, room); return; }
             string score = null, detail;
             int kills, deaths;
             room.Kills.TryGetValue(player.userID, out kills);
             room.Deaths.TryGetValue(player.userID, out deaths);
-            if (mode.Duel)
-            {
-                score = room.ScoreA + " : " + room.ScoreB;
-                detail = Short(NameAt(room, 0), 14) + " against " + Short(NameAt(room, 1), 14) + ", first to " + room.Limit;
-            }
-            else if (mode.Teams)
+            if (mode.Teams)
             {
                 score = "<color=#ff6b86>" + room.ScoreA + "</color> : <color=#4da3ff>" + room.ScoreB + "</color>";
                 detail = (room.Team.ContainsKey(player.userID) && room.Team[player.userID] == 1 ? "You are blue" : "You are red") + (room.Limit > 0 ? ", first to " + room.Limit : "");
@@ -2801,7 +2797,7 @@ namespace Oxide.Plugins
                 score = RunText(player);
                 int side;
                 room.Team.TryGetValue(player.userID, out side);
-                detail = room.Out.Contains(player.userID) ? "You are out, the round goes on" : mode.Duel ? ArenaOf(room)?.Name ?? "-" : side == 1 ? "You are blue" : "You are red";
+                detail = room.Out.Contains(player.userID) ? "You are out, the round goes on" : side == 1 ? "You are blue" : "You are red";
             }
             UiKit.Panel(player, HudUi, "Hud", 0.5f, 1f, 0, -36, 372, 46, false, ui =>
             {
@@ -2813,28 +2809,54 @@ namespace Oxide.Plugins
             });
         }
 
-        // a matchmade fight, top right: everybody in this arena with the rating they came with, the own side first
+        // a team fight from matchmaking, top right: everybody in this arena with the rating they came with, the own side first
         private void DrawVersus(BasePlayer player, Room room)
         {
             int[] me;
-            var all = room == null ? null : room.Match != null ? room.Seats : room.Mode.Duel ? room.Players.Select((id, i) => new { id, i }).ToDictionary(x => x.id, x => new[] { x.i % 2, StatsOf(x.id).Elo }) : null;
-            if (all == null || !all.TryGetValue(player.userID, out me)) { UiKit.Hide(player, VersusUi); return; }
-            var seats = all.OrderBy(x => x.Value[0] == me[0] ? 0 : 1).ThenBy(x => x.Key == player.userID ? 0 : 1).ToList();
-            bool duel = room.Mode.Duel;
-            int high = duel ? 42 : 30;
-            UiKit.Panel(player, VersusUi, "Hud", 1f, 1f, -18, -18, 248, 14 + seats.Count * high, false, ui =>
+            if (room?.Match == null || room.Mode.Duel || !room.Seats.TryGetValue(player.userID, out me)) { UiKit.Hide(player, VersusUi); return; }
+            var seats = room.Seats.OrderBy(x => x.Value[0] == me[0] ? 0 : 1).ThenBy(x => x.Key == player.userID ? 0 : 1).ToList();
+            UiKit.Panel(player, VersusUi, "Hud", 1f, 1f, -18, -18, 248, 14 + seats.Count * 30, false, ui =>
             {
                 for (int i = 0; i < seats.Count; i++)
                 {
                     ulong id = seats[i].Key;
-                    int y = 7 + i * high, side = seats[i].Value[0];
+                    int y = 7 + i * 30, side = seats[i].Value[0];
                     bool gone = room.Out.Contains(id) || !room.Players.Contains(id);
                     ui.Panel(ui.Root, 14, y + 11, 8, 8, room.Mode.Teams ? (side == 0 ? UiKit.Pvp : UiKit.Build) : side == me[0] ? UiKit.Success : UiKit.Pvp, 4);
                     ui.Text(ui.Root, 32, y, 146, 30, Short(NameOf(id), 18), 13, gone ? ui.T.Faint : ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
                     ui.Text(ui.Root, 178, y, 56, 30, seats[i].Value[1].ToString(), 13, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
-                    if (duel) { var n = StatsOf(id); ui.Text(ui.Root, 32, y + 23, 202, 16, "K/D " + (n.Kills / (float)Mathf.Max(1, n.Deaths)).ToString("0.00", CultureInfo.InvariantCulture) + " · Headshots " + HeadRate(n), 11, ui.T.Muted); }
-                    if (i == seats.Count / 2 && i > 0) ui.Panel(ui.Root, 14, y, 220, 1, ui.T.Line);
+                    if (i == seats.Count / 2) ui.Panel(ui.Root, 14, y, 220, 1, ui.T.Line);
                 }
+            });
+        }
+
+        // 1v1: yourself on the left, the opponent on the right, with Steam picture and record; weapon, score and arena between them
+        private void DrawDuel(BasePlayer player, Room room)
+        {
+            ulong me = player.userID, foe = (room.Match != null ? room.Seats.Keys : (IEnumerable<ulong>)room.Players).FirstOrDefault(id => id != me);
+            bool first = room.Players.IndexOf(me) % 2 == 0;
+            string score = room.Match != null ? RunText(player) : (first ? room.ScoreA : room.ScoreB) + " : " + (first ? room.ScoreB : room.ScoreA);
+            var guns = KitOf(room, me).Guns;
+            string arena = ArenaOf(room)?.Name ?? "-";
+            UiKit.Panel(player, HudUi, "Hud", 0.5f, 1f, 0, -36, 600, 84, false, ui =>
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    ulong id = i == 0 ? me : foe;
+                    var align = i == 0 ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
+                    float x = i == 0 ? 82 : 368;
+                    if (id == 0) { ui.Text(ui.Root, x, 28, 150, 28, "Waiting for an opponent", 12, ui.T.Muted, align); continue; }
+                    Stats s;
+                    if (!_stats.TryGetValue(id, out s)) s = new Stats();
+                    ui.Avatar(ui.Root, id, i == 0 ? 12 : 528, 12, 60, 12);
+                    ui.Text(ui.Root, x, 8, 150, 20, Short(NameOf(id), 18), 14, ui.T.Text, align, UiKit.Strong);
+                    ui.Text(ui.Root, x, 27, 150, 18, "ELO " + s.Elo, 13, UiKit.Ink(i == 0 ? UiKit.Success : UiKit.Pvp), align, UiKit.Strong);
+                    ui.Text(ui.Root, x, 44, 150, 16, s.Wins + " W · " + s.Losses + " L · K/D " + (s.Kills / (float)Mathf.Max(1, s.Deaths)).ToString("0.00", CultureInfo.InvariantCulture), 11, ui.T.Muted, align);
+                    ui.Text(ui.Root, x, 59, 150, 16, "Headshots " + (s.Hits == 0 ? "-" : Mathf.RoundToInt(100f * s.Heads / s.Hits) + "%"), 11, ui.T.Muted, align);
+                }
+                ui.Text(ui.Root, 232, 7, 136, 16, Short(guns.Count > 1 ? "Random out of " + guns.Count : WeaponName(guns[0]), 26), 10, ui.T.Muted, TextAnchor.MiddleCenter);
+                ui.Text(ui.Root, 232, 23, 136, 36, score, 28, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
+                ui.Text(ui.Root, 232, 61, 136, 16, Short(arena, room.Match != null ? 24 : 15) + (room.Match != null ? "" : ", first to " + room.Limit), 10, ui.T.Muted, TextAnchor.MiddleCenter);
             });
         }
 
@@ -2918,8 +2940,6 @@ namespace Oxide.Plugins
             var p = BasePlayer.FindByID(id) ?? BasePlayer.FindSleeping(id);
             return p != null ? UiKit.Plain(p.displayName) : "Player " + id;
         }
-
-        private static string NameAt(Room room, int index) => room.Players.Count > index ? NameOf(room.Players[index]) : "…";
 
         private static void Reply(BasePlayer player, string message, string icon = "info", string color = null) => UiKit.Toast(player, message, icon, color);
 

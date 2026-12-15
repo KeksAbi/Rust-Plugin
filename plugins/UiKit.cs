@@ -212,6 +212,15 @@ namespace Oxide.Plugins
                 Add(Id(), mask, "{\"type\":\"UnityEngine.UI.RawImage\",\"png\":\"" + crc + "\",\"color\":\"1 1 1 1\",\"blocksRaycast\":false}" + Full);
             }
 
+            // the Steam picture of a player, the client loads it itself; until then a grey tile
+            public void Avatar(string parent, ulong steamId, float x, float y, float size, int radius)
+            {
+                var tile = Panel(parent, x, y, size, size, T.Fill, radius);
+                Icon(tile, "user", size * 0.3f, size * 0.3f, size * 0.4f, T.Faint);
+                var mask = Add(Id(), parent, Rounded(radius, White) + ",{\"type\":\"UnityEngine.UI.Mask\",\"showMaskGraphic\":false}" + Rect(x, y, size, size));
+                Add(Id(), mask, "{\"type\":\"UnityEngine.UI.RawImage\",\"steamid\":\"" + steamId + "\",\"color\":\"1 1 1 1\",\"blocksRaycast\":false}" + Full);
+            }
+
             // A list that scrolls when its content is higher than the view, one per page, on top of everything else. It lives beside the
             // page, not in it: while its size stays the same only the content is swapped, so an update does not jump back to the top.
             public string Scroll(float x, float y, float w, float h, float content)
@@ -497,7 +506,7 @@ namespace Oxide.Plugins
             if (player == null || _kit == null) return;
             var s = SessionOf(player);
             s.Toast?.Destroy();
-            float w = Mathf.Clamp(Ui.Width(text, 13) + 64f, 160f, 560f), top = s.Page == null ? 92f : 14f;   // above the window while a menu is open
+            float w = Mathf.Clamp(Ui.Width(text, 13) + 64f, 160f, 560f), top = s.Page == null ? 128f : 14f;   // above the window while a menu is open
             var ui = new Ui(ToastUi, Hud, !PrefsOf(player).NoMotion);
             ui.Add(ToastUi, "Overlay", Ui.Group(ui.Motion ? PageTime : 0f) + Ui.Rounded(18, Hex("#1C1C1E", 0.97f)) + ",{\"type\":\"RectTransform\",\"anchormin\":\"0.5 1\",\"anchormax\":\"0.5 1\",\"offsetmin\":\"" + F(-w / 2f) + " " + F(-top - 36f) + "\",\"offsetmax\":\"" + F(w / 2f) + " " + F(-top) + "\"}", ui.Motion ? CloseTime : 0f, ToastUi);
             ui.Outline(ToastUi, 0f, 0f, w, 36f, Hud.Edge, 18);

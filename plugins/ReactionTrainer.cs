@@ -205,7 +205,7 @@ namespace Oxide.Plugins
                 s.Parts.Add(sign);
                 _parts.Add(sign);
                 s.Signs[sign] = names[i];
-                if (LobbyWorld != null) LobbyWorld.Call("PaintSign", sign, i < Levels.Length ? Levels[i].Name : "LOBBY", i < Levels.Length ? Levels[i].Time.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " SEC" : "ZURÜCK");
+                if (LobbyWorld != null) LobbyWorld.Call("PaintSign", sign, i < Levels.Length ? Levels[i].Name : "LOBBY", i < Levels.Length ? Levels[i].Time.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " SEC" : "BACK");
             }
         }
 
