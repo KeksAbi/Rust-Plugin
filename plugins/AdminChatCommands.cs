@@ -45,7 +45,7 @@ namespace Oxide.Plugins
         }
         private const float MarkerTeleportHeightOffset = 3f;
         private const float RaycastStartHeight = 1000f;
-        private const float HammerRemoveRange = 10f;
+        private const float HammerRemoveRange = 30f;      // hammer + R removes, hammer + Ctrl+E honeycombs, this far
         private const string HarmonyId = "alex.adminchatcommands";
 
         private static AdminChatCommands _instance;
@@ -992,6 +992,12 @@ namespace Oxide.Plugins
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
             if (input == null) return;
+            // hammer + Ctrl+E on a foundation or floor: walls on all its edges and a floor on top (a honeycomb cell)
+            if (input.IsDown(BUTTON.DUCK) && input.WasJustPressed(BUTTON.USE) && HasBuffs(player))
+            {
+                var held = player.GetActiveItem();
+                if (held != null && held.info.shortname == "hammer") { Honeycomb(player); return; }
+            }
             bool reload = input.WasJustPressed(BUTTON.RELOAD);
             bool middle = input.WasJustPressed(BUTTON.FIRE_THIRD);
             if ((!reload && !middle) || !HasBuffs(player)) return;
@@ -1018,6 +1024,134 @@ namespace Oxide.Plugins
             entity.Kill(BaseNetworkable.DestroyMode.Gib);
             foreach (var twin in twins) if (!twin.IsDestroyed) twin.Kill(BaseNetworkable.DestroyMode.Gib);
             SendReply(player, "Entfernt: " + name + (twins.Count > 0 ? " (+" + twins.Count + " symmetrisch)" : ""));
+        }
+
+        // ---------- hammer + Ctrl+E: honeycomb cell ----------
+
+        private const string WallPrefab = "assets/prefabs/building core/wall/wall.prefab";
+        private static readonly Dictionary<string, string> FloorAbove = new Dictionary<string, string>
+        {
+            { "foundation", "assets/prefabs/building core/floor/floor.prefab" },
+            { "floor", "assets/prefabs/building core/floor/floor.prefab" },
+            { "foundation.triangle", "assets/prefabs/building core/floor.triangle/floor.triangle.prefab" },
+            { "floor.triangle", "assets/prefabs/building core/floor.triangle/floor.triangle.prefab" },
+        };
+        private const bool WallFlip = false;   // turns every wall 180 degrees, if their soft side ends up outside
+
+        private void Honeycomb(BasePlayer player)
+        {
+            RaycastHit hit;
+            if (!Physics.Raycast(player.eyes.HeadRay(), out hit, HammerRemoveRange, _removeMask, QueryTriggerInteraction.Ignore)) return;
+            var block = hit.GetEntity() as BuildingBlock;
+            string floorPrefab;
+            if (block == null || !FloorAbove.TryGetValue(block.ShortPrefabName, out floorPrefab))
+            {
+                SendReply(player, "Ctrl+E: auf eine Foundation oder einen Floor schauen.");
+                return;
+            }
+            bool roof;
+            int walls = HoneycombAt(block, floorPrefab, player.userID, out roof);
+            SendReply(player, "Honeycomb: " + walls + " Wände" + (roof ? " und Decke" : "") + " gesetzt.");
+        }
+
+        private static int HoneycombAt(BuildingBlock block, string floorPrefab, ulong ownerId, out bool roof)
+        {
+            uint colour = ColourOf(block);
+            int walls = 0;
+            foreach (var spot in WallSpots(block))
+                if (!BlockNear(spot.Key, 0.6f, "wall") && Place(WallPrefab, spot.Key, spot.Value, block, ownerId, colour) != null) walls++;
+            var top = block.transform.position + block.transform.up * 3f;
+            roof = !BlockNear(top, 0.6f, "floor") && Place(floorPrefab, top, block.transform.rotation, block, ownerId, colour) != null;
+            return walls;
+        }
+
+        // where the game would put a wall on each edge: the block's wall sockets matched with the wall's own socket
+        private static List<KeyValuePair<Vector3, Quaternion>> WallSpots(BuildingBlock block)
+        {
+            var spots = new List<KeyValuePair<Vector3, Quaternion>>();
+            var def = PrefabAttribute.server.Find<Construction>(block.prefabID);
+            var wallDef = PrefabAttribute.server.Find<Construction>(StringPool.Get(WallPrefab));
+            if (def == null || wallDef == null) return spots;
+            var male = wallDef.allSockets.FirstOrDefault(x => x.male && x.socketName.Contains("wall-male"));
+            if (male == null) return spots;
+            foreach (var female in def.allSockets)
+            {
+                // triangles spell it with an en dash: "wall–female"
+                if (!female.female || !female.socketName.Replace('\u2013', '-').Contains("wall-female")) continue;
+                var rot = block.transform.rotation * female.rotation * Quaternion.Inverse(male.rotation);
+                if (WallFlip) rot = Quaternion.AngleAxis(180f, Vector3.up) * rot;
+                var pos = block.transform.position + block.transform.rotation * female.position - rot * male.position;
+                spots.Add(new KeyValuePair<Vector3, Quaternion>(pos, rot));
+            }
+            return spots;
+        }
+
+        private static bool BlockNear(Vector3 at, float radius, string kind)
+        {
+            var found = new List<BuildingBlock>();
+            Vis.Entities(at, radius, found, LayerMask.GetMask("Construction"));
+            return found.Any(b => b != null && !b.IsDestroyed && b.ShortPrefabName.StartsWith(kind) && Vector3.Distance(b.transform.position, at) < radius);
+        }
+
+        private static BuildingBlock Place(string prefab, Vector3 pos, Quaternion rot, BuildingBlock source, ulong ownerId, uint colour)
+        {
+            var block = GameManager.server.CreateEntity(prefab, pos, rot, true) as BuildingBlock;
+            if (block == null) return null;
+            block.OwnerID = ownerId;
+            block.Spawn();
+            block.AttachToBuilding(source);
+            ChangeGrade(block, source.grade, source.skinID, colour > 0 ? (uint?)colour : null);
+            block.SetHealthToMax();
+            block.SendNetworkUpdate();
+            return block;
+        }
+
+        // server console: a stone square and triangle foundation in the air above the map centre, honeycombed twice
+        // (the second time must add nothing), wall middles checked against the edge middles, then all removed
+        [ConsoleCommand("honeycomb.test")]
+        private void CmdHoneyTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var spawned = new List<BaseEntity>();
+            foreach (var kind in new[] { "foundation", "foundation.triangle" })
+            {
+                var at = new Vector3(kind == "foundation" ? 0f : 20f, 400f, 0f);
+                var rot = Quaternion.Euler(0f, 37f, 0f);
+                var found = GameManager.server.CreateEntity("assets/prefabs/building core/" + kind + "/" + kind + ".prefab", at, rot, true) as BuildingBlock;
+                found.grounded = true;
+                found.Spawn();
+                found.ChangeGradeAndSkin(BuildingGrade.Enum.Stone, 0, false, true);
+                spawned.Add(found);
+                bool roof, roof2;
+                int walls = HoneycombAt(found, FloorAbove[kind], 0, out roof);
+                int again = HoneycombAt(found, FloorAbove[kind], 0, out roof2);
+                var near = new List<BuildingBlock>();
+                Vis.Entities(at + Vector3.up * 1.5f, 4f, near, LayerMask.GetMask("Construction"));
+                var parts = near.Where(b => b != found).ToList();
+                spawned.AddRange(parts.Cast<BaseEntity>());
+                var lines = new List<string>();
+                foreach (var w in parts.Where(b => b.ShortPrefabName == "wall"))
+                {
+                    var mid = w.transform.position + w.transform.up * 1.5f;   // wall middle, 1.5 m up
+                    var flat = found.transform.InverseTransformPoint(w.transform.position);
+                    lines.Add("wall at " + flat.ToString("F2") + " grade " + w.grade + ", up " + w.transform.up.ToString("F2") + ", forward " + w.transform.InverseTransformDirection(w.transform.forward).ToString("F2"));
+                }
+                var floor = parts.FirstOrDefault(b => b.ShortPrefabName.StartsWith("floor"));
+                Puts(kind + ": " + walls + " walls, roof " + roof + "; again " + again + " walls, roof " + roof2 + "; floor " + (floor != null ? floor.ShortPrefabName + " at " + found.transform.InverseTransformPoint(floor.transform.position).ToString("F2") + " grade " + floor.grade : "none") + "\n  " + string.Join("\n  ", lines.ToArray()));
+            }
+            foreach (var e in spawned) if (e != null && !e.IsDestroyed) e.Kill();
+        }
+
+        [ConsoleCommand("honeycomb.sockets")]
+        private void CmdHoneySockets(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            foreach (var path in new[] { "assets/prefabs/building core/foundation/foundation.prefab", "assets/prefabs/building core/foundation.triangle/foundation.triangle.prefab", "assets/prefabs/building core/floor/floor.prefab", WallPrefab })
+            {
+                var def = PrefabAttribute.server.Find<Construction>(StringPool.Get(path));
+                if (def == null) { Puts(path + ": no Construction"); continue; }
+                foreach (var x in def.allSockets) Puts(path.Substring(path.LastIndexOf('/') + 1) + "  " + x.socketName + (x.male ? " male" : "") + (x.female ? " female" : "") + "  pos " + x.position.ToString("F2") + " rot " + x.rotation.eulerAngles.ToString("F0"));
+            }
         }
 
         // the same piece rotated around the symmetry centre; only exact matches (same prefab, same slot) count
@@ -1400,7 +1534,8 @@ namespace Oxide.Plugins
             Button(ui, card, "▶", "menu.sym 1", ColTile, 0.86f, 0.36f, 0.95f, 0.80f, 16);
 
             Text(ui, card, state.Pick != null ? "Foundations des Musters mit dem Hammer wählen." : state.HasCenter ? state.CenterInfo : "SET SYMMETRY, dann die symmetrischen Foundations mit dem Hammer wählen.", 11, ColMuted, TextAnchor.MiddleCenter, 0.05f, 0.27f, 0.95f, 0.35f);
-            Button(ui, card, state.Pick != null ? "MUSTER FERTIG (" + state.Pick.Count + ")" : "SET SYMMETRY", "menu.center", ColAccent, 0.05f, 0.15f, 0.95f, 0.25f, 14);
+            Button(ui, card, state.Pick != null ? "MUSTER FERTIG (" + state.Pick.Count + ")" : "SET SYMMETRY", "menu.center", ColAccent, 0.05f, 0.15f, 0.49f, 0.25f, 13);
+            Button(ui, card, "COPY SYMMETRY", "menu.copysym", ColTile, 0.51f, 0.15f, 0.95f, 0.25f, 13);
             Button(ui, card, "DELETE SYMMETRY", "menu.delete", ColDanger, 0.05f, 0.04f, 0.95f, 0.13f, 13);
         }
 
@@ -1542,6 +1677,40 @@ namespace Oxide.Plugins
             state.Enabled = false;
             state.Orders.Clear();
             state.Order = 0;
+            ShowMenu(player);
+        }
+
+        // takes over the symmetry of another player whose centre is closest to you (their base, within CopyRange)
+        private const float CopyRange = 80f;
+
+        [ConsoleCommand("menu.copysym")]
+        private void ConMenuCopySym(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            ulong fromId = 0;
+            BuildState from = null;
+            float best = CopyRange;
+            foreach (var entry in _build)
+            {
+                if (entry.Key == player.userID || !entry.Value.HasCenter || entry.Value.Orders.Count == 0) continue;
+                float d = Dist2D(entry.Value.Center, player.transform.position);
+                if (d >= best) continue;
+                best = d;
+                from = entry.Value;
+                fromId = entry.Key;
+            }
+            if (from == null) { SendReply(player, "Keine Symmetrie in der Nähe (" + CopyRange + " m)."); return; }
+            var state = StateOf(player);
+            state.Pick = null;
+            state.Center = from.Center;
+            state.CenterInfo = from.CenterInfo;
+            state.Orders = new List<int>(from.Orders);
+            state.Order = Mathf.Clamp(from.Order, 0, from.Orders.Count - 1);
+            state.HasCenter = true;
+            state.Enabled = true;
+            var owner = BasePlayer.FindByID(fromId) ?? BasePlayer.FindSleeping(fromId);
+            SendReply(player, "Symmetrie übernommen von " + (owner != null ? owner.displayName : fromId.ToString()) + ": " + state.ActiveOrder + "-seitig.");
             ShowMenu(player);
         }
 
