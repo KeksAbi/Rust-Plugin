@@ -2319,8 +2319,8 @@ namespace Oxide.Plugins
                 if (i == 0)
                 {
                     if (ReactionTrainer != null) ui.Secondary(ui.Root, 28, 484, 150, 34, "Reaction range", "reaction.ui", "target");
-                    if (AdminLevel(player.userID) > 0 && player.IsAdmin) ui.Primary(ui.Root, 832, 484, 140, 34, "Admin: on", "lobby.ui admin", UiKit.Success, "shield", 13);
-                    else if (AdminLevel(player.userID) > 0) ui.Secondary(ui.Root, 832, 484, 140, 34, "Admin: off", "lobby.ui admin", "shield");
+                    if (AdminLevel(player.userID) > 0 && player.IsAdmin) ui.Primary(ui.Root, 832, 18, 140, 36, "Admin: on", "lobby.ui admin", UiKit.Success, "shield", 13);
+                    else if (AdminLevel(player.userID) > 0) ui.Secondary(ui.Root, 832, 18, 140, 36, "Admin: off", "lobby.ui admin", "shield");
                 }
                 ui.Panel(ui.Root, x + 8, 497, 8, 8, i == 0 ? UiKit.Success : i == 1 ? UiKit.Build : UiKit.Pvp, 4);
                 ui.Text(ui.Root, x + 24, 490, 120, 22, facts[i], 13, ui.T.Muted);
