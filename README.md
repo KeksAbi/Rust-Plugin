@@ -16,7 +16,8 @@ and a **main** server with a PvP and build lobby.
 | `plugins/LobbyWorld.cs` | Main only, console: `lobbyworld.build` builds the lobby platform, target stands, cover, trees and the custom arenas on that map (needed once per new map); `lobbyworld.check` verifies them |
 | `plugins/Lobby.cs` | Main only: 10 rooms (`/lobby` or middle mouse, `/room`, `/join n`, `/leave`, `/top`), full weapon inventory in the lobby, modes FFA, TDM, duel, ranked, facecheck, gungame, build; console `lobby.check` self-check |
 | `plugins/LobbyTargets.cs` | Main only: aim training in the lobby, 18 immortal armoured targets and 20 camouflaged runners with damage numbers; console `lobbytargets.check`, `lobbytargets.test` |
-| `plugins/AimTrainer.cs` | Both servers: once you shoot at a body (target, bot or player), a panel at the bottom right shows where your shots of the last 5 minutes landed on a body (dots, a heatmap from 61 shots), hit zones, the weapon's recoil path and your mouse path against the ideal pull-down; resets when you select another weapon. `/aim on\|off\|reset\|kalib` (`kalib`: spray 3x without moving the mouse to measure the weapon's real recoil); console `aimtrainer.test` (`aimtrainer.test png` also writes the pictures to the data folder) |
+| `plugins/AimTrainer.cs` | Main only, shown only inside the lobby (needs `Lobby`): once you shoot at a body (target, bot or player), a panel at the bottom right shows where your shots of the last 5 minutes landed on a body (dots, a heatmap from 61 shots), hit zones, the weapon's recoil path and your mouse path against the ideal pull-down; resets when you select another weapon. `/aim on\|off\|reset\|kalib` (`kalib`: spray 3x without moving the mouse to measure the weapon's real recoil); console `aimtrainer.test` (`aimtrainer.test png` also writes the pictures to the data folder) |
+| `plugins/ReactionTrainer.cs` | Main only: reaction range in its own floating room, works on every map. `/reaktion` or the REAKTION button in the lobby menu; shoot LEICHT (3 s), MITTEL (1.5 s) or SCHWER (0.8 s), then 20 bots appear one by one in random compartments; panel with latest, average, hits, headshots, record and top 3 (data file `ReactionTrainer_Stats`); console `reaction.test` |
 | `tools/MapHost.ps1` | Serves `maps_public/*.map` read-only on `127.0.0.1:8099` so players can download the custom map through a tunnel |
 | `tools/` | Compile check and level-logic test, no server needed |
 | `StartServer.example.bat` | Start script; copy to `StartServer.bat` next to `RustDedicated.exe` and set a real `rcon.password` |
@@ -62,7 +63,7 @@ The map is not in the repository, every PC builds it once. Run the console comma
 
 After that only plugin changes need copying, no restart. Changes in `LobbyWorld.cs` show after another
 `lobbyworld.build`; changes to the landscape (`MapForge.LobbyDelta`, `CmdLobbyLandscape`) need step 3 again from
-`lobby_v1.map` with a new map name. The lobby plugins (`MapForge`, `LobbyWorld`, `Lobby`, `LobbyTargets`) do not
+`lobby_v1.map` with a new map name. The lobby plugins (`MapForge`, `LobbyWorld`, `Lobby`, `LobbyTargets`, `AimTrainer`, `ReactionTrainer`) do not
 belong on the staging server.
 
 Container skin colours exist only on staging. Plugins must never use `customColour`, `SetCustomColour`,
@@ -86,7 +87,7 @@ Type `/help` in game for the full list, or `/help <topic>` (spieler, bauen, base
 - Build menu (`/menu` or middle mouse with hammer/building plan): auto-upgrade grade and skin, rotational
   symmetry (2/3/4/6 sided: SET SYMMETRY, hit the symmetric foundations with the hammer, MUSTER FERTIG, then pick the pattern; deployables and doors are copied too, except tool cupboards), symmetric delete
 - Instant and free crafting, no workbench needed, free building, infinite ammo with ammo-type switching
-- Hammer + R removes the building block you look at (10 m)
+- Hammer + R removes the building block you look at (30 m)
 - Map marker teleports you onto the highest point at that spot
 - `/merge` reconnects your own pieces to one building, `/farbe` unifies container skin colours
 - `/clear [radius]` removes every building (blocks plus attached doors, TCs, boxes) within the radius in foundations

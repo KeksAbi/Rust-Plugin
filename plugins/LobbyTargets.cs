@@ -244,7 +244,16 @@ namespace Oxide.Plugins
         private void Step()
         {
             float now = Time.realtimeSinceStartup;
-            if (!_ready || (now > _testUntil && !BasePlayer.activePlayerList.Any(p => Vector3.Distance(p.transform.position, _center) < WakeRange))) return;
+            if (!_ready) return;
+            if (now > _testUntil && !BasePlayer.activePlayerList.Any(p => Vector3.Distance(p.transform.position, _center) < WakeRange))
+            {
+                foreach (var t in _targets.Values) if (t.Body != null && !t.Body.IsDestroyed && !t.Body.limitNetworking) t.Body.limitNetworking = true;
+                return;
+            }
+            // whoever comes back gets the bots one by one: all of them with their skins in one go freezes the game
+            // ponytail: for the first arrival only, the bots are already out while someone else is in the lobby
+            var hidden = _targets.Values.FirstOrDefault(t => t.Body != null && !t.Body.IsDestroyed && t.Body.limitNetworking);
+            if (hidden != null) hidden.Body.limitNetworking = false;
             foreach (var t in _targets.Values)
             {
                 if (!t.Runner || t.Body == null || t.Body.IsDestroyed || t.Body.IsDead()) continue;

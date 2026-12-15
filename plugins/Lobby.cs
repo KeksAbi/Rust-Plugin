@@ -380,6 +380,10 @@ namespace Oxide.Plugins
             return d.magnitude < LobbyRadius;
         }
 
+        // for AimTrainer and ReactionTrainer
+        private bool IsInLobby(BasePlayer player) => player != null && !_roomOf.ContainsKey(player.userID) && InLobby(player);
+        private bool IsInRoom(BasePlayer player) => player != null && _roomOf.ContainsKey(player.userID);
+
         // ---------- lobby inventory: every gun with attachments, all ammo in hidden slots ----------
 
         private const string Auto = "weapon.mod.holosight weapon.mod.muzzlebrake weapon.mod.lasersight", Scoped = "weapon.mod.small.scope weapon.mod.lasersight";
@@ -835,19 +839,21 @@ namespace Oxide.Plugins
                     room.Team[attacker.userID] == room.Team[victim.userID]) return true;
                 return null;
             }
-            // buildings on build plots: only the builders of that plot may break them
-            if (entity is BuildingBlock || entity is DecayEntity)
+            // buildings, barricades, doors, barrels: only builders may break things, and only on their own plot
+            if (entity is DecayEntity)
             {
-                var plot = _arenas.FirstOrDefault(a => a.Build && !a.Lazy && InSquare(a, entity.transform.position, PlotHalf + 5f));
-                if (plot == null) return null;
+                var pos = entity.transform.position;
                 var attacker = info?.InitiatorPlayer;
-                if (attacker == null) return true;
+                if (attacker == null) return _arenas.Any(a => Covers(a, pos)) ? (object)true : null;   // fire, decay
                 Room room;
-                if (_roomOf.TryGetValue(attacker.userID, out room) && room.ArenaKey == plot.Key) return null;
-                return attacker.IsAdmin && !_roomOf.ContainsKey(attacker.userID) ? null : (object)true;
+                if (!_roomOf.TryGetValue(attacker.userID, out room)) return attacker.IsAdmin ? null : (object)true;
+                var arena = room.ModeKey == "build" ? ArenaOf(room) : null;
+                return arena != null && Covers(arena, pos) ? null : (object)true;
             }
             return null;
         }
+
+        private static bool Covers(Arena a, Vector3 p) => a.Build && !a.Lazy ? InSquare(a, p, PlotHalf + 5f) : Vector3.Distance(p, a.Center) <= a.Radius + 5f;
 
         private static bool InSquare(Arena a, Vector3 p, float half) => Mathf.Abs(p.x - a.Center.x) <= half && Mathf.Abs(p.z - a.Center.z) <= half;
 
@@ -1290,6 +1296,7 @@ namespace Oxide.Plugins
             else
             {
                 bool solo = _solo.Contains(player.userID);
+                Button(ui, win, "REAKTION", "reaction.ui", Card, 0.6f, 0.79f, 0.75f, 0.845f, 12);
                 Button(ui, win, solo ? "SOLO AN · ALLE ZEIGEN" : "SOLO TRAINIEREN", "lobby.ui solo", solo ? "0.25 0.6 0.35 0.95" : Card, 0.76f, 0.79f, 0.975f, 0.845f, 12, solo ? "0.05 0.05 0.05 1" : Text);
             }
         }
