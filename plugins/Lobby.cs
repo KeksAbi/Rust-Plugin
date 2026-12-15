@@ -22,7 +22,7 @@ namespace Oxide.Plugins
         private const float ZoneSlack = 15f;        // metres past an arena's radius before a player is put back
         private const float BuildSlack = 60f;
         private const float PlotHalf = 80f;
-        private const float LobbyRadius = 100f;     // the landscape around the platform
+        private const float LobbyRadius = 73f;      // half a map grid (146 m) from the lobby spawn, measured flat; further out = back to spawn
         private const int EloK = 32;
         private const string Prefix = "<color=#ff7a1a>[Lobby]</color> ";
         private const string MenuUi = "Lobby.Menu", RoomUi = "Lobby.Room", HudUi = "Lobby.Hud";
@@ -169,6 +169,7 @@ namespace Oxide.Plugins
             LoadArenas();
             foreach (var player in BasePlayer.activePlayerList) Welcome(player);
             timer.Every(2f, ZoneTick);
+            timer.Every(0.5f, LobbyFence);
             timer.Every(300f, SaveStats);
         }
 
@@ -368,7 +369,13 @@ namespace Oxide.Plugins
             GiveLobbyKit(player);
         }
 
-        private bool InLobby(BasePlayer player) => _lobbySpawn != null && Vector3.Distance(player.transform.position, _lobbySpawn.Pos) < LobbyRadius;
+        private bool InLobby(BasePlayer player)
+        {
+            if (_lobbySpawn == null) return false;
+            var d = player.transform.position - _lobbySpawn.Pos;
+            d.y = 0f;
+            return d.magnitude < LobbyRadius;
+        }
 
         // ---------- lobby inventory: every gun with attachments, all ammo in hidden slots ----------
 
@@ -964,13 +971,27 @@ namespace Oxide.Plugins
         }
 
         // ---------- zones ----------
+        // only players in no room: who walks more than half a grid from the lobby spawn goes back to it;
+        // players in a room are in their arena and never pulled back. Admins only pass while flying (noclip).
+        private void LobbyFence()
+        {
+            if (_lobbySpawn == null) return;
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                if (_roomOf.ContainsKey(player.userID) || player.IsDead() || player.IsSleeping()) continue;
+                if (InLobby(player) || ((player.IsAdmin || player.IsDeveloper) && player.IsFlying)) continue;
+                Reply(player, "Zurück zum Spawn: Die Lobby endet nach einem halben Grid.");
+                player.EnsureDismounted();
+                Teleport(player, _lobbySpawn);
+            }
+        }
+
         private void ZoneTick()
         {
             foreach (var player in BasePlayer.activePlayerList)
             {
                 if (_lobbySpawn == null || _roomOf.ContainsKey(player.userID) || player.IsDead() || player.IsSleeping()) continue;
                 if (InLobby(player)) { var held = player.GetActiveItem(); if (held != null && held.hasCondition) held.condition = held.maxCondition; }
-                else if (!player.IsAdmin) { Reply(player, "Zurück in die Lobby."); Teleport(player, _lobbySpawn); }
             }
             foreach (var room in _rooms)
             {
