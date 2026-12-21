@@ -1767,6 +1767,7 @@ namespace Oxide.Plugins
                 if (room.Phase != "raid") victim.inventory.Strip();      // in the raid the dead can be looted
                 var by = info?.InitiatorPlayer;
                 RaidSim?.Call("RaidDeath", room.Id, victim, by != null && by != victim && room.Players.Contains(by.userID) ? by : null);
+                if (RaidSim?.Call("RaidHasBag", room.Id, victim) is true) { victim.ChatMessage("Pick a bed on the death screen."); return; }
                 timer.Once(RespawnDelay, () => { if (victim != null && victim.IsConnected && victim.IsDead() && _roomOf.ContainsKey(victim.userID)) victim.Respawn(); });
                 return;
             }

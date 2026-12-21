@@ -284,7 +284,7 @@ namespace Oxide.Plugins
                 "/unlockall", "unlock all blueprints",
                 "Map marker", "teleport there" },
             new[] { "build", "Build",
-                "/menu", "build menu (or middle-click with hammer/building plan)",
+                "/menu", "build menu (middle-click with hammer/plan if switched on there)",
                 "Hammer + R", "remove the piece in front of you",
                 "/color", "container pieces in one color",
                 "/merge", "join your own pieces (40 m) into one building",
@@ -1031,7 +1031,7 @@ namespace Oxide.Plugins
             string shortname = item != null ? item.info.shortname : null;
 
             // middle mouse with hammer or building plan opens the build menu, or closes it when it is open
-            if (middle && (shortname == "hammer" || shortname == "building.planner"))
+            if (middle && (shortname == "hammer" || shortname == "building.planner") && StateOf(player).MiddleMenu)
             {
                 if (UiKit.PageOf(player) == ToolsPage) CloseMenu(player);
                 else ShowMenu(player);
@@ -1272,6 +1272,7 @@ namespace Oxide.Plugins
             public bool BgradeOn = true;    // BGRADE switch in the menu; keeps the chosen grade while off
             public bool AutoLock = true;    // every door you place gets a code lock with your code
             public bool AutoPower = true;   // placed electrics get power; turrets a gun and ammo, SAM sites ammo
+            public bool MiddleMenu;         // middle mouse with hammer or plan opens this menu (off: middle click splits stacks in peace)
             public string LockCode = "";    // your code, made once; you and your team are on every lock
 
             [Newtonsoft.Json.JsonIgnore]
@@ -1415,19 +1416,20 @@ namespace Oxide.Plugins
             ui.Header("Building tools", "Apply to everything you build from now on.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
             DrawGradeCard(ui, ui.Card(ui.Root, 28, 76, 464, 356), state);
             DrawSymmetryCard(ui, ui.Card(ui.Root, 508, 76, 464, 356), state);
-            AutoCard(ui, 28, "lock", "Auto lock", state.LockCode.Length > 0 ? "New doors lock with code " + state.LockCode : "New doors get a code lock", state.AutoLock, "menu.autolock");
-            AutoCard(ui, 508, "zap", "Auto power", "Electrics run without wires, turrets get ammo", state.AutoPower, "menu.autopower");
+            AutoCard(ui, 28, "lock", "Auto lock", state.LockCode.Length > 0 ? "Doors lock with code " + state.LockCode : "Doors get a code lock", state.AutoLock, "menu.autolock");
+            AutoCard(ui, 348, "zap", "Auto power", "No wires, turrets get ammo", state.AutoPower, "menu.autopower");
+            AutoCard(ui, 668, "mouse", "Middle click", "Hammer or plan opens this", state.MiddleMenu, "menu.middle");
         }
 
         private static string GradeName(GradeOption option) => option.Skin == 0 && option.Name == "Default" ? "Default" : option.Name.Replace("Upgrade to ", "");
 
         private static void AutoCard(UiKit.Ui ui, float x, string icon, string title, string text, bool on, string command)
         {
-            string card = ui.Card(ui.Root, x, 444, 464, 70);
+            string card = ui.Card(ui.Root, x, 444, 304, 70);
             ui.Icon(card, icon, 22, 24, 22, on ? UiKit.Success : ui.T.Muted);
-            ui.Text(card, 62, 14, 320, 22, title, 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-            ui.Text(card, 62, 35, 330, 20, text, 13, ui.T.Muted);
-            ui.Toggle(card, 400, 22, on, command);
+            ui.Text(card, 62, 14, 172, 22, title, 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            ui.Text(card, 62, 35, 172, 20, text, 13, ui.T.Muted);
+            ui.Toggle(card, 240, 22, on, command);
         }
 
         private static void CardTitle(UiKit.Ui ui, string card, string title, string text, bool on, string command)
@@ -1730,6 +1732,15 @@ namespace Oxide.Plugins
             if (player == null) return;
             var state = StateOf(player);
             state.AutoLock = !state.AutoLock;
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.middle")]
+        private void ConMenuMiddle(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            StateOf(player).MiddleMenu = !StateOf(player).MiddleMenu;
             ShowMenu(player);
         }
 

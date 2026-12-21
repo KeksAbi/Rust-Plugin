@@ -66,7 +66,8 @@ namespace Oxide.Plugins
             public int LastLeft = int.MaxValue, PrepMin = 15, RaidMin = 60, Salvos = 2;     // 0 minutes = no limit
             public bool Frozen;               // 3, 2, 1
             public HashSet<ulong> Before = new HashSet<ulong>();                            // stood on the plot before anybody came
-            public readonly Dictionary<ulong, int> Side = new Dictionary<ulong, int>();     // cupboard -> team, set by /raid side
+            public readonly Dictionary<ulong, int> Side = new Dictionary<ulong, int>();     // cupboard -> team, set by /raid raid|def
+            public readonly string[] Codes = { Random.Range(1000, 10000).ToString(), Random.Range(1000, 10000).ToString() };     // door locks per team
             public readonly Dictionary<ulong, int> Member = new Dictionary<ulong, int>();   // who is in the room, with the team; Lobby has already forgotten a leaver
             public List<Base> Bases = new List<Base>();                                     // fixed at the start of the raid
             public float ScannedAt = -100f;
@@ -229,7 +230,15 @@ namespace Oxide.Plugins
             Room r;
             if (p == null || !_rooms.TryGetValue(room, out r)) return null;
             if (r.Phase == "prep") Scan(r);
-            return SpawnAt(r, InfoOf(r).TeamOf(p.userID));
+            return SpawnAt(r, InfoOf(r).TeamOf(p.userID), p.userID);
+        }
+
+        // a dead raider with an own bed picks it on the death screen; Lobby then skips its quick respawn
+        private bool RaidHasBag(int room, BasePlayer p)
+        {
+            Room r;
+            return p != null && _rooms.TryGetValue(room, out r) && r.Phase == "raid" &&
+                SleepingBag.sleepingBags.Any(b => b != null && !b.IsDestroyed && b.deployerUserID == p.userID && r.Covers(b.transform.position));
         }
 
         private object RaidDamage(int room, BaseCombatEntity victim, HitInfo info)
@@ -335,7 +344,7 @@ namespace Oxide.Plugins
             Scan(r);
             for (int team = 0; team < 2; team++)
                 if (r.Member.ContainsValue(1 - team) && r.Main(team) == null)
-                    return "The " + Names[team] + " have no tool cupboard yet." + (r.Bases.Count > 1 ? " Use /raid side at a base." : "");
+                    return "The " + Names[team] + " have no tool cupboard yet." + (r.Bases.Count > 1 ? " Look at a cupboard and type /raid raid or /raid def." : "");
             return r.Member.Count == 0 ? "Nobody is here." : null;
         }
 
@@ -374,7 +383,7 @@ namespace Oxide.Plugins
                 p.metabolism.bleeding.SetValue(0f);
                 p.metabolism.calories.SetValue(p.metabolism.calories.max);
                 p.metabolism.hydration.SetValue(p.metabolism.hydration.max);
-                var at = SpawnAt(r, r.Member[p.userID]);
+                var at = SpawnAt(r, r.Member[p.userID], p.userID);
                 var pos = (Vector3)at[0];
                 p.EnsureDismounted();
                 p.Teleport(pos);
@@ -502,8 +511,16 @@ namespace Oxide.Plugins
                         int from = list[i].Group, to = list[j].Group;
                         foreach (var b in list) if (b.Group == from) b.Group = to;
                     }
-            bool forced = false;
-            foreach (var b in list) { int side; if (r.Side.TryGetValue(b.Id, out side)) { b.Team = side; forced = true; } }
+            // cupboards set by hand: the rest joins the nearest of them when it is close (an external), else it is the other side's
+            var set = list.Where(b => r.Side.ContainsKey(b.Id)).ToList();
+            foreach (var b in set) b.Team = r.Side[b.Id];
+            bool forced = set.Count > 0;
+            foreach (var b in list.Except(set))
+            {
+                if (!forced) break;
+                var near = set.OrderBy(x => Gap(x, b)).First();
+                b.Team = Gap(near, b) < GroupGap ? near.Team : 1 - near.Team;
+            }
             if (!forced && list.Count > 0 && list.Where(b => b.Team >= 0).Select(b => b.Team).Distinct().Count() < 2)
             {
                 // one person placed everything: the biggest base defends, the next group is the raiders' one
@@ -540,9 +557,10 @@ namespace Oxide.Plugins
             var tc = looked?.GetBuilding()?.GetDominatingBuildingPrivilege() ?? looked as BuildingPrivlidge ?? player.GetBuildingPrivilege();
             var b = tc == null ? null : r.Bases.FirstOrDefault(x => x.Id == tc.net.ID.Value);
             if (b == null) { Refuse(player, "Stand in a base with a tool cupboard, or look at it."); return; }
-            foreach (var x in r.Bases) if (x.Group == b.Group && (x == b || !r.Side.ContainsKey(x.Id))) r.Side[x.Id] = team;
+            r.Side[b.Id] = team;
             Scan(r);
-            Tell(r, "This base now belongs to the " + Names[team] + ": " + BaseText(r, team), "flag", ColorOf(team));
+            Authorize(r);
+            Tell(r, "This cupboard now belongs to the " + Names[team] + ": " + BaseText(r, team) + ". Its team is on the cupboard and every door.", "flag", ColorOf(team));
             Redraw(r);
         }
 
@@ -565,6 +583,19 @@ namespace Oxide.Plugins
                 b.Tc.authorizedPlayers.UnionWith(team);
                 b.Tc.SendNetworkUpdate();
             }
+            // beds of a pasted base belong to whoever saved it: they go to the team, so its players find them on the death screen
+            for (int side = 0; side < 2; side++)
+            {
+                var team = r.Member.Where(x => x.Value == side).Select(x => x.Key).ToList();
+                if (team.Count == 0) continue;
+                int next = 0;
+                foreach (var bag in On<SleepingBag>(r).Where(x => SideAt(r, x.transform.position) == side && !team.Contains(x.deployerUserID)))
+                {
+                    bag.deployerUserID = team[next++ % team.Count];
+                    bag.OwnerID = bag.deployerUserID;
+                    bag.SendNetworkUpdate();
+                }
+            }
             foreach (var e in On<DecayEntity>(r))
             {
                 int side = SideAt(r, e.transform.position);
@@ -576,8 +607,19 @@ namespace Oxide.Plugins
                     turret.authorizedPlayers.UnionWith(team);
                     turret.SendNetworkUpdate();
                 }
+                if (side < 0) continue;
                 var code = e.GetSlot(BaseEntity.Slot.Lock) as CodeLock;
+                if (code == null && e is Door && e.HasSlot(BaseEntity.Slot.Lock) && e.GetSlot(BaseEntity.Slot.Lock) == null)
+                {
+                    code = GameManager.server.CreateEntity("assets/prefabs/locks/keypad/lock.code.prefab", Vector3.zero, Quaternion.identity) as CodeLock;
+                    if (code == null) continue;
+                    code.SetParent(e, e.GetSlotAnchorName(BaseEntity.Slot.Lock));
+                    code.Spawn();
+                    e.SetSlot(BaseEntity.Slot.Lock, code);
+                }
                 if (code == null) continue;
+                code.code = r.Codes[side];
+                code.SetFlag(BaseEntity.Flags.Locked, true);
                 code.guestPlayers.Clear();
                 code.whitelistPlayers.Clear();
                 code.whitelistPlayers.AddRange(team);
@@ -594,7 +636,7 @@ namespace Oxide.Plugins
             return new object[] { pos, dir.sqrMagnitude < 0.01f ? 0f : Quaternion.LookRotation(dir).eulerAngles.y };
         }
 
-        private object[] SpawnAt(Room r, int team)
+        private object[] SpawnAt(Room r, int team, ulong who = 0)
         {
             var main = r.Main(team);
             var foe = r.Main(1 - team);
@@ -614,6 +656,8 @@ namespace Oxide.Plugins
             {
                 Vector3 pos;
                 Quaternion rot;
+                var mine = bags.Where(b => b.deployerUserID == who).ToList();
+                if (mine.Count > 0) bags = mine;
                 bags[Random.Range(0, bags.Count)].GetSpawnPos(out pos, out rot);
                 return new object[] { pos, rot.eulerAngles.y };
             }
@@ -961,10 +1005,20 @@ namespace Oxide.Plugins
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "", side = args.Length > 1 ? args[1].ToLowerInvariant() : "";
             if (sub == "mlrs") Salvo(player);
             else if (sub == "end") EndByOwner(r, player);
-            else if (sub != "side") RaidPage(player);
-            else if (side == "red" || side == "raiders") SetSide(r, player, 0);
-            else if (side == "blue" || side == "defenders") SetSide(r, player, 1);
-            else Refuse(player, "Use /raid side red or /raid side blue.");
+            else if (sub == "side" && side == "") Refuse(player, "Look at a cupboard and type /raid raid or /raid def.");
+            else if (SideWord(sub == "side" ? side : sub) >= 0) SetSide(r, player, SideWord(sub == "side" ? side : sub));
+            else if (sub == "side") Refuse(player, "Look at a cupboard and type /raid raid or /raid def.");
+            else RaidPage(player);
+        }
+
+        private static int SideWord(string word)
+        {
+            switch (word)
+            {
+                case "raid": case "raider": case "raiders": case "red": case "attack": return 0;
+                case "def": case "defend": case "defender": case "defenders": case "defense": case "blue": return 1;
+                default: return -1;
+            }
         }
 
         private void EndByOwner(Room r, BasePlayer player)
@@ -1070,7 +1124,7 @@ namespace Oxide.Plugins
         {
             new[] { "/base load name", "place a saved base" }, new[] { "/build quicksave", "save your base now" },
             new[] { "/build register", "remember the boxes" }, new[] { "/refill", "fill boxes and lockers" },
-            new[] { "/raid side red", "whose base is this" }, new[] { "/mls", "MLRS on the enemy base" },
+            new[] { "/raid raid | def", "look at a cupboard: whose base" }, new[] { "/mls", "MLRS on the enemy base" },
         };
 
         private void DrawRoom(UiKit.Ui ui, BasePlayer player, Room r, Info info)
@@ -1387,14 +1441,36 @@ namespace Oxide.Plugins
                 if (r.Bases.First(b => r.Side.ContainsKey(b.Id)).Team == was) problems.Add("/raid side changes nothing");
                 r.Side.Clear();
 
+                // one blueprint with both bases and an external: set one cupboard, the rest follows
+                var ext = TestBase(at + Vector3.right * 30f + Vector3.back * 14f, 1, 990, new List<Vector3>());
+                r.Side[fob.net.ID.Value] = 0;
+                Scan(r);
+                if (r.Bases.First(x => x.Tc == main).Team != 1 || r.Bases.First(x => x.Tc == ext).Team != 1) problems.Add("/raid raid on one cupboard: the far base or its external is not the Defenders'");
+                r.Side.Clear();
+                r.Side[main.net.ID.Value] = 0;
+                Scan(r);
+                if (r.Bases.First(x => x.Tc == ext).Team != 0 || r.Bases.First(x => x.Tc == fob).Team != 1) problems.Add("/raid raid on the big cupboard: external or far base wrong");
+                r.Side.Clear();
+                var extRoot = ext.GetBuilding().buildingBlocks.ToList();
+                ext.Kill();
+                foreach (var x in extRoot) x.Kill();
+                Scan(r);
+                var door = Put("assets/prefabs/building/door.hinged/door.hinged.wood.prefab", feet[1] + Vector3.up * 0.2f, 990, main);
+                var bag = Put(Placed("sleepingbag"), feet[3] + Vector3.up * 0.1f, 990, main) as SleepingBag;
+                if (bag != null) bag.deployerUserID = bots[1].userID;
+
                 bots[0].inventory.GiveItem(ItemManager.CreateByName("wood", 10));
                 if (!Begin(r)) { problems.Add("does not start: " + Missing(r)); yield break; }
                 if (bots[0].inventory.GetAmount(ItemManager.FindItemDefinition("wood").itemid) > 0) problems.Add("the inventory was not emptied");
                 for (int i = 0; i < 2; i++)
                 {
                     float near = Flat(bots[i].transform.position, r.Main(i).Center);
-                    if (near > 35f) problems.Add(Names[i] + " start " + Mathf.RoundToInt(near) + " m away from their base");
+                    if (near > 35f) problems.Add(Names[i] + " start " + Mathf.RoundToInt(near) + " m away from their base; bases " + string.Join(", ", r.Bases.Select(x => x.Team + ":" + x.Parts + (x.Stands ? "" : " dead") + " at " + Flat(x.Center, at).ToString("0"))) + "; far " + string.Join(", ", On<DecayEntity>(r).Where(e => Flat(e.transform.position, r.Main(i).Center) < 45f && SideAt(r, e.transform.position) == i).Select(e => e.ShortPrefabName + " " + Flat(e.transform.position, r.Main(i).Center).ToString("0")).Distinct()));
                 }
+                var doorLock = door?.GetSlot(BaseEntity.Slot.Lock) as CodeLock;
+                if (doorLock == null || !doorLock.whitelistPlayers.Contains(bots[1].userID) || doorLock.code != r.Codes[1] || !doorLock.IsLocked()) problems.Add("the door got no locked code lock for the Defenders");
+                if (bag == null || Flat(bots[1].transform.position, bag.transform.position) > 3f) problems.Add("the Defender does not start at his own bag (" + (bag == null ? "no bag" : Flat(bots[1].transform.position, bag.transform.position).ToString("0") + " m") + ")");
+                if (!RaidHasBag(TestRoom, bots[1]) || RaidHasBag(TestRoom, bots[0])) problems.Add("bed choice after death: wrong who has a bed");
                 if (RaidDamage(TestRoom, main, new HitInfo(bots[0], main, Rust.DamageType.Explosion, 10f)) == null) problems.Add("damage during the countdown");
                 for (float end = Now + 10f; Now < end && r.Frozen;) yield return null;
                 if (r.Frozen) problems.Add("the countdown does not end");
