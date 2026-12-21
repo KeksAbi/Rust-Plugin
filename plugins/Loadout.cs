@@ -42,11 +42,11 @@ namespace Oxide.Plugins
 
         private readonly Dictionary<ulong, string> _locked = new Dictionary<ulong, string>();      // /loadout loadtoggle: always exactly this loadout
 
-        private void OnServerInitialized() => timer.Every(1f, KeepLocked);
+        private void OnServerInitialized() => timer.Every(0.1f, KeepLocked);
 
         private void OnPlayerDisconnected(BasePlayer player) => _locked.Remove(player.userID);
 
-        // anything taken, used, shot, moved or added since: the whole loadout comes back
+        // ten times a second: what is missing or different comes back, what does not belong goes
         private void KeepLocked()
         {
             foreach (var pair in _locked.ToList())
@@ -58,46 +58,73 @@ namespace Oxide.Plugins
             }
         }
 
-        // only what is missing comes back and what does not belong goes; where things lie is up to the player (quick swap)
+        // only what is missing or different comes back and what does not belong goes; where things lie is up to
+        // the player (quick swap). Stackables count by amount; other items must match type, ammo type and
+        // attachments. Skin and skin item swaps (the Skins plugin) do not count as different.
         private void Keep(BasePlayer player, Container3 set)
         {
             var inv = player.inventory;
             var boxes = new[] { inv.containerMain, inv.containerBelt, inv.containerWear };
             var lists = new[] { set.Main, set.Belt, set.Wear };
-            var have = boxes.SelectMany(c => c.itemList).ToList();
-            var pool = have.GroupBy(i => i.info.itemid).ToDictionary(g => g.Key, g => g.Sum(i => i.amount));
+            var have = boxes.SelectMany(c => c.itemList).Where(i => i.amount > 0 && i.parent != null).ToList();
+            var single = have.Where(i => i.info.stackable <= 1).ToDictionary(i => i, i => Sig(Capture(i)));
+            var pool = have.Where(i => i.info.stackable > 1).GroupBy(i => BaseId(i.info.itemid)).ToDictionary(g => g.Key, g => g.Sum(i => i.amount));
+            var active = player.GetActiveItem();
             for (int c = 0; c < 3; c++)
                 foreach (var d in lists[c])
                 {
-                    int got;
-                    pool.TryGetValue(d.ItemId, out got);
-                    int taken = Math.Min(got, d.Amount);
-                    pool[d.ItemId] = got - taken;
-                    if (taken == d.Amount) continue;
+                    var def = ItemManager.FindItemDefinition(d.ItemId);
+                    if (def == null) continue;
+                    int missing = 1;
+                    if (def.stackable > 1)
+                    {
+                        int got;
+                        pool.TryGetValue(BaseId(d.ItemId), out got);
+                        int taken = Math.Min(got, d.Amount);
+                        pool[BaseId(d.ItemId)] = got - taken;
+                        missing = d.Amount - taken;
+                    }
+                    else
+                    {
+                        string sig = Sig(d);
+                        var match = single.FirstOrDefault(p => p.Value == sig).Key;
+                        if (match != null) { single.Remove(match); Refresh(match, d, match == active); missing = 0; }
+                    }
+                    if (missing <= 0) continue;
                     var item = Build(d);
                     if (item == null) continue;
-                    item.amount = d.Amount - taken;
+                    item.amount = missing;
                     if (!item.MoveToContainer(boxes[c], d.Slot) && !item.MoveToContainer(boxes[c]) && !inv.GiveItem(item)) item.Remove();
                 }
-            // left over in the pool: not in the loadout, or more of it than saved
-            foreach (var item in have)
+            // left over: not in the loadout, different from it, or more of it than saved
+            foreach (var item in single.Keys) { item.RemoveFromContainer(); item.Remove(); }
+            foreach (var item in have.Where(i => i.info.stackable > 1))
             {
-                int extra;
-                if (!pool.TryGetValue(item.info.itemid, out extra) || extra <= 0) continue;
+                int extra, id = BaseId(item.info.itemid);
+                if (!pool.TryGetValue(id, out extra) || extra <= 0) continue;
                 int cut = Math.Min(extra, item.amount);
-                pool[item.info.itemid] = extra - cut;
+                pool[id] = extra - cut;
                 if (cut == item.amount) { item.RemoveFromContainer(); item.Remove(); } else item.UseItem(cut);
             }
-            // shot guns: their magazine back to what was saved
-            foreach (var item in have)
-            {
-                var gun = item.GetHeldEntity() as BaseProjectile;
-                var d = lists.SelectMany(l => l).FirstOrDefault(x => x.ItemId == item.info.itemid && x.AmmoType != 0);
-                if (gun == null || d == null || gun.primaryMagazine == null || gun.primaryMagazine.contents >= d.AmmoCount) continue;
-                gun.primaryMagazine.ammoType = ItemManager.FindItemDefinition(d.AmmoType) ?? gun.primaryMagazine.ammoType;
-                gun.primaryMagazine.contents = d.AmmoCount;
-                gun.SendNetworkUpdateImmediate();
-            }
+        }
+
+        private static int BaseId(int id)
+        {
+            var def = ItemManager.FindItemDefinition(id);
+            return def != null && def.isRedirectOf != null ? def.isRedirectOf.itemid : id;
+        }
+
+        private static string Sig(ItemData d) => BaseId(d.ItemId) + "/" + d.AmmoType + "/" +
+            (d.Contents == null ? "" : string.Join(",", d.Contents.Select(x => BaseId(x.ItemId)).OrderBy(x => x)));
+
+        // a matching item: worn condition back up; the magazine too, except on the gun in hand (that one reloads)
+        private static void Refresh(Item item, ItemData d, bool inHand)
+        {
+            if (item.hasCondition && item.condition < d.Condition) item.condition = d.Condition;
+            var gun = item.GetHeldEntity() as BaseProjectile;
+            if (inHand || gun == null || gun.primaryMagazine == null || gun.primaryMagazine.contents >= d.AmmoCount) return;
+            gun.primaryMagazine.contents = d.AmmoCount;
+            gun.SendNetworkUpdateImmediate();
         }
 
         private Container3 SetOf(ulong id, string name)

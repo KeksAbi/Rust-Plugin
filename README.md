@@ -227,7 +227,8 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - `/loadout load <name>` or just `/loadout <name>` wipes your inventory and restores everything into its
   original container and slot.
 - `/loadout loadtoggle <name>` loads it and keeps it complete: within a second, whatever you used, shot or dropped
-  comes back, empty magazines are refilled and items not in the loadout go. Where you move things is kept, so quick
+  comes back at once (ten times a second), a gun with other attachments or another ammo type is swapped for the
+  saved one, magazines of guns not in your hand are refilled, and items not in the loadout go. Where you move things is kept, so quick
   swapping works. The same command again turns it off. Handy for setting up kits.
 - `/loadout clear` wipes the whole inventory. `/loadout delete <name>` deletes a loadout.
 - `/loadout` or `/loadout list` shows your loadout names. Names are case-insensitive; save, load, clear,

@@ -1062,7 +1062,6 @@ namespace Oxide.Plugins
             { "foundation.triangle", "assets/prefabs/building core/floor.triangle/floor.triangle.prefab" },
             { "floor.triangle", "assets/prefabs/building core/floor.triangle/floor.triangle.prefab" },
         };
-        private const bool WallFlip = false;   // turns every wall 180 degrees, if their soft side ends up outside
 
         private void Honeycomb(BasePlayer player)
         {
@@ -1105,8 +1104,13 @@ namespace Oxide.Plugins
                 // triangles spell it with an en dash: "wall–female"
                 if (!female.female || !female.socketName.Replace('\u2013', '-').Contains("wall-female")) continue;
                 var rot = block.transform.rotation * female.rotation * Quaternion.Inverse(male.rotation);
-                if (WallFlip) rot = Quaternion.AngleAxis(180f, Vector3.up) * rot;
                 var pos = block.transform.position + block.transform.rotation * female.position - rot * male.position;
+                // the sockets do not agree on a facing: a wall's front goes outside, so its soft side is inside
+                if (Vector3.Dot(rot * Vector3.forward, pos - block.CenterPoint()) < 0f)
+                {
+                    rot = Quaternion.AngleAxis(180f, Vector3.up) * rot;
+                    pos = block.transform.position + block.transform.rotation * female.position - rot * male.position;
+                }
                 spots.Add(new KeyValuePair<Vector3, Quaternion>(pos, rot));
             }
             return spots;
@@ -1160,7 +1164,7 @@ namespace Oxide.Plugins
                 {
                     var mid = w.transform.position + w.transform.up * 1.5f;   // wall middle, 1.5 m up
                     var flat = found.transform.InverseTransformPoint(w.transform.position);
-                    lines.Add("wall at " + flat.ToString("F2") + " grade " + w.grade + ", up " + w.transform.up.ToString("F2") + ", forward " + w.transform.InverseTransformDirection(w.transform.forward).ToString("F2"));
+                    lines.Add("wall at " + flat.ToString("F2") + " grade " + w.grade + ", up " + w.transform.up.ToString("F2") + ", front " + (Vector3.Dot(w.transform.forward, w.transform.position - found.CenterPoint()) > 0 ? "outside" : "inside"));
                 }
                 var floor = parts.FirstOrDefault(b => b.ShortPrefabName.StartsWith("floor"));
                 Puts(kind + ": " + walls + " walls, roof " + roof + "; again " + again + " walls, roof " + roof2 + "; floor " + (floor != null ? floor.ShortPrefabName + " at " + found.transform.InverseTransformPoint(floor.transform.position).ToString("F2") + " grade " + floor.grade : "none") + "\n  " + string.Join("\n  ", lines.ToArray()));
