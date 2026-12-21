@@ -58,13 +58,47 @@ namespace Oxide.Plugins
             }
         }
 
+        // only what is missing comes back and what does not belong goes; where things lie is up to the player (quick swap)
         private void Keep(BasePlayer player, Container3 set)
         {
-            if (Text(set.Main) + Text(set.Belt) + Text(set.Wear) != Text(Capture(player.inventory.containerMain)) + Text(Capture(player.inventory.containerBelt)) + Text(Capture(player.inventory.containerWear))) Fill(player, set);
+            var inv = player.inventory;
+            var boxes = new[] { inv.containerMain, inv.containerBelt, inv.containerWear };
+            var lists = new[] { set.Main, set.Belt, set.Wear };
+            var have = boxes.SelectMany(c => c.itemList).ToList();
+            var pool = have.GroupBy(i => i.info.itemid).ToDictionary(g => g.Key, g => g.Sum(i => i.amount));
+            for (int c = 0; c < 3; c++)
+                foreach (var d in lists[c])
+                {
+                    int got;
+                    pool.TryGetValue(d.ItemId, out got);
+                    int taken = Math.Min(got, d.Amount);
+                    pool[d.ItemId] = got - taken;
+                    if (taken == d.Amount) continue;
+                    var item = Build(d);
+                    if (item == null) continue;
+                    item.amount = d.Amount - taken;
+                    if (!item.MoveToContainer(boxes[c], d.Slot) && !item.MoveToContainer(boxes[c]) && !inv.GiveItem(item)) item.Remove();
+                }
+            // left over in the pool: not in the loadout, or more of it than saved
+            foreach (var item in have)
+            {
+                int extra;
+                if (!pool.TryGetValue(item.info.itemid, out extra) || extra <= 0) continue;
+                int cut = Math.Min(extra, item.amount);
+                pool[item.info.itemid] = extra - cut;
+                if (cut == item.amount) { item.RemoveFromContainer(); item.Remove(); } else item.UseItem(cut);
+            }
+            // shot guns: their magazine back to what was saved
+            foreach (var item in have)
+            {
+                var gun = item.GetHeldEntity() as BaseProjectile;
+                var d = lists.SelectMany(l => l).FirstOrDefault(x => x.ItemId == item.info.itemid && x.AmmoType != 0);
+                if (gun == null || d == null || gun.primaryMagazine == null || gun.primaryMagazine.contents >= d.AmmoCount) continue;
+                gun.primaryMagazine.ammoType = ItemManager.FindItemDefinition(d.AmmoType) ?? gun.primaryMagazine.ammoType;
+                gun.primaryMagazine.contents = d.AmmoCount;
+                gun.SendNetworkUpdateImmediate();
+            }
         }
-
-        private static string Text(List<ItemData> list) => string.Join(";", list.OrderBy(d => d.Slot).Select(d => d.ItemId + "*" + d.Amount + "@" + d.Slot + ":" + d.AmmoType + "x" + d.AmmoCount +
-            (d.Contents == null ? "" : "(" + Text(d.Contents) + ")"))) + "|";
 
         private Container3 SetOf(ulong id, string name)
         {
