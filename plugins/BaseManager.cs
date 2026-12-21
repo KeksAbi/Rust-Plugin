@@ -786,13 +786,10 @@ namespace Oxide.Plugins
             });
         }
 
-        // AdminChatCommands' /clear wipes what was built, so the running recording (and its area) goes too;
-        // "except" only picks foundations and "cancel" drops that pick, neither clears anything
-        private void OnPlayerCommand(BasePlayer player, string command, string[] args)
+        // AdminChatCommands' /clear buildings + /confirm wiped what was built, so the running recording (and its area) goes too
+        private void OnBuildingsCleared(BasePlayer player)
         {
-            if (player == null || command == null || !command.Equals("clear", StringComparison.OrdinalIgnoreCase)) return;
-            string sub = args != null && args.Length > 0 ? args[0].ToLowerInvariant() : "";
-            if (sub == "except" || sub == "cancel") return;
+            if (player == null) return;
             var s = SessionOf(player);
             if (s == null || !s.Tracking && !s.Selecting && s.Pending.Count == 0) return;
             var b = s.Base;

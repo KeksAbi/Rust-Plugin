@@ -564,6 +564,7 @@ namespace Oxide.Plugins
 
         private void Unload()
         {
+            foreach (var id in _stash.Keys.ToList()) DropStash(id);
             foreach (var room in _rooms) { room.Over = true; ClearWalls(room); }      // a reload is nobody's defeat
             foreach (var player in BasePlayer.activePlayerList)
             {
@@ -860,9 +861,20 @@ namespace Oxide.Plugins
 
         private const int MainSlots = 24;   // what the client shows; ammo sits in the slots after these
 
+        private class Kept { public Item Item; public int Box, Pos; }
+        private readonly HashSet<ulong> _armed = new HashSet<ulong>();                          // carries the lobby kit
+        private readonly Dictionary<ulong, List<Kept>> _stash = new Dictionary<ulong, List<Kept>>();  // what they had on before it; ponytail: in memory, gone with a reload or restart
+
         private void GiveLobbyKit(BasePlayer player)
         {
             StopEditing(player);
+            if (_armed.Add(player.userID))
+            {
+                var own = new List<Kept>();
+                for (int box = 0; box < 3; box++)
+                    foreach (var item in BoxOf(player, box).itemList.ToList()) { own.Add(new Kept { Item = item, Box = box, Pos = item.position }); item.RemoveFromContainer(); }
+                if (own.Count > 0) { DropStash(player.userID); _stash[player.userID] = own; }
+            }
             var inv = player.inventory;
             inv.Strip();
             inv.containerMain.capacity = MainSlots + LobbyAmmo.Length;
@@ -877,9 +889,28 @@ namespace Oxide.Plugins
             player.SendNetworkUpdate();
         }
 
+        private void DropStash(ulong id)
+        {
+            List<Kept> old;
+            if (_stash.TryGetValue(id, out old)) foreach (var k in old) k.Item.Remove();
+            _stash.Remove(id);
+        }
+
+        // off the island: the lobby kit goes, what they had on before comes back
+        private void LeaveLobbyKit(BasePlayer player)
+        {
+            ClearLobbyKit(player);
+            List<Kept> own;
+            if (!_stash.TryGetValue(player.userID, out own)) return;
+            _stash.Remove(player.userID);
+            foreach (var k in own)
+                if (!k.Item.MoveToContainer(BoxOf(player, k.Box), k.Pos) && !player.inventory.GiveItem(k.Item)) k.Item.Drop(player.transform.position + Vector3.up, Vector3.zero);
+        }
+
         private void ClearLobbyKit(BasePlayer player)
         {
             StopEditing(player);
+            _armed.Remove(player.userID);
             player.inventory.Strip();
             player.inventory.containerMain.capacity = MainSlots;
         }
@@ -951,6 +982,7 @@ namespace Oxide.Plugins
             _queue.RemoveAll(t => t.Id == player.userID);
             _run.Remove(player.userID);
             _kitOf.Remove(player.userID);
+            _armed.Remove(player.userID);
             RefreshPages();
         }
 
@@ -1918,6 +1950,10 @@ namespace Oxide.Plugins
             {
                 if (_lobbySpawn == null || _roomOf.ContainsKey(player.userID) || player.IsDead() || player.IsSleeping()) continue;
                 if (InLobby(player)) { var held = player.GetActiveItem(); if (held != null && held.hasCondition) held.condition = held.maxCondition; }
+                if (!RealPlayer(player) || ReactionTrainer?.Call("InRange", (ulong)player.userID) is true) continue;
+                bool armed = _armed.Contains(player.userID);
+                if (armed && !InLobby(player, LobbyRadius + FenceWidth)) { LeaveLobbyKit(player); Reply(player, "You left the lobby: its weapons stay there."); }
+                else if (!armed && InLobby(player) && !player.IsFlying) GiveLobbyKit(player);       // back on the island
             }
             foreach (var room in _rooms)
             {

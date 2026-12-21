@@ -10,7 +10,7 @@ namespace Oxide.Plugins
     public class Loadout : RustPlugin
     {
         private const string DataFile = "Loadout";
-        private static readonly string[] Reserved = { "save", "load", "clear", "delete", "list" };
+        private static readonly string[] Reserved = { "save", "load", "loadtoggle", "clear", "delete", "list" };
 
         private class ItemData
         {
@@ -39,6 +39,39 @@ namespace Oxide.Plugins
         }
 
         private Dictionary<ulong, PlayerLoadouts> _data = new Dictionary<ulong, PlayerLoadouts>();
+
+        private readonly Dictionary<ulong, string> _locked = new Dictionary<ulong, string>();      // /loadout loadtoggle: always exactly this loadout
+
+        private void OnServerInitialized() => timer.Every(1f, KeepLocked);
+
+        private void OnPlayerDisconnected(BasePlayer player) => _locked.Remove(player.userID);
+
+        // anything taken, used, shot, moved or added since: the whole loadout comes back
+        private void KeepLocked()
+        {
+            foreach (var pair in _locked.ToList())
+            {
+                var player = BasePlayer.FindByID(pair.Key);
+                Container3 set = SetOf(pair.Key, pair.Value);
+                if (player == null || set == null || !player.IsAdmin) { _locked.Remove(pair.Key); continue; }
+                if (!player.IsDead() && !player.IsSleeping()) Keep(player, set);
+            }
+        }
+
+        private void Keep(BasePlayer player, Container3 set)
+        {
+            if (Text(set.Main) + Text(set.Belt) + Text(set.Wear) != Text(Capture(player.inventory.containerMain)) + Text(Capture(player.inventory.containerBelt)) + Text(Capture(player.inventory.containerWear))) Fill(player, set);
+        }
+
+        private static string Text(List<ItemData> list) => string.Join(";", list.OrderBy(d => d.Slot).Select(d => d.ItemId + "*" + d.Amount + "@" + d.Slot + ":" + d.AmmoType + "x" + d.AmmoCount +
+            (d.Contents == null ? "" : "(" + Text(d.Contents) + ")"))) + "|";
+
+        private Container3 SetOf(ulong id, string name)
+        {
+            PlayerLoadouts mine;
+            Container3 set;
+            return _data.TryGetValue(id, out mine) && mine.Sets.TryGetValue(name, out set) ? set : null;
+        }
 
         private void Init()
         {
@@ -81,6 +114,17 @@ namespace Oxide.Plugins
                     }
                     else SendReply(player, "<color=#ff5555>No loadout \"" + name + "\".</color>");
                     return;
+                case "loadtoggle":
+                    if (name == null || _locked.TryGetValue(player.userID, out string on) && on == name)
+                    {
+                        SendReply(player, _locked.Remove(player.userID) ? "Loadout lock off." : "Usage: /loadout loadtoggle <name>");
+                        return;
+                    }
+                    if (SetOf(player.userID, name) == null) { SendReply(player, "<color=#ff5555>No loadout \"" + name + "\".</color>"); return; }
+                    _locked[player.userID] = name;
+                    Load(player, name);
+                    SendReply(player, "Loadout lock on: your inventory stays \"" + name + "\". Again /loadout loadtoggle " + name + " to stop.");
+                    return;
                 case "load":
                     if (name == null) { Usage(player); return; }
                     Load(player, name);
@@ -92,7 +136,7 @@ namespace Oxide.Plugins
         }
 
         private void Usage(BasePlayer player) => SendReply(player,
-            "/loadout save <name> | load <name> | <name> | clear | delete <name> | list");
+            "/loadout save <name> | load <name> | <name> | loadtoggle <name> | clear | delete <name> | list");
 
         private void List(BasePlayer player)
         {
@@ -162,11 +206,16 @@ namespace Oxide.Plugins
                 SendReply(player, "<color=#ff5555>No loadout \"" + name + "\".</color>");
                 return;
             }
-            player.inventory.Strip();
-            int skipped = Restore(set.Main, player.inventory.containerMain, player)
-                        + Restore(set.Belt, player.inventory.containerBelt, player)
-                        + Restore(set.Wear, player.inventory.containerWear, player);
+            int skipped = Fill(player, set);
             SendReply(player, "Loadout \"" + name + "\" loaded." + (skipped > 0 ? " <color=#ff5555>" + skipped + " items could not be created.</color>" : ""));
+        }
+
+        private int Fill(BasePlayer player, Container3 set)
+        {
+            player.inventory.Strip();
+            return Restore(set.Main, player.inventory.containerMain, player)
+                 + Restore(set.Belt, player.inventory.containerBelt, player)
+                 + Restore(set.Wear, player.inventory.containerWear, player);
         }
 
         // Returns how many items could not be created.

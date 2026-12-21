@@ -146,6 +146,8 @@ namespace Oxide.Plugins
             });
         }
 
+        private bool InRange(ulong id) => _sessions.ContainsKey(id);      // Lobby: far from the lobby, but still training
+
         private static void ToBooth(Session s)
         {
             s.Player.EnsureDismounted();

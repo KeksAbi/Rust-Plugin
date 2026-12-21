@@ -159,7 +159,7 @@ namespace Oxide.Plugins
         }
 
         // Admins get creative mode unless they switched it off (the Lobby plugin turns it on for build rooms);
-        // admins in creative also get all blueprints.
+        // everyone in creative also gets all blueprints.
         private void ApplyMode(BasePlayer player)
         {
             if (player == null) return;
@@ -171,7 +171,7 @@ namespace Oxide.Plugins
             if (_creativeNow.TryGetValue(id, out was) && was == creative) return;
             _creativeNow[id] = creative;
             SetCreative(id, creative);
-            if (creative && player.IsAdmin) player.blueprints.UnlockAll();
+            if (creative) player.blueprints.UnlockAll();      // the client only crafts blueprints it knows: rockets, C4, AK ... also in build rooms and with admin off
         }
         private readonly Dictionary<ulong, bool> _creativeNow = new Dictionary<ulong, bool>();
 
@@ -288,9 +288,9 @@ namespace Oxide.Plugins
                 "Hammer + R", "remove the piece in front of you",
                 "/color", "container pieces in one color",
                 "/merge", "join your own pieces (40 m) into one building",
-                "/clear [radius]", "delete everything around you (default 80 foundations)",
-                "/clear type [radius]", "only walls, floors, foundations, doors or deployables",
-                "/clear except", "pick foundations to keep, then /clear confirm" },
+                "/clear inventory", "empty your inventory",
+                "/clear buildings [type] [radius]", "delete buildings around you, then /confirm",
+                "/clear except", "pick foundations to keep, then /clear buildings" },
             new[] { "base", "Save and load bases (Base Manager)",
                 "/base", "menu: bases, phases, costs, raid calculator",
                 "/base start name", "record: build, upgrade, demolish",
@@ -412,31 +412,51 @@ namespace Oxide.Plugins
         // /clear except: foundations picked with the hammer survive the next /clear confirm, with everything on them
         private readonly Dictionary<ulong, HashSet<BuildingBlock>> _keep = new Dictionary<ulong, HashSet<BuildingBlock>>();
 
-        // removes every building around you: building blocks plus everything attached to a building (doors, TCs, boxes ...)
+        private const float ConfirmTime = 30f;
+        private class PendingClear { public List<DecayEntity> Doomed; public int Radius; public float Until; }
+        private readonly Dictionary<ulong, PendingClear> _pending = new Dictionary<ulong, PendingClear>();
+
+        private const string ClearUsage = "/clear inventory = empty your inventory\n" +
+            "/clear buildings [type] [radius in foundations, 1-300, default 80], then /confirm\n" +
+            "Type: walls, floors, foundations, doors, deployables (no type = everything)\n" +
+            "/clear except = pick foundations to keep, then /clear buildings [radius] and /confirm; /clear cancel drops the pick";
+
+        // /clear inventory at once; /clear buildings only counts, /confirm removes: building blocks plus everything attached (doors, TCs, boxes ...)
         [ChatCommand("clear")]
         private void CmdClear(BasePlayer player, string command, string[] args)
         {
             if (!IsBuffAllowed(player)) return;
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            if (sub == "inventory" || sub == "inv")
+            {
+                player.inventory.Strip();
+                SendReply(player, "Inventory emptied.");
+                return;
+            }
             if (sub == "except")
             {
                 _keep[player.userID] = new HashSet<BuildingBlock>();
                 SendReply(player, "Hit the foundations you want to keep with the hammer (again = deselect). " +
-                    "Then /clear confirm [radius] deletes everything else, /clear cancel aborts.");
+                    "Then /clear buildings [radius] and /confirm delete everything else, /clear cancel aborts.");
                 return;
             }
             if (sub == "cancel")
             {
-                SendReply(player, _keep.Remove(player.userID) ? "Selection discarded." : "No selection active.");
+                bool had = _keep.Remove(player.userID) | _pending.Remove(player.userID);
+                SendReply(player, had ? "Cancelled." : "Nothing to cancel.");
                 return;
             }
-            HashSet<BuildingBlock> keep = null;
-            if (sub == "confirm")
+            if (sub != "buildings" && sub != "building")
             {
-                if (!_keep.TryGetValue(player.userID, out keep)) { SendReply(player, "First use /clear except and pick foundations with the hammer."); return; }
+                SendReply(player, ClearUsage);
+                return;
+            }
+            args = args.Skip(1).ToArray();
+            HashSet<BuildingBlock> keep;
+            if (_keep.TryGetValue(player.userID, out keep))
+            {
                 keep.RemoveWhere(b => b == null || b.IsDestroyed);
                 if (keep.Count == 0) { SendReply(player, "No foundation selected. Hit one with the hammer or use /clear cancel."); return; }
-                args = args.Length > 1 ? new[] { args[1] } : new string[0];
             }
             // optional kind first: only walls, floors, foundations, doors or deployables
             string kind = keep == null && args.Length > 0 ? ClearKind(args[0]) : null;
@@ -444,9 +464,7 @@ namespace Oxide.Plugins
             int radius = DefaultClearRadius;
             if (args.Length > 1 || (args.Length == 1 && (!int.TryParse(args[0], out radius) || radius < 1 || radius > MaxClearRadius)))
             {
-                SendReply(player, "Usage: /clear [type] [radius in foundations, 1-" + MaxClearRadius + ", default " + DefaultClearRadius + "]\n" +
-                    "Type: walls, floors, foundations, doors, deployables (no type = everything)\n" +
-                    "/clear except = pick foundations to keep; /clear confirm [radius] = delete everything else");
+                SendReply(player, ClearUsage);
                 return;
             }
             // Vis has a fixed collider buffer that a 240 m radius can overflow, so scan every entity by distance
@@ -462,16 +480,35 @@ namespace Oxide.Plugins
                 if (kind != null && !IsClearKind(entity, kind)) continue;
                 doomed.Add(entity);
             }
-            if (keep != null) _keep.Remove(player.userID);
+            if (doomed.Count == 0) { SendReply(player, "Nothing to remove within " + radius + " foundations."); return; }
+            _pending[player.userID] = new PendingClear { Doomed = doomed, Radius = radius, Until = Time.realtimeSinceStartup + ConfirmTime };
+            SendReply(player, string.Format("{0} building parts and objects within {1} foundations ({2:0} m){3} would be removed. Type /confirm within {4:0} s.",
+                doomed.Count, radius, radius * FoundationSize, keep != null ? ", without the kept foundations," : "", ConfirmTime));
+        }
+
+        [ChatCommand("confirm")]
+        private void CmdConfirm(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            PendingClear p;
+            if (!_pending.TryGetValue(player.userID, out p) || Time.realtimeSinceStartup > p.Until)
+            {
+                _pending.Remove(player.userID);
+                SendReply(player, "Nothing to confirm. First /clear buildings.");
+                return;
+            }
+            _pending.Remove(player.userID);
+            _keep.Remove(player.userID);
             int removed = 0;
-            foreach (var entity in doomed)
+            foreach (var entity in p.Doomed)
             {
                 if (entity == null || entity.IsDestroyed) continue;
                 entity.Kill(BaseNetworkable.DestroyMode.None);
                 removed++;
             }
-            SendReply(player, string.Format("Removed {0} building parts and building objects within {1} foundations ({2:0} m).", removed, radius, radius * FoundationSize));
-            Puts(string.Format("{0} cleared {1} entities in {2} m", player.displayName, removed, radius * FoundationSize));
+            Interface.CallHook("OnBuildingsCleared", player);
+            SendReply(player, string.Format("Removed {0} building parts and building objects within {1} foundations ({2:0} m).", removed, p.Radius, p.Radius * FoundationSize));
+            Puts(string.Format("{0} cleared {1} entities in {2} m", player.displayName, removed, p.Radius * FoundationSize));
         }
 
         // chat word (singular, plural or German) to a /clear kind, null when it is no kind
@@ -851,7 +888,7 @@ namespace Oxide.Plugins
 
         // ---------- infinite ammo ----------
 
-        private readonly Dictionary<string, List<ItemDefinition>> _ammoByWeapon = new Dictionary<string, List<ItemDefinition>>();
+        // the magazine itself stays full: no spare ammo is put into the inventory
 
         // ---------- rambo: every shot is a rocket ----------
 
@@ -891,7 +928,6 @@ namespace Oxide.Plugins
             var item = player.GetActiveItem();
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
             RefillMagazine(weapon);
-            TopUpAmmo(player, weapon);
             SendReply(player, "Rambo " + type.ToUpperInvariant() + ": every shot is a rocket or grenade, infinite ammo. Switch: /rambo real|hv|pyro|he|smoke|40mm, off: /rambo off");
         }
 
@@ -919,7 +955,6 @@ namespace Oxide.Plugins
         {
             if (!InfiniteAmmo(player)) return;
             RefillMagazine(projectile);
-            TopUpAmmo(player, projectile);
             string type;
             ulong id = player.userID;
             if (!_rambo.TryGetValue(id, out type)) return;
@@ -936,7 +971,6 @@ namespace Oxide.Plugins
             var item = player.GetActiveItem();
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
             RefillMagazine(weapon);
-            TopUpAmmo(player, weapon);
         }
 
         // C4, satchels, grenades: the stack never runs out (the item stays in hand) and the server cooldown is cleared,
@@ -969,34 +1003,7 @@ namespace Oxide.Plugins
         private void OnActiveItemChanged(BasePlayer player, Item oldItem, Item newItem)
         {
             if (newItem == null || !InfiniteAmmo(player)) return;
-            TopUpAmmo(player, newItem.GetHeldEntity() as BaseProjectile);
-        }
-
-        // the hold-R ammo menu only lists ammo in the inventory, so keep one reload of every compatible type there
-        private void TopUpAmmo(BasePlayer player, BaseProjectile weapon)
-        {
-            if (player == null || weapon == null || weapon.primaryMagazine == null) return;
-            int wanted = Mathf.Max(weapon.primaryMagazine.capacity, 1);
-            foreach (var ammo in CompatibleAmmo(weapon))
-            {
-                int missing = wanted - player.inventory.GetAmount(ammo, false);
-                if (missing > 0) player.GiveItem(ItemManager.Create(ammo, missing));
-            }
-        }
-
-        private List<ItemDefinition> CompatibleAmmo(BaseProjectile weapon)
-        {
-            List<ItemDefinition> list;
-            if (_ammoByWeapon.TryGetValue(weapon.ShortPrefabName, out list)) return list;
-            list = new List<ItemDefinition>();
-            var types = weapon.primaryMagazine.definition.ammoTypes;
-            foreach (var def in ItemManager.GetItemDefinitions())
-            {
-                var mod = def.GetComponent<ItemModProjectile>();
-                if (mod != null && (mod.ammoType & types) != 0) list.Add(def);
-            }
-            _ammoByWeapon[weapon.ShortPrefabName] = list;
-            return list;
+            RefillMagazine(newItem.GetHeldEntity() as BaseProjectile);
         }
 
         private static void RefillMagazine(BaseProjectile weapon)
