@@ -308,7 +308,7 @@ namespace Oxide.Plugins
                 "/showtc", "building blocked zones as spheres, hammer on a tool cupboard: only its building stays visible",
                 "Hammer + R", "remove the piece in front of you",
                 "/color", "container pieces in one color",
-                "/merge", "join your own pieces (40 m) into one building",
+                "/merge", "sort the parts within 40 m into buildings by what really touches",
                 "/clear inventory", "empty your inventory",
                 "/clear buildings [type] [radius]", "delete buildings around you, then /confirm",
                 "/clear except", "pick foundations to keep, then /clear buildings" },
@@ -2057,13 +2057,16 @@ namespace Oxide.Plugins
                 return;
             }
 
-            int merged = MergeOwnBlocks(player, anchor);
-            if (merged > 0) SendReply(player, merged + " detached pieces joined to your building.");
-
             var building = anchor.GetBuilding();
             var foundations = new List<BuildingBlock>();
             if (pick != null) foundations.AddRange(pick);
             else if (building != null) foreach (var block in building.buildingBlocks) if (IsFoundation(block)) foundations.Add(block);
+            if (pick == null)      // arms that do not touch the core are buildings of their own, but part of the same symmetry
+            {
+                var own = new List<BuildingBlock>();
+                Vis.Entities(anchor.transform.position, MergeRadius, own, LayerMask.GetMask("Construction"));
+                foreach (var block in own) if (block != null && !block.IsDestroyed && block.OwnerID == player.userID && IsFoundation(block) && !foundations.Contains(block)) foundations.Add(block);
+            }
             if (foundations.Count == 0) foundations.Add(anchor);
             var centers = new List<Vector3>(foundations.Count);
             var corners = new List<List<Vector3>>(foundations.Count);
@@ -2128,40 +2131,13 @@ namespace Oxide.Plugins
 
         private const float MergeRadius = 40f;
 
-        // Copies made before v1.9 ended up as separate buildings, which blocks placing next to them
-        // ("too close to foundation") and leaves them outside the TC. Re-attach the player's own pieces around the anchor.
-        private static int MergeOwnBlocks(BasePlayer player, DecayEntity anchor)
-        {
-            ulong owner = player.userID;
-            var nearby = new List<DecayEntity>();
-            Vis.Entities(anchor.transform.position, MergeRadius, nearby, LayerMask.GetMask("Construction", "Deployed"));
-            int merged = 0;
-            foreach (var entity in nearby)
-            {
-                if (entity == null || entity.IsDestroyed || entity == anchor || entity.OwnerID != owner) continue;
-                if (entity.buildingID == anchor.buildingID) continue;
-                entity.AttachToBuilding(anchor);
-                merged++;
-            }
-            return merged;
-        }
-
+        // copies made by older versions were glued to the building of the original: sort everything here by what really touches
         [ChatCommand("merge")]
         private void CmdMerge(BasePlayer player, string command, string[] args)
         {
             if (!IsBuffAllowed(player)) return;
-            var nearby = new List<BuildingBlock>();
-            Vis.Entities(player.transform.position, CenterSearchRadius, nearby, LayerMask.GetMask("Construction"));
-            BuildingBlock anchor = null;
-            foreach (var block in nearby)
-                if (IsFoundation(block) && (anchor == null || Dist2D(block.transform.position, player.transform.position) < Dist2D(anchor.transform.position, player.transform.position)))
-                    anchor = block;
-            if (anchor == null)
-            {
-                SendReply(player, "Stand on a foundation of your base.");
-                return;
-            }
-            SendReply(player, MergeOwnBlocks(player, anchor) + " pieces joined to your building (" + MergeRadius + " m radius).");
+            var result = BaseManager?.Call("RegroupAround", player.transform.position, MergeRadius) as string;
+            SendReply(player, result ?? "BaseManager is not loaded.");
         }
 
         // world corners of a foundation (each corner socket appears twice, so deduplicate)
@@ -2349,19 +2325,96 @@ namespace Oxide.Plugins
             if (copy == null) return;
             copy.OwnerID = ownerId;
             copy.Spawn();
-            // only works once spawned (it checks isServer); joins the source's building so the same TC covers it
-            copy.AttachToBuilding(source);
+            if (!JoinBuilding(copy))
+            {
+                copy.Kill();
+                var owner = BasePlayer.FindByID(ownerId);
+                if (owner != null) SendReply(owner, "Symmetry: one copy left out, it would connect two buildings that each have a tool cupboard.");
+                return;
+            }
             ChangeGrade(copy, source.grade, source.skinID, colour);
             copy.SetHealthToMax();
             copy.SendNetworkUpdate();
             reserved.Add(copyCenter);
         }
 
-        // deployables (doors, boxes, furnaces, ...) rotated around the symmetry centre like blocks;
-        // parented ones (on vehicles etc.) and tool cupboards (one per building) are left alone
+        // A copy belongs to what it touches, not to the building of the original: arms of a base that do not touch stay separate
+        // buildings, each with its own cupboard. Only works once spawned. False: it would connect two buildings with cupboards,
+        // which the game does not allow either.
+        private static bool JoinBuilding(BuildingBlock block)
+        {
+            var touching = new Dictionary<uint, BuildingBlock>();
+            foreach (var link in block.GetEntityLinks())
+                foreach (var other in link.connections)
+                {
+                    var near = other.owner as BuildingBlock;
+                    if (near != null && near != block && near.buildingID != 0) touching[near.buildingID] = near;
+                }
+            if (touching.Values.Count(b => b.GetBuilding() != null && b.GetBuilding().HasBuildingPrivileges()) > 1) return false;
+            if (touching.Count == 0) block.AttachToBuilding(BuildingManager.server.NewBuildingID());
+            else block.AttachToBuilding(touching.Values.First());
+            BuildingManager.server.CheckMerge(block);
+            return true;
+        }
+
+        // RCON: copies that touch nothing are their own building, touching ones join, and two buildings with cupboards are never connected
+        [ConsoleCommand("symmetry.test")]
+        private void CcSymmetryTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            var at = new Vector3(0f, 760f, -400f);
+            const ulong id = 1UL;
+            System.Func<List<BuildingBlock>> all = () => BaseNetworkable.serverEntities.OfType<BuildingBlock>().Where(b => !b.IsDestroyed && b.OwnerID == id && Vector3.Distance(b.transform.position, at) < 60f).ToList();
+            System.Func<float, BuildingBlock> found = x =>
+            {
+                var b = (BuildingBlock)GameManager.server.CreateEntity("assets/prefabs/building core/foundation/foundation.prefab", at + Vector3.right * x);
+                b.OwnerID = id;
+                b.grounded = true;
+                b.enableSaving = false;
+                b.Spawn();
+                if (!JoinBuilding(b)) { b.Kill(); return null; }
+                return b;
+            };
+            var cupboards = new List<BaseEntity>();
+            System.Action<BuildingBlock> cupboard = b =>
+            {
+                var tc = (BuildingPrivlidge)GameManager.server.CreateEntity("assets/prefabs/deployable/tool cupboard/cupboard.tool.deployed.prefab", b.transform.position);
+                tc.OwnerID = id;
+                tc.enableSaving = false;
+                tc.Spawn();
+                tc.AttachToBuilding(b);
+                cupboards.Add(tc);
+            };
+            try
+            {
+                var source = found(15f);
+                for (int k = 1; k < 3; k++) SpawnCopy(source, at, 120f * k, id, 0, new List<Vector3>());
+                if (all().Count != 3 || all().Select(b => b.buildingID).Distinct().Count() != 3) problems.Add("3 arms: " + all().Count + " parts in " + all().Select(b => b.buildingID).Distinct().Count() + " buildings");
+                var next = found(18f);
+                for (int k = 1; k < 3; k++) SpawnCopy(next, at, 120f * k, id, 0, new List<Vector3>());
+                if (all().Count != 6 || all().GroupBy(b => b.buildingID).Any(g => g.Count() != 2) || next.buildingID != source.buildingID) problems.Add("grown arms: " + string.Join(" ", all().GroupBy(b => b.buildingID).Select(g => g.Count())) + " instead of 2 2 2");
+                var left = found(30f);
+                cupboard(next);
+                cupboard(left);
+                found(21f);
+                found(24f);
+                if (found(27f) != null || left.buildingID == next.buildingID) problems.Add("two buildings with cupboards were connected");
+            }
+            catch (System.Exception e) { problems.Add(e.ToString()); }
+            finally
+            {
+                foreach (var e in cupboards) if (!e.IsDestroyed) e.Kill();
+                foreach (var b in all()) b.Kill();
+            }
+            Puts("symmetry.test: " + (problems.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", problems)));
+        }
+
+        // deployables (doors, boxes, furnaces, ...) rotated around the symmetry centre like blocks; parented ones (on vehicles etc.)
+        // are left alone, a tool cupboard is only copied into buildings that have none
         private void CopyDeployable(BasePlayer player, BaseEntity source, Vector3 center, int order)
         {
-            if (source == null || source.IsDestroyed || source.GetParentEntity() != null || source is BuildingPrivlidge) return;
+            if (source == null || source.IsDestroyed || source.GetParentEntity() != null) return;
             var state = StateOf(player);
             for (int k = 1; k < order; k++)
             {
@@ -2376,6 +2429,14 @@ namespace Oxide.Plugins
                 copy.Spawn();
                 var decay = copy as DecayEntity;
                 if (decay != null) decay.AttachToBuilding(null);
+                var cupboard = copy as BuildingPrivlidge;
+                if (cupboard != null)
+                {
+                    var building = cupboard.GetBuilding();
+                    if (building == null || building.buildingPrivileges.Count > 1) { copy.Kill(); continue; }
+                    foreach (var id in ((BuildingPrivlidge)source).authorizedPlayers) cupboard.authorizedPlayers.Add(id);
+                    cupboard.SendNetworkUpdate();
+                }
                 if (copy is Door && state.AutoLock) AutoLockDoor(player, copy);
                 if (state.AutoPower) AutoPower(player, copy);
                 BaseManager?.Call("TrackCopy", player, copy);

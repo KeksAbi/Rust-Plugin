@@ -2611,8 +2611,78 @@ namespace Oxide.Plugins
             EndJob(job);
         }
 
+        // ---------- buildings by what really touches ----------
+
+        // The game keeps a building together until a part of it is removed, even when parts of it do not touch (glued by older
+        // symmetry copies or saves). Every group of linked blocks becomes a building of its own, the biggest keeps the number.
+        private static int Regroup(BuildingManager.Building building)
+        {
+            if (building == null || building.buildingBlocks == null || building.buildingBlocks.Count < 2) return 1;
+            var left = new HashSet<BuildingBlock>(building.buildingBlocks.Where(b => b != null && !b.IsDestroyed));
+            var groups = new List<List<BuildingBlock>>();
+            while (left.Count > 0)
+            {
+                var group = new List<BuildingBlock> { left.First() };
+                left.Remove(group[0]);
+                for (int i = 0; i < group.Count; i++)
+                    foreach (var link in group[i].GetEntityLinks())
+                        foreach (var other in link.connections)
+                        {
+                            var next = other.owner as BuildingBlock;
+                            if (next != null && left.Remove(next)) group.Add(next);
+                        }
+                groups.Add(group);
+            }
+            if (groups.Count < 2) return 1;
+            var things = building.decayEntities.Where(e => e != null && !e.IsDestroyed && !(e is BuildingBlock)).ToList();
+            foreach (var group in groups.OrderByDescending(g => g.Count).Skip(1))
+            {
+                uint id = BuildingManager.server.NewBuildingID();
+                foreach (var block in group) block.AttachToBuilding(id);
+            }
+            // doors, boxes and cupboards follow the block they stand at
+            foreach (var e in things)
+            {
+                uint was = e.buildingID;
+                e.AttachToBuilding(null);
+                if (e.buildingID == 0) e.AttachToBuilding(was);
+            }
+            return groups.Count;
+        }
+
+        // called by AdminChatCommands (/merge)
+        private string RegroupAround(Vector3 at, float radius)
+        {
+            var found = BuildingManager.server.buildingDictionary.Values.Where(b => b.buildingBlocks != null && b.buildingBlocks.Any(x => x != null && x.OwnerID != 0 && Dist2D(x.transform.position, at) <= radius)).ToList();
+            int glued = 0, now = 0;
+            foreach (var b in found)
+            {
+                int n = Regroup(b);
+                now += n;
+                if (n > 1) glued++;
+            }
+            return found.Count == 0 ? "No building here." : glued == 0 ? "All right already: " + now + " building(s), each really connected." : glued + " wrongly joined building(s) separated, now " + now + ". Each one needs its own tool cupboard.";
+        }
+
+        private void RegroupJob(Job job)
+        {
+            if (job.Hidden.Count > 0) return;
+            foreach (var b in job.Live.Values.OfType<BuildingBlock>().Where(e => e != null && !e.IsDestroyed && e.buildingID != 0).Select(e => e.GetBuilding()).Distinct().ToList()) Regroup(b);
+        }
+
+        // RCON: base.regroup SteamId: around that player, after a backup of his island
+        [ConsoleCommand("base.regroup")]
+        private void CcRegroup(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var player = BasePlayer.FindByID(arg.GetULong(0));
+            if (player == null) { Puts("regroup: player not here"); return; }
+            Puts("regroup: backup " + BackupIsland(player, "before sorting buildings") + ", " + RegroupAround(player.transform.position, ZoneView));
+        }
+
         private void EndJob(Job job)
         {
+            RegroupJob(job);
             job.Closed = true;
             Job now;
             if (_jobs.TryGetValue(job.Owner, out now) && now == job) _jobs.Remove(job.Owner);
@@ -2691,6 +2761,7 @@ namespace Oxide.Plugins
             job.Restore = false;
             job.Closed = true;
             XRay(job);
+            RegroupJob(job);
             foreach (var pair in job.Owners) { BaseEntity e; if (job.Live.TryGetValue(pair.Key, out e) && e != null) e.OwnerID = pair.Value; }
             foreach (var pair in job.Kept)
             {
@@ -2971,6 +3042,7 @@ namespace Oxide.Plugins
                 {
                     job.Budget = 0f;
                     if (job.PhaseIndex + 1 >= job.Base.Phases.Count && job.XRay) { job.XRay = false; XRay(job); } // the build is done: whole base
+                    RegroupJob(job);
                     ShowBuildUi(job.Player, job);
                     SendReply(job.Player, "Phase " + job.PhaseIndex + " finished building." + (job.PhaseIndex + 1 < job.Base.Phases.Count ? " Menu: next phase." : " That was the last phase."));
                 }
@@ -5580,9 +5652,11 @@ namespace Oxide.Plugins
 
         private const float ZoneView = 120f, ZoneRedraw = 3f;
         private const int ZoneMax = 8;                                     // nearest cupboards drawn at once
-        private const string Spheres = "assets/bundled/prefabs/modding/events/twitch/br_sphere";
-        private static readonly string[] ZoneSpheres = { "_green", "_red", "", "_purple" };      // all the colours the game has
-        private static readonly Color[] ZoneColours = { new Color(0.2f, 1f, 0.2f), new Color(1f, 0.25f, 0.2f), new Color(0.3f, 0.7f, 1f), new Color(0.8f, 0.35f, 1f) };
+        // the colours the game has; green last: it is little more than a line where it meets the ground. Two of a colour for a
+        // fuller look, and the plain dome because the coloured ones fade out from close up, inside and against the distance
+        private const string Spheres = "assets/bundled/prefabs/modding/events/twitch/br_sphere", Dome = "assets/prefabs/visualization/sphere.prefab";
+        private static readonly string[] ZoneSpheres = { "_red", "", "_purple", "_green" };
+        private static readonly Color[] ZoneColours = { new Color(1f, 0.25f, 0.2f), new Color(0.3f, 0.7f, 1f), new Color(0.8f, 0.35f, 1f), new Color(0.2f, 1f, 0.2f) };
 
         private class Zone
         {
@@ -5599,7 +5673,7 @@ namespace Oxide.Plugins
             public ulong Tc;                                               // selected with the hammer, 0 = all
             public List<BaseEntity> Around;                                // what stood here when it was selected; newer parts always stay visible
             public HashSet<ulong> Hidden = new HashSet<ulong>();           // replaced, never changed: the game reads it from other threads too
-            public Dictionary<ulong, SphereEntity> Spheres = new Dictionary<ulong, SphereEntity>();
+            public Dictionary<ulong, List<SphereEntity>> Spheres = new Dictionary<ulong, List<SphereEntity>>();
         }
 
         private readonly Dictionary<ulong, ZoneViewer> _showTc = new Dictionary<ulong, ZoneViewer>();
@@ -5719,10 +5793,10 @@ namespace Oxide.Plugins
             foreach (var pair in view.Spheres.ToList())
             {
                 Zone zone;
-                var ball = pair.Value;
+                var ball = pair.Value.FirstOrDefault();
                 if (ball != null && !ball.IsDestroyed && near != null && near.Any(t => t.net.ID.Value == pair.Key) && _zones.TryGetValue(pair.Key, out zone)
                     && Mathf.Abs(ball.currentRadius - zone.Radius * 2f) < 0.05f && Vector3.Distance(ball.transform.position, zone.Centre) < 0.05f) continue;
-                if (ball != null && !ball.IsDestroyed) { _sphereOf.Remove(ball.net.ID.Value); ball.Kill(); }
+                foreach (var one in pair.Value) if (one != null && !one.IsDestroyed) { _sphereOf.Remove(one.net.ID.Value); one.Kill(); }
                 view.Spheres.Remove(pair.Key);
             }
             if (near == null) return;
@@ -5730,15 +5804,20 @@ namespace Oxide.Plugins
             {
                 var zone = _zones[tc.net.ID.Value];
                 if (zone.Radius <= 0f || view.Spheres.ContainsKey(tc.net.ID.Value)) continue;
-                var ball = GameManager.server.CreateEntity(Spheres + ZoneSpheres[zone.Colour] + ".prefab", zone.Centre) as SphereEntity;
-                if (ball == null) continue;
-                ball.enableSaving = false;
-                ball.currentRadius = ball.lerpRadius = zone.Radius * 2f;   // the game's "radius" is the width
-                ball.limitNetworking = true;                               // nobody gets it before it has its owner
-                ball.Spawn();
-                _sphereOf[ball.net.ID.Value] = owner;
-                ball.limitNetworking = false;
-                view.Spheres[tc.net.ID.Value] = ball;
+                var coloured = Spheres + ZoneSpheres[zone.Colour] + ".prefab";
+                var balls = view.Spheres[tc.net.ID.Value] = new List<SphereEntity>();
+                foreach (var prefab in new[] { coloured, coloured, Dome })
+                {
+                    var ball = GameManager.server.CreateEntity(prefab, zone.Centre) as SphereEntity;
+                    if (ball == null) continue;
+                    ball.enableSaving = false;
+                    ball.currentRadius = ball.lerpRadius = zone.Radius * 2f;   // the game's "radius" is the width
+                    ball.limitNetworking = true;                               // nobody gets it before it has its owner
+                    ball.Spawn();
+                    _sphereOf[ball.net.ID.Value] = owner;
+                    ball.limitNetworking = false;
+                    balls.Add(ball);
+                }
             }
         }
 
@@ -6005,6 +6084,24 @@ namespace Oxide.Plugins
                 int n = Dots(Outline(all, all.Min(b => b.position.y - b.extents.y)), 2f).Count;
                 info += ", " + all.Count + " parts: " + n + " dots, sphere " + size.ToString("F0") + " m in " + watch.ElapsedMilliseconds + " ms";
 
+                // two parts that do not touch, glued to one building: separated, the cupboard stays with its own part
+                var glued = root;
+                root = null;
+                build("foundation/foundation", 0f, 0f, 90f, 0f);
+                build("foundation/foundation", 3f, 0f, 90f, 0f);
+                build("foundation/foundation", 12f, 0f, 90f, 0f);
+                var first = root;
+                var far = root.GetBuilding().buildingBlocks.OrderByDescending(b => b.transform.position.x).First();
+                var own = (BuildingPrivlidge)GameManager.server.CreateEntity(DeployPrefab("cupboard.tool"), at + new Vector3(12f, 0f, 90f), Quaternion.identity);
+                own.OwnerID = TestId;
+                own.Spawn();
+                own.AttachToBuilding(root);
+                int split = Regroup(root.GetBuilding());
+                if (split != 2 || first.buildingID == far.buildingID || own.buildingID != far.buildingID || first.GetBuilding().buildingBlocks.Count != 2) problems.Add("regroup: " + split + " groups, cupboard at " + own.buildingID + " instead of " + far.buildingID);
+                if (Regroup(first.GetBuilding()) != 1) problems.Add("regroup: separates what is connected");
+                foreach (var e in new BaseEntity[] { own, far }.Concat(first.GetBuilding().buildingBlocks.ToList())) e.Kill();
+                root = glued;
+
                 // selecting a cupboard: only the other building disappears, only for this player, and it comes back
                 var mine = root;
                 root = null;
@@ -6027,10 +6124,11 @@ namespace Oxide.Plugins
                 if (!sees(other) || HiddenFor(bot, other)) problems.Add("select: does not come back");
                 _zones[tc.net.ID.Value] = new Zone { Colour = 1, Centre = at, Radius = 20f };
                 KeepSpheres(_showTc[TestId], new List<BuildingPrivlidge> { tc }, TestId);
-                var ball = _showTc[TestId].Spheres.Values.FirstOrDefault();
-                if (ball == null || !sees(ball) || BasePlayer.activePlayerList.Any(p => ball.ShouldNetworkTo(p))) problems.Add("sphere: missing, or others see it");
+                var balls = _showTc[TestId].Spheres.Values.First().ToList();
+                var ball = balls.FirstOrDefault();
+                if (balls.Count != 3 || !sees(ball) || BasePlayer.activePlayerList.Any(p => balls.Any(x => x.ShouldNetworkTo(p)))) problems.Add("sphere: missing, or others see it");
                 EndZones(TestId);
-                if (ball != null && !ball.IsDestroyed) problems.Add("sphere: stays behind");
+                if (balls.Any(x => !x.IsDestroyed) || _sphereOf.Count > 0 && _showTc.Count == 0) problems.Add("sphere: stays behind");
             }
             catch (Exception e) { problems.Add(e.ToString()); }
             finally

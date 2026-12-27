@@ -100,11 +100,11 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - `/bgrade all <1-4|grade|skin> [force]`: your own parts within 100 m become this grade or skin (`2`, `brutalist`, `scrap king`).
   Without `force` better grades stay, with it everything changes
 - Build menu (`/menu`; on a build island always middle mouse, elsewhere middle mouse with hammer/building plan if switched on): auto-upgrade grade and skin, rotational
-  symmetry (2/3/4/6 sided: Set symmetry, hit the symmetric foundations with the hammer, Finish pattern, then pick the pattern; deployables and doors are copied too, except tool cupboards), symmetric delete
+  symmetry (2/3/4/6 sided: Set symmetry, hit the symmetric foundations with the hammer, Finish pattern, then pick the pattern; deployables and doors are copied too, a tool cupboard only into buildings that have none; copies belong to the building they touch, so arms that do not touch stay separate), symmetric delete
 - Instant and free crafting, no workbench needed, free building, infinite ammo (the magazine stays full, no ammo is put into the inventory)
 - Hammer + R removes the building block you look at (30 m)
 - Map marker teleports you onto the highest point at that spot
-- `/merge` reconnects your own pieces to one building, `/color` unifies container skin colours
+- `/merge` sorts the parts within 40 m into buildings by what really touches (console `base.regroup SteamId`, `symmetry.test`), `/color` unifies container skin colours
 - `/clear inventory` empties your inventory.
 - `/clear buildings [radius]` counts every building (blocks plus attached doors, TCs, boxes) within the radius in
   foundations (default 80 = 240 m); `/confirm` within 30 s removes them. `/clear buildings <kind> [radius]` only one kind: `walls` (with doorways, windows, half and
