@@ -305,7 +305,7 @@ namespace Oxide.Plugins
             new[] { "build", "Build",
                 "/menu", "build menu (middle-click with hammer/plan if switched on there)",
                 "/bgrade all 1-4|skin [force]", "your parts within 100 m to this grade, force = better ones too",
-                "/showtc", "outline of the building blocked zone of every tool cupboard, on/off",
+                "/showtc", "building blocked zones, hammer on a tool cupboard: only that one in 3D",
                 "Hammer + R", "remove the piece in front of you",
                 "/color", "container pieces in one color",
                 "/merge", "join your own pieces (40 m) into one building",
@@ -318,6 +318,7 @@ namespace Oxide.Plugins
                 "/phase save [name] | 0 | back", "save the phase, preview phase 0, your base again",
                 "/base new | name | auto", "another base, rename, autosave",
                 "/base register | /refill", "remember what is in the boxes, fill them again",
+                "/base backup [1 | now]", "copies of your island made by themselves, bring one back",
                 "/easylocker save | get name", "hotbar and armor as a kit, hammer fills a locker row per hit",
                 "/easybox save | get name", "hammer saves a box, hammer fills others with it",
                 "/base start name", "record: build, upgrade, demolish",
@@ -538,6 +539,7 @@ namespace Oxide.Plugins
             }
             _pending.Remove(player.userID);
             _keep.Remove(player.userID);
+            BaseManager?.Call("BackupIsland", player, "before /clear");
             int removed = 0;
             foreach (var entity in p.Doomed)
             {

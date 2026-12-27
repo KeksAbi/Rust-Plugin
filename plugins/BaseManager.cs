@@ -177,6 +177,7 @@ namespace Oxide.Plugins
             public Vector3? P1, P2;
             public float AreaUp = 4f, AreaDown = 2f;
             public Ask Ask;
+            public bool Backup;                                                 // only read: joins no list, writes no file
             public bool Held;                                                   // a teammate shows a preview in the same base
             public bool Paused;                                                 // stopped by hand: nothing starts by itself
             public string Label;                                                // name for the running phase
@@ -201,9 +202,8 @@ namespace Oxide.Plugins
             _groundMask = LayerMask.GetMask("Terrain", "World");
             _constructionMask = LayerMask.GetMask("Construction");
             _noBuildMask = Rust.Layers.Mask.Prevent_Building;
-            try { _bases = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<BaseSave>>>(Name); }
-            catch (Exception e) { PrintWarning("Could not read bases, starting empty: " + e.Message); }
-            if (_bases == null) _bases = new Dictionary<ulong, List<BaseSave>>();
+            _bases = ReadSafe<Dictionary<ulong, List<BaseSave>>>(Name) ?? new Dictionary<ulong, List<BaseSave>>();
+            _backups = ReadSafe<Dictionary<ulong, List<BaseSave>>>(BackupFile) ?? new Dictionary<ulong, List<BaseSave>>();
             try { _photos = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, string>>(Name + "_photos"); }
             catch (Exception e) { PrintWarning("Could not read photos: " + e.Message); }
             if (_photos == null) _photos = new Dictionary<string, string>();
@@ -250,7 +250,143 @@ namespace Oxide.Plugins
 
         private void SaveData()
         {
-            Interface.Oxide.DataFileSystem.WriteObject(Name, _bases);
+            WriteSafe(Name, _bases);
+            KeepHistory();
+        }
+
+        // ---------- files that survive a crash: written beside the old one, swapped in when complete, the one before stays as .bak ----------
+
+        private static string FileOf(string name) => System.IO.Path.Combine(Interface.Oxide.DataDirectory, name + ".json");
+
+        private void WriteSafe<T>(string name, T data)
+        {
+            string file = FileOf(name), fresh = FileOf(name + "_new");
+            try
+            {
+                Interface.Oxide.DataFileSystem.WriteObject(name + "_new", data);
+                if (System.IO.File.Exists(file)) System.IO.File.Replace(fresh, file, file + ".bak");
+                else System.IO.File.Move(fresh, file);
+            }
+            catch (Exception e)
+            {
+                PrintWarning("Safe write of " + name + " failed, writing directly: " + e.Message);
+                Interface.Oxide.DataFileSystem.WriteObject(name, data);
+            }
+        }
+
+        // a broken file is put aside and the one before it is used, so nothing gets overwritten with an empty list
+        private T ReadSafe<T>(string name) where T : class
+        {
+            string file = FileOf(name);
+            foreach (var path in new[] { file, file + ".bak" })
+            {
+                if (!System.IO.File.Exists(path)) continue;
+                try
+                {
+                    var data = JsonConvert.DeserializeObject<T>(System.IO.File.ReadAllText(path));
+                    if (data != null)
+                    {
+                        if (path != file) PrintWarning(name + ": the file was missing or broken, using the one saved before it.");
+                        return data;
+                    }
+                }
+                catch (Exception e) { PrintWarning("Could not read " + path + ": " + e.Message); }
+                try { System.IO.File.Copy(path, path + ".broken-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"), true); }
+                catch (Exception e) { PrintWarning("Could not put the broken file aside: " + e.Message); }
+            }
+            return null;
+        }
+
+        // one copy of all bases per hour with changes, the last 24: also against deleting the wrong one
+        private void KeepHistory()
+        {
+            try
+            {
+                string dir = System.IO.Path.Combine(Interface.Oxide.DataDirectory, Name + "_History"), copy = System.IO.Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd_HH") + ".json");
+                if (System.IO.File.Exists(copy)) return;
+                System.IO.Directory.CreateDirectory(dir);
+                System.IO.File.Copy(FileOf(Name), copy);
+                foreach (var old in System.IO.Directory.GetFiles(dir, "*.json").OrderByDescending(f => f).Skip(24)) System.IO.File.Delete(old);
+            }
+            catch (Exception e) { PrintWarning("Could not keep a copy of the bases: " + e.Message); }
+        }
+
+        // ---------- backups: everything that stands on a build island, whoever built it, recorded or not ----------
+
+        private const string BackupFile = "BaseManager_backups";
+        private const string Building = "while building";
+        private const int BackupsKept = 8;
+        private Dictionary<ulong, List<BaseSave>> _backups = new Dictionary<ulong, List<BaseSave>>();
+        private readonly Dictionary<ulong, ulong> _backedUp = new Dictionary<ulong, ulong>();   // player -> what his last backup looked like
+        private int _backupRound;
+
+        private bool BackupIsland(BasePlayer player, string reason)
+        {
+            var plot = Lobby?.Call("BuildPlot", player);
+            return plot is Vector4 && Backup(player, (Vector4)plot, reason);
+        }
+
+        private bool Backup(BasePlayer player, Vector4 plot, string reason)
+        {
+            try
+            {
+                var running = SessionOf(player);
+                if (running != null && (running.Selecting || running.Held)) return false;
+                var parts = new HashSet<BaseEntity>();
+                ulong look = 0;
+                foreach (var n in BaseNetworkable.serverEntities)
+                {
+                    var e = n as BaseEntity;
+                    if (e == null || e.OwnerID == 0 || !OnPlot(e.transform.position, plot, plot.w) || !Savable(e)) continue;
+                    parts.Add(e);
+                    var block = e as BuildingBlock;
+                    ulong one = e.net.ID.Value * 31 + (block != null ? (ulong)block.grade * 7 + block.skinID : 0);
+                    var box = InventoryOf(e);
+                    if (box != null) foreach (var item in box.itemList) one = one * 31 + (ulong)(item.info.itemid + item.amount * 17 + item.position);
+                    look += one * 2654435761UL;
+                }
+                ulong last;
+                if (!parts.Any(e => IsFoundation(e as BuildingBlock)) || _backedUp.TryGetValue(player.userID, out last) && last == look) return false;
+                // a preview or an unfinished load is not the base
+                if (_jobs.Values.Any(j => (j.Restore || j.Fake || j.Hidden.Count > 0 || !j.Closed && j.Cursor < j.Target) && j.Live.Values.Any(parts.Contains))) return false;
+                var b = new BaseSave { Name = "backup-" + DateTime.Now.ToString("MMdd-HHmm"), Quick = true, Desc = reason };
+                if (SavePhase(player, new Session { Base = b, Only = parts, Backup = true }, "Backup", true, true, true) != Saved.Done) return false;
+                b.Phases[0].Open = false;
+                List<BaseSave> list;
+                if (!_backups.TryGetValue(player.userID, out list)) _backups[player.userID] = list = new List<BaseSave>();
+                // while building the newest one is replaced until half an hour lies between two: eight then reach back for hours
+                DateTime before;
+                if (list.Count > 1 && reason == Building && list[0].Desc == Building && DateTime.TryParse(list[1].Phases[0].Saved, out before) && (DateTime.Now - before).TotalMinutes < 30) list.RemoveAt(0);
+                list.Insert(0, b);
+                if (list.Count > BackupsKept) list.RemoveRange(BackupsKept, list.Count - BackupsKept);
+                _backedUp[player.userID] = look;
+                WriteSafe(BackupFile, _backups);
+                return true;
+            }
+            catch (Exception e) { PrintWarning("Backup failed: " + e); return false; }
+        }
+
+        // /base backup: list; /base backup now; /base backup 1: that one joins the list of bases and can be loaded
+        private void BackupCommand(BasePlayer player, string arg)
+        {
+            if (arg == "now") { SendReply(player, BackupIsland(player, "by hand") ? "Backup made." : "Nothing new to back up here (or a preview or load is running)."); return; }
+            List<BaseSave> list;
+            _backups.TryGetValue(player.userID, out list);
+            int k;
+            if (int.TryParse(arg, out k) && list != null && k >= 1 && k <= list.Count)
+            {
+                var copy = JsonConvert.DeserializeObject<BaseSave>(JsonConvert.SerializeObject(list[k - 1]));
+                string name = copy.Name;
+                for (int n = 2; FindBase(player, copy.Name) != null; n++) copy.Name = name + "-" + n;
+                BasesOf(player).Add(copy);
+                SaveData();
+                SendReply(player, "<color=#40ff40>'" + copy.Name + "' is back in your bases.</color> Place it with /load " + copy.Name);
+                return;
+            }
+            if (list == null || list.Count == 0) { SendReply(player, "No backups yet. They are made on build islands: every few minutes with changes, when you leave or lose the connection, and before /clear."); return; }
+            var text = "<color=#ffcc00>Backups of your islands</color> (newest first)";
+            for (int i = 0; i < list.Count; i++) text += "\n" + (i + 1) + "  " + list[i].Phases[0].Saved + "  " + list[i].Phases[0].Blocks + " parts, " + list[i].Phases[0].Deployables + " items  (" + list[i].Desc + ")";
+            SendReply(player, text + "\n<color=#ffd966>/base backup 1</color> puts number 1 into your bases  ·  <color=#ffd966>/base backup now</color>");
         }
 
         private void SavePhotos() => Interface.Oxide.DataFileSystem.WriteObject(Name + "_photos", _photos);
@@ -367,6 +503,7 @@ namespace Oxide.Plugins
                 case "name": Rename(player, SessionOf(player)?.Base, a1); break;
                 case "auto": ToggleAutosave(player); break;
                 case "scan": ScanIsland(player); break;
+                case "backup": case "backups": BackupCommand(player, a1); break;
                 case "back": BuildAction(player, "restore"); break;
                 case "refill": RefillOwn(player); break;
                 case "start": StartTracking(player, a1); break;
@@ -904,6 +1041,7 @@ namespace Oxide.Plugins
 
         private void Autosave()
         {
+            if (++_backupRound % 3 == 0) foreach (var player in BasePlayer.activePlayerList.ToList()) BackupIsland(player, Building);
             foreach (var player in BasePlayer.activePlayerList.ToList())
             {
                 var s = SessionOf(player);
@@ -938,6 +1076,7 @@ namespace Oxide.Plugins
         {
             var job = JobOf(player);
             if (job != null && !job.Closed) { if (job.Restore) RestoreBase(player, job); else FinishJob(job); }
+            BackupIsland(player, player.IsConnected ? "left the island" : "connection lost");
             var s = SessionOf(player);
             if (s == null) return;
             if (!_noAutosave.Contains(player.userID)) SaveRunning(player, s);
@@ -1273,6 +1412,7 @@ namespace Oxide.Plugins
 
         private object OnHammerHit(BasePlayer player, HitInfo info)
         {
+            if (player != null && info != null && _showTc.Count > 0) SelectZone(player, info.HitEntity as BuildingPrivlidge);
             var s = player != null ? SessionOf(player) : null;
             if (s == null || !s.Selecting || info == null) return null;
             Vector3 point = info.HitPositionWorld;
@@ -1814,7 +1954,7 @@ namespace Oxide.Plugins
         private void Commit(BasePlayer player, Session s, List<Ev> events, string label, bool finish, HashSet<int> purge, List<BaseEntity> world, bool auto = false)
         {
             var b = s.Base;
-            if (!BasesOf(player).Contains(b))
+            if (!s.Backup && !BasesOf(player).Contains(b))
             {
                 string name = b.Name;
                 for (int n = 2; FindBase(player, b.Name) != null; n++) b.Name = name + "-" + n;
@@ -1851,6 +1991,7 @@ namespace Oxide.Plugins
             CaptureWires(s, phase, world);
             if (finish) { b.Finished = true; s.Tracking = false; }
             s.Pending.Clear();
+            if (s.Backup) { StoreAnchor(s); InvalidateCaches(b); return; }
             if (s.Selecting && s.P1 != null || b.HasArea) StoreArea(s);
             s.Selecting = false;
             UiKit.Hide(player, AreaUi);
@@ -3768,7 +3909,7 @@ namespace Oxide.Plugins
             var all = new[]
             {
                 new[] { "Scan island", "scan" }, new[] { "New base", "new" }, new[] { "Quick save", "quicksave" },
-                new[] { "Register boxes", "register" }, new[] { "Refill boxes", "refill" }, new[] { "Pick area", "area" },
+                new[] { "Register boxes", "register" }, new[] { "Refill boxes", "refill" }, new[] { "Backups", "backup" },
                 new[] { "Load a base", "load" }, new[] { "Share base", "share" }, new[] { "Commands", "help" },
             };
             for (int i = 0; i < all.Length; i++) ui.Secondary(card, 20 + i % 3 * 144, 264 + i / 3 * 36, 136, 31, all[i][0], preview && all[i][1] != "help" ? null : "base.ui phase " + all[i][1]);
@@ -3829,6 +3970,7 @@ namespace Oxide.Plugins
                 case "share": if (b != null) Share(player, b.Name); break;
                 case "new": NewDraft(player); break;
                 case "quicksave": QuickSaveCommand(player, null); break;
+                case "backup": CloseMain(player); BackupIsland(player, "by hand"); BackupCommand(player, null); return;
                 case "register": RegisterCommand(player); break;
                 case "refill": RefillOwn(player); break;
                 case "help": CloseMain(player); Usage(player); return;
@@ -5436,19 +5578,23 @@ namespace Oxide.Plugins
 
         private const float ZoneView = 120f, ZoneRedraw = 3f;
         private const int ZoneMax = 8;                                     // nearest cupboards drawn at once
-
-        // only pure colours: Glow would turn mixed ones into others
-        private static readonly Color[] ZoneColours = { Color.green, Color.red, Color.cyan, Color.magenta, new Color(1f, 1f, 0f), Color.blue, Color.white };
+        private static readonly Color[] ZoneColours = { new Color(0.2f, 1f, 0.2f), new Color(1f, 0.25f, 0.2f), new Color(0.2f, 0.85f, 1f), new Color(1f, 0.9f, 0.1f), new Color(1f, 0.3f, 1f), new Color(1f, 0.55f, 0.1f), Color.white, new Color(0.45f, 0.5f, 1f) };
 
         private class Zone
         {
             public ulong Key;                                              // changes with every part built or removed
-            public int Colour;
+            public int Colour, Parts;
             public float Top;
-            public List<KeyValuePair<Vector3, Vector3>> Lines;
+            public List<Vector3> Ring, Shell, Feet;                        // on the ground; the rings above (only made for a selected one); its foundations
         }
 
-        private readonly Dictionary<ulong, float> _showTc = new Dictionary<ulong, float>(); // player -> next redraw
+        private class ZoneViewer
+        {
+            public float Next;                                             // redraw
+            public ulong Tc;                                               // selected with the hammer, 0 = all
+        }
+
+        private readonly Dictionary<ulong, ZoneViewer> _showTc = new Dictionary<ulong, ZoneViewer>();
         private readonly Dictionary<ulong, Zone> _zones = new Dictionary<ulong, Zone>();    // tool cupboard (net id) -> its zone
 
         [ChatCommand("showtc")]
@@ -5457,8 +5603,18 @@ namespace Oxide.Plugins
             if (player == null) return;
             if (_showTc.Remove(player.userID)) { SendReply(player, "Tool cupboard zones hidden."); return; }
             if (!CanUse(player)) { SendReply(player, "Only in a build room, or in a raid room before the raid starts."); return; }
-            _showTc[player.userID] = 0f;
-            SendReply(player, "Building blocked zone of every tool cupboard within " + ZoneView + " m, each in its own color, with its height. It grows with the base. Again /showtc hides it.");
+            _showTc[player.userID] = new ZoneViewer();
+            SendReply(player, "Building blocked zones within " + ZoneView + " m, each tool cupboard in its own color. <color=#ffd966>Hit a tool cupboard with the hammer</color>: only its zone, in 3D, and the foundations that belong to it. Hit it again: all. /showtc hides them.");
+        }
+
+        private void SelectZone(BasePlayer player, BuildingPrivlidge tc)
+        {
+            ZoneViewer view;
+            if (tc == null || tc.net == null || !_showTc.TryGetValue(player.userID, out view)) return;
+            view.Tc = view.Tc == tc.net.ID.Value ? 0 : tc.net.ID.Value;
+            view.Next = 0f;
+            var building = tc.GetBuilding();
+            SendReply(player, view.Tc == 0 ? "All zones." : "Only this tool cupboard: " + (building != null ? building.buildingBlocks.Count : 0) + " connected parts. Hit it again for all.");
         }
 
         private void ZoneTick()
@@ -5476,6 +5632,14 @@ namespace Oxide.Plugins
                     if (tc != null && tc.net != null && Dist2D(tc.transform.position, player.transform.position) <= ZoneView) near.Add(tc);
                 }
                 if (near.Count > ZoneMax) near = near.OrderBy(t => Dist2D(t.transform.position, player.transform.position)).Take(ZoneMax).ToList();
+                var view = _showTc[id];
+                if (view.Tc != 0)
+                {
+                    var one = near.Where(t => t.net.ID.Value == view.Tc).ToList();
+                    if (one.Count > 0) near = one;
+                    else if (!(BaseNetworkable.serverEntities.Find(new NetworkableId(view.Tc)) is BuildingPrivlidge)) view.Tc = 0;   // it is gone: all again
+                    else continue;                                         // too far away
+                }
                 foreach (var tc in near)
                 {
                     var blocks = tc.GetBuilding().buildingBlocks;
@@ -5487,62 +5651,69 @@ namespace Oxide.Plugins
                         int free = Enumerable.Range(0, ZoneColours.Length).OrderBy(i => near.Count(t => _zones.ContainsKey(t.net.ID.Value) && _zones[t.net.ID.Value].Colour == i)).First();
                         _zones[tc.net.ID.Value] = zone = new Zone { Colour = free };
                     }
-                    if (zone.Lines != null && zone.Key == key) continue;
-                    zone.Key = key;
-                    zone.Lines = Shell(blocks, out zone.Top);
+                    if (zone.Ring == null || zone.Key != key)
+                    {
+                        zone.Key = key;
+                        zone.Parts = blocks.Count;
+                        zone.Shell = null;
+                        var boxes = blocks.Where(b => b != null && !b.IsDestroyed).Select(b => b.WorldSpaceBounds()).ToList();
+                        zone.Ring = boxes.Count == 0 ? new List<Vector3>() : Dots(Outline(boxes, boxes.Min(b => b.position.y - b.extents.y), true), 2f).Select(OnGround).ToList();
+                        zone.Feet = blocks.Where(IsFoundation).Select(b => FoundationCenter(b) + Vector3.up * 0.3f).ToList();
+                        changed = true;
+                    }
+                    if (view.Tc == 0 || zone.Shell != null) continue;
+                    zone.Shell = Shell(blocks, out zone.Top);
                     changed = true;
                 }
-                if (near.Count == 0 || !changed && Time.realtimeSinceStartup < _showTc[id]) continue;
-                _showTc[id] = Time.realtimeSinceStartup + ZoneRedraw - 0.1f;
-                AsAdmin(player, () =>
-                {
-                    foreach (var tc in near)
-                    {
-                        var zone = _zones[tc.net.ID.Value];
-                        var colour = ZoneColours[zone.Colour];
-                        foreach (var line in zone.Lines) Line(player, ZoneRedraw + 0.2f, colour, line.Key, line.Value);
-                        Vector3 at = tc.transform.position + Vector3.up;      // which cupboard it belongs to, and how high it reaches
-                        Sphere(player, ZoneRedraw + 0.2f, colour, at, 0.6f);
-                        Line(player, ZoneRedraw + 0.2f, colour, at, new Vector3(at.x, zone.Top, at.z));
-                    }
-                });
+                if (near.Count == 0 || !changed && Time.realtimeSinceStartup < view.Next) continue;
+                view.Next = Time.realtimeSinceStartup + ZoneRedraw - 0.1f;
+                AsAdmin(player, () => { foreach (var tc in near) DrawZone(player, tc, _zones[tc.net.ID.Value], view.Tc != 0, ZoneRedraw + 0.1f); });
             }
         }
 
-        // rings one above the other, up to TcRange over the highest part, and ribs between them
-        private List<KeyValuePair<Vector3, Vector3>> Shell(IEnumerable<BuildingBlock> blocks, out float top)
+        // dots made of text: the only thing ddraw shows in its real colour, lines turn black in the light of the world
+        private static void DrawZone(BasePlayer player, BuildingPrivlidge tc, Zone zone, bool alone, float duration)
         {
-            var boxes = blocks.Where(b => b != null && !b.IsDestroyed).Select(b => b.WorldSpaceBounds()).ToList();
-            var lines = new List<KeyValuePair<Vector3, Vector3>>();
-            top = 0f;
-            if (boxes.Count == 0) return lines;
-            float ground = boxes.Min(b => b.position.y - b.extents.y);
-            top = boxes.Max(b => b.position.y + b.extents.y) + TcRange;
-            float height = top - 0.5f - ground;                             // half a metre under the top there is still a ring to see
-            int steps = Mathf.Clamp(Mathf.CeilToInt(height / 4f), 4, 8);
-            var ribs = new List<Vector3>();
-            for (int i = 0; i <= steps; i++)
-            {
-                var ring = Outline(boxes, ground + height * i / steps, i == 0);
-                if (i == 0) for (int k = 0; k < ring.Count; k++) ring[k] = new KeyValuePair<Vector3, Vector3>(OnGround(ring[k].Key), OnGround(ring[k].Value));
-                lines.AddRange(ring);
-                if (ring.Count == 0) continue;
-                if (i == 0)
-                {
-                    foreach (var line in ring) if (ribs.All(p => Dist2D(p, line.Key) > 9f)) ribs.Add(line.Key);
-                    continue;
-                }
-                for (int k = 0; k < ribs.Count; k++)
-                {
-                    var from = ribs[k];
-                    ribs[k] = ring.OrderBy(l => Dist2D(l.Key, from)).First().Key;
-                    lines.Add(new KeyValuePair<Vector3, Vector3>(from, ribs[k]));
-                }
-            }
-            return lines;
+            var colour = ZoneColours[zone.Colour];
+            Action<Vector3, string> text = (at, what) => player.SendConsoleCommand("ddraw.text", duration, colour, at, what);
+            foreach (var p in zone.Ring) text(p, "<size=26><b>•</b></size>");
+            text(tc.transform.position + Vector3.up * 1.6f, "<size=18><b>TC " + (zone.Colour + 1) + "</b></size>" + (alone ? "\n<size=13>" + zone.Parts + " parts</size>" : ""));
+            if (!alone) return;
+            foreach (var p in zone.Shell) text(p, "<size=18><b>•</b></size>");
+            foreach (var p in zone.Feet) text(p, "<size=14><b>+</b></size>");
         }
 
         private Vector3 OnGround(Vector3 p) => new Vector3(p.x, GroundAt(p) + 0.4f, p.z);
+
+        // the rings above the one on the ground, up to TcRange over the highest part
+        private static List<Vector3> Shell(IEnumerable<BuildingBlock> blocks, out float top)
+        {
+            var boxes = blocks.Where(b => b != null && !b.IsDestroyed).Select(b => b.WorldSpaceBounds()).ToList();
+            var dots = new List<Vector3>();
+            top = 0f;
+            if (boxes.Count == 0) return dots;
+            float ground = boxes.Min(b => b.position.y - b.extents.y);
+            top = boxes.Max(b => b.position.y + b.extents.y) + TcRange;
+            float height = top - 0.5f - ground;                             // half a metre under the top there is still a ring to see
+            int steps = Mathf.Clamp(Mathf.CeilToInt(height / 5f), 3, 6);
+            for (int i = 1; i <= steps; i++) dots.AddRange(Dots(Outline(boxes, ground + height * i / steps, false), 3f));
+            return dots;
+        }
+
+        private static List<Vector3> Dots(List<KeyValuePair<Vector3, Vector3>> lines, float spacing)
+        {
+            var dots = new List<Vector3>();
+            foreach (var line in lines)
+            {
+                int n = Mathf.Max(1, Mathf.CeilToInt(Vector3.Distance(line.Key, line.Value) / 0.7f));
+                for (int i = 0; i < n; i++)
+                {
+                    var p = Vector3.Lerp(line.Key, line.Value, (float)i / n);
+                    if (dots.All(d => (d - p).sqrMagnitude >= spacing * spacing)) dots.Add(p);
+                }
+            }
+            return dots;
+        }
 
         // The game blocks everything within TcRange of any part of the building (box to box). At one height that is a rectangle
         // with round corners around each part; only the pieces outside of all others make the outline.
@@ -5680,15 +5851,50 @@ namespace Oxide.Plugins
                 build("wall/wall", 18f, 0f, 25.5f, 270f);
                 build("foundation/foundation", -4f, 0f, 1f, 30f);
                 compare("corner, wall and a turned one");
+                // backup of all of it, also parts without a cupboard and what is in the boxes
+                var chest = (StorageContainer)GameManager.server.CreateEntity(DeployPrefab("box.wooden.large"), at + Vector3.up * 0.1f, Quaternion.identity);
+                chest.OwnerID = TestId;
+                chest.Spawn();
+                Put(ItemManager.CreateByName("wood", 555), chest.inventory, 2);
+                var plot = new Vector4(at.x, at.y, at.z, 80f);
+                int parts = root.GetBuilding().buildingBlocks.Count, bases = BasesOf(bot).Count;
+                if (!Backup(bot, plot, "test") || Backup(bot, plot, "test")) problems.Add("backup: not made, or made twice without a change");
+                else
+                {
+                    var saved = _backups[TestId][0];
+                    if (saved.Phases[0].Blocks != parts || !saved.Ents.Any(e => e.Items != null && e.Items.Any(i => i.N == "wood" && i.A == 555)) || BasesOf(bot).Count != bases) problems.Add("backup: " + saved.Phases[0].Blocks + " of " + parts + " parts, items or list wrong");
+                    BackupCommand(bot, "1");
+                    if (BasesOf(bot).Count != bases + 1) problems.Add("backup: does not come back into the list");
+                }
+                // a file cut off by a crash: the one before it is used, the broken one is kept
+                const string file = "BaseManager_filetest";
+                WriteSafe(file, new List<int> { 1 });
+                WriteSafe(file, new List<int> { 1, 2 });
+                WriteSafe(file, new List<int> { 1, 2, 3 });
+                var good = ReadSafe<List<int>>(file);
+                System.IO.File.WriteAllText(FileOf(file), "[1,2");
+                var before = ReadSafe<List<int>>(file);
+                if (good == null || good.Count != 3 || before == null || before.Count != 2) problems.Add("a broken file is not replaced by the one before it");
+                foreach (var f in System.IO.Directory.GetFiles(Interface.Oxide.DataDirectory, file + "*")) System.IO.File.Delete(f);
+
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 for (int x = 0; x < 20; x++) for (int z = 0; z < 20; z++) build("foundation/foundation", 40f + 3f * x, 0f, 3f * z, 0f);
                 watch.Restart();
                 float top;
                 int n = Shell(root.GetBuilding().buildingBlocks, out top).Count;
-                info += ", " + root.GetBuilding().buildingBlocks.Count + " parts: " + n + " lines in " + watch.ElapsedMilliseconds + " ms";
+                info += ", " + root.GetBuilding().buildingBlocks.Count + " parts: " + n + " dots in " + watch.ElapsedMilliseconds + " ms";
             }
             catch (Exception e) { problems.Add(e.ToString()); }
-            finally { ClearTest(); _testing = _quiet = false; }
+            finally
+            {
+                ClearTest();
+                _bases.Remove(TestId);
+                _backups.Remove(TestId);
+                _backedUp.Remove(TestId);
+                SaveData();
+                WriteSafe(BackupFile, _backups);
+                _testing = _quiet = false;
+            }
             Puts("zonetest: " + (problems.Count == 0 ? "PASS, " : "FAIL\n  " + string.Join("\n  ", problems) + "\n  ") + info);
         }
 
