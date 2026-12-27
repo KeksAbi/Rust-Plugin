@@ -207,6 +207,7 @@ namespace Oxide.Plugins
             if (p == null || !_rooms.TryGetValue(room, out r)) return;
             _roomOf[p.userID] = r;
             r.Member[p.userID] = InfoOf(r).TeamOf(p.userID);
+            if (r.Phase == "prep" && p.IsConnected) Commands(p);
             if (r.Phase != "raid") return;
             RowOf(r, p);
             if (!p.IsDead()) p.inventory.Strip();
@@ -979,6 +980,7 @@ namespace Oxide.Plugins
         [ChatCommand("refill")]
         private void CmdRefill(BasePlayer player, string command, string[] args)
         {
+            if (RoomOf(player) == null && Lobby?.Call("InBuildRoom", player) is true) { BaseManager?.Call("RefillOwn", player); return; }
             var r = Mine(player);
             if (r == null) return;
             if (r.Phase == "over") { Refuse(player, "The raid is over."); return; }
@@ -1004,12 +1006,17 @@ namespace Oxide.Plugins
             if (r == null) return;
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "", side = args.Length > 1 ? args[1].ToLowerInvariant() : "";
             if (sub == "mlrs") Salvo(player);
+            else if (sub == "help") Commands(player);
             else if (sub == "end") EndByOwner(r, player);
             else if (sub == "side" && side == "") Refuse(player, "Look at a cupboard and type /raid raid or /raid def.");
             else if (SideWord(sub == "side" ? side : sub) >= 0) SetSide(r, player, SideWord(sub == "side" ? side : sub));
             else if (sub == "side") Refuse(player, "Look at a cupboard and type /raid raid or /raid def.");
             else RaidPage(player);
         }
+
+        private void Commands(BasePlayer player) => SendReply(player, "<color=#ffb400>Raid room</color>  (/raid = window with buttons)\n" +
+            string.Join("\n", Help.Select(h => "<color=#ffd966>" + h[0] + "</color>  " + h[1]).ToArray()) +
+            "\n<color=#ffd966>/skip</color>  start the raid (owner)  ·  <color=#ffd966>/raid end</color>  end it (owner)\n<color=#ffd966>/bgrade all 1-4</color>  all your parts to this grade");
 
         private static int SideWord(string word)
         {
@@ -1033,7 +1040,15 @@ namespace Oxide.Plugins
         {
             var player = arg.Player();
             var r = RoomOf(player);
-            if (r == null || !IsOwner(r, player)) return;
+            if (r == null) return;
+            // these check for themselves who may do it
+            switch (arg.GetString(0))
+            {
+                case "refill": CmdRefill(player, "refill", new string[0]); Redraw(r); return;
+                case "mls": Salvo(player); Redraw(r); return;
+                case "side": SetSide(r, player, arg.GetInt(1) == 1 ? 1 : 0); Redraw(r); return;
+            }
+            if (!IsOwner(r, player)) return;
             int step = arg.GetInt(1) < 0 ? -1 : 1;
             switch (arg.GetString(0))
             {
@@ -1085,7 +1100,7 @@ namespace Oxide.Plugins
             Row row;
             r.Rows.TryGetValue(player.userID, out row);
             string you = Names[team], title, detail;
-            if (r.Phase == "prep") { title = "Preparation · " + you; detail = "/base load · /refill · /raid: room"; }
+            if (r.Phase == "prep") { title = "Preparation · " + you; detail = "/load · /refill · /raid: room"; }
             else if (r.Phase == "raid")
             {
                 title = "Raid · " + you + " · " + (row?.Kills ?? 0) + (row != null && row.Kills == 1 ? " kill" : " kills");
@@ -1122,8 +1137,8 @@ namespace Oxide.Plugins
 
         private static readonly string[][] Help =
         {
-            new[] { "/base load name", "place a saved base" }, new[] { "/build quicksave", "save your base now" },
-            new[] { "/build register", "remember the boxes" }, new[] { "/refill", "fill boxes and lockers" },
+            new[] { "/load name", "place a saved base" }, new[] { "/base quicksave", "save your base now" },
+            new[] { "/base register", "remember the boxes" }, new[] { "/refill", "fill boxes and lockers" },
             new[] { "/raid raid | def", "look at a cupboard: whose base" }, new[] { "/mls", "MLRS on the enemy base" },
         };
 
@@ -1193,11 +1208,19 @@ namespace Oxide.Plugins
                     ui.Text(set, 18, 276 + team * 24, 180, 24, "MLRS left, " + Names[team], 13, UiKit.Ink(ColorOf(team)));
                     ui.Text(set, 202, 276 + team * 24, 100, 24, (r.Salvos - r.Fired[team]).ToString(), 13, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
                 }
+                ui.Secondary(set, 18, 332, 138, 34, "Refill boxes", owner ? "raid.ui refill" : null, "box");
+                ui.Secondary(set, 164, 332, 138, 34, "Fire MLRS", r.Salvos > r.Fired[info.TeamOf(player.userID)] ? "raid.ui mls" : null, "crosshair");
                 if (owner) ui.Danger(set, 18, 376, 284, 44, "End raid", "raid.ui end", "flag", 15);
                 return;
             }
-            ui.Secondary(set, 18, 280, 284, 36, "Saved bases", "base.ui open", "folder-open");
-            ui.Text(set, 18, 326, 284, 40, owner ? "All inventories are emptied at the start.\nOnly boxes and lockers count." : "The owner starts the raid, or the timer does.\nOnly boxes and lockers count.", 12, ui.T.Muted, TextAnchor.MiddleCenter);
+            ui.Secondary(set, 18, 272, 138, 30, "Load base", "base.ui open", "folder-open", 12);
+            ui.Secondary(set, 164, 272, 138, 30, "Quick save", "base.ui act quicksave", "download", 12);
+            ui.Secondary(set, 18, 306, 138, 30, "Register boxes", "base.ui act register", null, 12);
+            ui.Secondary(set, 164, 306, 138, 30, "Refill boxes", "raid.ui refill", null, 12);
+            ui.Text(set, 18, 340, 100, 28, "Base in front of you:", 11, ui.T.Muted);
+            ui.Secondary(set, 132, 340, 82, 28, Names[0], "raid.ui side 0", null, 11);
+            ui.Secondary(set, 220, 340, 82, 28, Names[1], "raid.ui side 1", null, 11);
+            if (!owner) ui.Text(set, 18, 376, 284, 44, "The owner starts the raid, or the timer does.", 12, ui.T.Muted, TextAnchor.MiddleCenter);
             if (owner) ui.Primary(set, 18, 376, 284, 44, "Start raid", "raid.ui start", UiKit.Pvp, "swords", 16);
         }
 

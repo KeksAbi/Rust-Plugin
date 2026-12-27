@@ -950,7 +950,7 @@ namespace Oxide.Plugins
             return item;
         }
 
-        // middle mouse: lobby menu, on a build island the building tools (/menu), in other rooms the room window; hammer, building plan and named tools keep their own menus
+        // middle mouse: lobby menu, on a build island the building tools (with a tab for the phases of the base), in other rooms the room window; hammer, building plan and named tools keep their own menus
         // ---------- solo: alone in the lobby. LobbyTargets does it: own targets, nothing seen or heard of the others ----------
 
         [PluginReference] private Plugin LobbyTargets;
@@ -1061,7 +1061,7 @@ namespace Oxide.Plugins
         {
             Room room;
             if (!_roomOf.TryGetValue(player.userID, out room)) return;
-            if (room.ModeKey == "build") KeepBuild(player);
+            if (room.ModeKey == "build") { KeepBuild(player); BaseManager?.Call("BuildLeft", player); }
             _roomOf.Remove(player.userID);
             room.Players.Remove(player.userID);
             Fly(player, false);
@@ -1233,6 +1233,7 @@ namespace Oxide.Plugins
             Heal(player);
             if (room.Mode.Pvp) GiveKit(player, room);
             else if (Builds(room)) GiveBuild(player, room);
+            if (room.ModeKey == "build") BaseManager?.Call("BuildEntered", player);
         }
 
         // build rooms craft for free (AdminChatCommands), but the quick craft menu only offers what the
@@ -1281,6 +1282,20 @@ namespace Oxide.Plugins
         {
             Room room;
             return player != null && _roomOf.TryGetValue(player.userID, out room) && room.ModeKey == "build";
+        }
+
+        // BaseManager: the plot of his build island (half its width in w), and who builds there with him
+        private object BuildPlot(BasePlayer player)
+        {
+            if (!InBuildRoom(player)) return null;
+            var a = ArenaOf(_roomOf[player.userID]);
+            return a == null ? null : (object)new Vector4(a.Center.x, a.Center.y, a.Center.z, PlotHalf);
+        }
+
+        private HashSet<ulong> BuildMates(ulong id)
+        {
+            Room room;
+            return _roomOf.TryGetValue(id, out room) && room.ModeKey == "build" ? new HashSet<ulong>(room.Players) : null;
         }
 
         // empty, and without hidden slots that would swallow what the player picks up later
@@ -2531,7 +2546,7 @@ namespace Oxide.Plugins
                     room.Team.Clear();
                     int t = 0;
                     foreach (var id in room.Players) { if (mode.Teams) room.Team[id] = t++ % 2; }
-                    foreach (var id in room.Players) { var p = BasePlayer.FindByID(id); if (p != null) { if (wasBuild) KeepBuild(p); SetBuffs(p, mode.Key == "build"); if (!mode.Pvp) StripAll(p); } }
+                    foreach (var id in room.Players) { var p = BasePlayer.FindByID(id); if (p != null) { if (wasBuild) { KeepBuild(p); BaseManager?.Call("BuildLeft", p); } SetBuffs(p, mode.Key == "build"); if (!mode.Pvp) StripAll(p); } }
                     ResetScores(room);
                     RestartRound(room);
                     FlyRights(room);
@@ -3139,7 +3154,7 @@ namespace Oxide.Plugins
             {
                 ui.Item(kit, "building.planner", 98, 30, 140);
                 ui.Text(kit, 24, 190, 288, 30, "Creative for everyone", 19, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
-                ui.Text(kit, 24, 228, 288, 100, "Free building and upgrading, no damage.\nYou build on your own plot only.\n\nMiddle mouse opens the building tools,\n/room this window.", 13, ui.T.Muted, TextAnchor.UpperCenter);
+                ui.Text(kit, 24, 228, 288, 100, "Free building and upgrading, no damage.\nYou build on your own plot only.\n\nMiddle mouse opens the building tools\nand the phases of your base, /room this window.", 13, ui.T.Muted, TextAnchor.UpperCenter);
                 ui.Primary(kit, 68, 380, 200, 38, "Building tools", "menu.open", UiKit.Build, "wrench");
                 return;
             }
@@ -3253,7 +3268,7 @@ namespace Oxide.Plugins
                 score = kills + " / " + deaths;
                 detail = (lead.Value > 0 ? "Leader " + Short(NameOf(lead.Key), 14) + " " + lead.Value : "Kills / deaths") + (room.Limit > 0 ? ", first to " + room.Limit : "");
             }
-            else detail = "Middle mouse: building tools · /room · /leave";
+            else detail = "Middle mouse: tools, phases · /room · /leave";
             if (room.Match != null)
             {
                 int side;

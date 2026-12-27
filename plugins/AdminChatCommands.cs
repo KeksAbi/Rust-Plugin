@@ -49,7 +49,7 @@ namespace Oxide.Plugins
         private const float HammerRemoveRange = 30f;      // hammer + R removes, hammer + Ctrl+E honeycombs, this far
         private const string HarmonyId = "alex.adminchatcommands";
 
-        [PluginReference] private Plugin Lobby;
+        [PluginReference] private Plugin Lobby, BaseManager;
         private static AdminChatCommands _instance;
         private Harmony _harmony;
         private int _removeMask;
@@ -287,6 +287,7 @@ namespace Oxide.Plugins
                 "Map marker", "teleport there" },
             new[] { "build", "Build",
                 "/menu", "build menu (middle-click with hammer/plan if switched on there)",
+                "/bgrade all 1-4|skin [force]", "your parts within 100 m to this grade, force = better ones too",
                 "Hammer + R", "remove the piece in front of you",
                 "/color", "container pieces in one color",
                 "/merge", "join your own pieces (40 m) into one building",
@@ -295,6 +296,10 @@ namespace Oxide.Plugins
                 "/clear except", "pick foundations to keep, then /clear buildings" },
             new[] { "base", "Save and load bases (Base Manager)",
                 "/base", "menu: bases, phases, costs, raid calculator",
+                "/phase", "phases of the base here (tab in the middle mouse menu)",
+                "/phase save [name] | 0 | back", "save the phase, preview phase 0, your base again",
+                "/base new | name | auto", "another base, rename, autosave",
+                "/base register | /refill", "remember what is in the boxes, fill them again",
                 "/base start name", "record: build, upgrade, demolish",
                 "/base save [name]", "save current phase, next one starts",
                 "/base save finish", "save last phase, base done",
@@ -307,6 +312,16 @@ namespace Oxide.Plugins
                 "/base snap | lock | tol", "with tool: best spot, freeze preview, tolerance",
                 "/base stop | desc text", "stop recording, set description",
                 "Middle-click", "with tool: mode, rotate, move, snap" },
+            new[] { "raid", "Raid room",
+                "/load name", "place a saved base, before the raid",
+                "/base quicksave [name]", "save the base you stand in",
+                "/base register", "remember what is in the boxes",
+                "/refill", "fill boxes and lockers again",
+                "/raid raid | def", "look at a tool cupboard: whose base",
+                "/skip", "start the raid (owner)",
+                "/mls", "MLRS on the enemy base",
+                "/raid", "room window",
+                "/raid end", "end the raid (owner)" },
             new[] { "nature", "Nature (Lorax)",
                 "/lorax what [1-500]", "nodes, trees, farm, animals or all faster",
                 "/lorax off | status | list", "normal, values, spawn groups" },
@@ -1034,10 +1049,13 @@ namespace Oxide.Plugins
             var item = player.GetActiveItem();
             string shortname = item != null ? item.info.shortname : null;
 
-            // middle mouse with hammer or building plan opens the build menu, or closes it when it is open; always on a build island
-            if (middle && (shortname == "hammer" || shortname == "building.planner") && (StateOf(player).MiddleMenu || Lobby?.Call("InBuildRoom", player) is true))
+            // middle mouse with hammer or building plan: on a build island always these tools (with a tab for the phases of the base),
+            // elsewhere the build menu if that is switched on; again = closed
+            bool island = middle && Lobby?.Call("InBuildRoom", player) is true;
+            if (middle && (shortname == "hammer" || shortname == "building.planner") && (StateOf(player).MiddleMenu || island))
             {
-                if (UiKit.PageOf(player) == ToolsPage) CloseMenu(player);
+                if (island && UiKit.PageOf(player) != null) UiKit.Close(player);
+                else if (UiKit.PageOf(player) == ToolsPage) CloseMenu(player);
                 else ShowMenu(player);
                 return;
             }
@@ -1360,7 +1378,76 @@ namespace Oxide.Plugins
         }
 
         [ChatCommand("bgrade")]
-        private void CmdBgrade(BasePlayer player, string command, string[] args) => CmdMenu(player, command, args);
+        private void CmdBgrade(BasePlayer player, string command, string[] args)
+        {
+            if (args.Length > 0 && args[0].ToLowerInvariant() == "all") GradeAll(player, args.Skip(1).ToList());
+            else CmdMenu(player, command, args);
+        }
+
+        private const float GradeAllRadius = 100f;    // metres
+
+        // /bgrade all <1-4 | grade | skin> [force]: own building parts around the player in this look. Without force only what is
+        // lower, or the same grade in another skin
+        private void GradeAll(BasePlayer player, List<string> words)
+        {
+            if (!IsBuffAllowed(player)) return;
+            if (_grades.Count == 0) LoadGradeOptions();
+            bool force = words.Count > 0 && words[words.Count - 1].ToLowerInvariant() == "force";
+            if (force) words.RemoveAt(words.Count - 1);
+            var option = FindGrade(string.Join(" ", words.ToArray()));
+            if (option == null)
+            {
+                SendReply(player, "Usage: /bgrade all 1-4 or name [force]\n1 Wood, 2 Stone, 3 Metal, 4 HQM, or a skin: " +
+                    string.Join(", ", _grades.SelectMany(g => _skins[g]).Where(o => o.Skin != 0).Select(GradeName).ToArray()));
+                return;
+            }
+            var blocks = new List<BuildingBlock>();
+            int higher = 0;
+            foreach (var networkable in BaseNetworkable.serverEntities)
+            {
+                var block = networkable as BuildingBlock;
+                if (block == null || block.IsDestroyed || block.OwnerID != player.userID || (block.transform.position - player.transform.position).sqrMagnitude > GradeAllRadius * GradeAllRadius) continue;
+                if (block.grade == option.Grade && block.skinID == option.Skin || block.blockDefinition == null || block.blockDefinition.GetGrade(option.Grade, option.Skin) == null) continue;
+                if (!force && block.grade > option.Grade) { higher++; continue; }
+                blocks.Add(block);
+            }
+            string more = higher > 0 ? " " + higher + " better parts stay, add force to change them too." : "";
+            if (blocks.Count == 0) { SendReply(player, "Nothing to change to " + GradeName(option) + "." + more); return; }
+            SendReply(player, blocks.Count + " parts become " + GradeName(option) + "." + more);
+            GradeSome(player, option, blocks, 0);
+        }
+
+        // a few per tick: a big base at once would freeze the server
+        private void GradeSome(BasePlayer player, GradeOption option, List<BuildingBlock> blocks, int from)
+        {
+            if (player == null || !IsBuffAllowed(player)) return;
+            var state = StateOf(player);
+            for (int i = from; i < blocks.Count && i < from + 40; i++)
+            {
+                var block = blocks[i];
+                if (block == null || block.IsDestroyed) continue;
+                uint wanted = ResolveColour(player, block, state, option.Skin);
+                ChangeGrade(block, option.Grade, option.Skin, wanted > 0 ? (uint?)wanted : null);
+                block.SetHealthToMax();
+                block.SendNetworkUpdate();
+            }
+            if (from + 40 < blocks.Count) { timer.Once(0.05f, () => GradeSome(player, option, blocks, from + 40)); return; }
+            // the recording takes the upgrades of a whole building at once
+            foreach (var building in blocks.Where(b => b != null && !b.IsDestroyed).GroupBy(b => b.buildingID)) BaseManager?.Call("OnStructureUpgrade", building.First(), player);
+        }
+
+        private GradeOption FindGrade(string text)
+        {
+            System.Func<string, string> plain = t => new string(t.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+            string word = plain(text);
+            if (word == "") return null;
+            int n;
+            string[][] names = { new[] { "wood", "holz" }, new[] { "stone", "stein" }, new[] { "metal", "sheetmetal", "metall" }, new[] { "hqm", "toptier", "armored", "armoured", "armor" } };
+            if (!int.TryParse(word, out n)) n = System.Array.FindIndex(names, x => x.Contains(word)) + 1;
+            if (n >= 1 && n <= 4) { List<GradeOption> list; return _skins.TryGetValue((BuildingGrade.Enum)n, out list) ? list[0] : null; }
+            var all = _grades.SelectMany(g => _skins[g]).Where(o => o.Skin != 0).ToList();
+            return all.FirstOrDefault(o => plain(GradeName(o)) == word) ?? all.FirstOrDefault(o => plain(GradeName(o)).StartsWith(word)) ?? all.FirstOrDefault(o => plain(GradeName(o)).Contains(word));
+        }
 
         // ---------- building tools page (window and components come from UiKit) ----------
 
@@ -1412,11 +1499,13 @@ namespace Oxide.Plugins
             if (_grades.Count == 0) LoadGradeOptions();
             var state = StateOf(player);
             SaveBuildStates(); // every menu change ends here, so this is the one save point
-            UiKit.Show(player, ToolsPage, "play", ui => DrawTools(ui, state));
+            bool tabs = BaseManager != null && (player.IsAdmin || Lobby?.Call("CanUseBases", player) is true);
+            UiKit.Show(player, ToolsPage, "play", ui => DrawTools(ui, state, tabs));
         }
 
-        private void DrawTools(UiKit.Ui ui, BuildState state)
+        private void DrawTools(UiKit.Ui ui, BuildState state, bool tabs = false)
         {
+            if (tabs) ui.Segments(ui.Root, 692, 19, 280, 34, new[] { new[] { "tools", "Tools" }, new[] { "phases", "Phases" }, new[] { "bases", "Bases" } }, "tools", "base.ui tab");
             ui.Header("Building tools", "Apply to everything you build from now on.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
             DrawGradeCard(ui, ui.Card(ui.Root, 28, 76, 464, 356), state);
             DrawSymmetryCard(ui, ui.Card(ui.Root, 508, 76, 464, 356), state);

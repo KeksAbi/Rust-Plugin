@@ -756,48 +756,49 @@
             s.Write(head, 0, 8); s.Write(data, 0, data.Length); s.Write(tail, 0, 4);
         }
     }
-    // Parts built and removed again inside one phase: helpers (build-out for a far external, gap tricks, ...).
-    // A helper stays in the timeline when a part built while it stood is within reach of it (socket, standing on
-    // it, or built from it) and that part stays itself: a kept part, or another needed helper (chains count
-    // through each other). Everything else is dropped. When in doubt a helper is kept: reach is generous.
+    // Parts built and removed again inside one phase are mistakes or tests and vanish from the timeline. The exception are helpers:
+    // when a part that stays touched nothing that stays when it was built (an external, a gap), the shortest chain of
+    // removed parts from it to one that stays was the way out there.
     public static class Timeline
     {
-        // ids/types: the phase's events in order (type 0 built, 1 graded, 2 removed); pos: base-frame position per id;
-        // temp: ids built and gone again within the phase. Returns the temp ids to keep.
-        public static HashSet<int> NeededHelpers(IList<int> ids, IList<int> types, Dictionary<int, double[]> pos, HashSet<int> temp, double reach)
+        // ids/types: the phase's events in order (type 0 built, 1 graded, 2 removed); temp: ids built and gone again within the
+        // phase; standing: ids there before it; touches(a, b): a can have been put onto b. Returns the temp ids to keep.
+        public static HashSet<int> NeededHelpers(IList<int> ids, IList<int> types, HashSet<int> temp, HashSet<int> standing, Func<int, int, bool> touches)
         {
-            var first = new Dictionary<int, int>();
-            var gone = new Dictionary<int, int>();
+            var up = new HashSet<int>(standing);
+            var needed = new HashSet<int>();
             for (int i = 0; i < ids.Count; i++)
             {
-                if (!temp.Contains(ids[i])) continue;
-                if (types[i] == 0 && !first.ContainsKey(ids[i])) first[ids[i]] = i;
-                if (types[i] == 2) gone[ids[i]] = i;
-            }
-            var needed = new HashSet<int>();
-            bool changed = true;
-            while (changed)
-            {
-                changed = false;
-                foreach (int h in temp)
-                {
-                    int from, to;
-                    if (needed.Contains(h) || !first.TryGetValue(h, out from) || !gone.TryGetValue(h, out to) || !pos.ContainsKey(h)) continue;
-                    for (int i = from + 1; i < to; i++)
-                    {
-                        int x = ids[i];
-                        if (types[i] != 0 || x == h || !pos.ContainsKey(x)) continue;
-                        if (temp.Contains(x) && !needed.Contains(x)) continue;
-                        double[] a = pos[h], b = pos[x];
-                        double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
-                        if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
-                        needed.Add(h);
-                        changed = true;
-                        break;
-                    }
-                }
+                if (types[i] == 2) up.Remove(ids[i]);
+                if (types[i] != 0) continue;
+                if (!temp.Contains(ids[i])) WayOut(ids[i], up, temp, touches, needed);
+                up.Add(ids[i]);
             }
             return needed;
+        }
+
+        static void WayOut(int part, HashSet<int> up, HashSet<int> temp, Func<int, int, bool> touches, HashSet<int> needed)
+        {
+            var from = new Dictionary<int, int>();
+            from[part] = part;
+            var queue = new Queue<int>();
+            queue.Enqueue(part);
+            while (queue.Count > 0)
+            {
+                int at = queue.Dequeue();
+                foreach (int x in up)
+                {
+                    if (temp.Contains(x) || x == part || !touches(at, x)) continue;
+                    for (; at != part; at = from[at]) needed.Add(at);
+                    return;
+                }
+                foreach (int x in up)
+                {
+                    if (!temp.Contains(x) || from.ContainsKey(x) || !touches(at, x)) continue;
+                    from[x] = at;
+                    queue.Enqueue(x);
+                }
+            }
         }
     }
     // </baseraid>

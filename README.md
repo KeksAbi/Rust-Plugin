@@ -90,6 +90,8 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
   simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
   cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`
+- `/bgrade all <1-4|grade|skin> [force]`: your own parts within 100 m become this grade or skin (`2`, `brutalist`, `scrap king`).
+  Without `force` better grades stay, with it everything changes
 - Build menu (`/menu`; on a build island always middle mouse, elsewhere middle mouse with hammer/building plan if switched on): auto-upgrade grade and skin, rotational
   symmetry (2/3/4/6 sided: Set symmetry, hit the symmetric foundations with the hammer, Finish pattern, then pick the pattern; deployables and doors are copied too, except tool cupboards), symmetric delete
 - Instant and free crafting, no workbench needed, free building, infinite ammo (the magazine stays full, no ammo is put into the inventory)
@@ -130,17 +132,34 @@ Separate plugin: copy it to `carbon/plugins/` too. Records how you build a base,
 anywhere, animated in the original order. Replaces the old Footprint Tester; its saves are taken over once as
 bases with one phase.
 
-Saving:
-1. `/base start <name>` starts recording: every part you build, upgrade or remove, in order.
+On a build island recording starts by itself with the first part (or when the menu opens), as phase 0 of a new base, or as
+the next phase of your base that already stands there. Phases count from 0. Middle mouse opens the building tools; the tab
+"Phases" (also `/phase`) has everything: name of base and phase, save, save and finish, recording on/off, autosave,
+scan, quick save, register and refill boxes, preview and delete of every saved phase, "Back to my base". The same in chat:
+`/phase save [name]`, `/phase 0` (preview), `/phase back`, `/base new|name|auto|scan`, `/load <name>`, `/refill`.
+- Autosave (every 2 minutes, on leaving and on plugin reload; `/base auto` switches it off) writes the running phase
+  without ending it; the next save replaces it.
+- Scan (`/base scan`) takes everything on the island that is not recorded yet into the running phase: parts from before the
+  recording and parts of teammates, also on the island of a teammate.
+- A preview puts the phase in place of your base and brings the base back afterwards, box contents included.
+
+What was torn down again: within one phase it is a mistake or a test and is not shown. The exception is the way out to a part
+that touched nothing else when it was built (an external TC): the shortest chain to it is built and removed again at its place in
+the order. A part taken away and put back in the same place counts as never removed. For parts of earlier phases a prompt asks
+whether they were a mistake (then no phase shows them) or part of the build. Console `base.phasetest` checks all of this.
+
+Saving by hand:
+1. `/base start <name>` starts recording: every part you build, upgrade or remove, in order. On a build island it names the
+   recording that already runs.
 2. `/base save [phase name]` stores what happened since the last save as the next phase. `/base save finish` stores
-   the last phase. If parts from earlier phases were removed, a prompt asks whether to overwrite the earlier phases
-   (`/base yes` / `/base no`, default no after 30 s: the removal then belongs to the new phase).
+   the last phase. If parts from earlier phases were removed, a prompt asks whether they were a mistake
+   (`/base yes` takes them out of the earlier phases, `/base no`, default no after 30 s: the removal then belongs to the new phase).
 3. `/base area` saves an existing base that was not recorded: hit two corners with the hammer, set the height in the
    menu, then "Save as phase" (or "Set area only" to set the area without saving). On a base that
    already has an area, `/base area` only says so; saving a phase is always `/base save` or the save button.
 4. As many bases as you like; `/base list`, `/base delete <name>`.
 5. `/build quicksave [name]` saves the base you stand in at once, with everything in boxes, lockers and turrets.
-   `/build register` remembers the current contents; loading the base or `/refill` in a raid room puts them back.
+   `/build register` remembers the current contents; loading the base or `/refill` puts them back.
    Console `base.contenttest` checks this.
 
 The same base on several servers: `/base share <name>` writes it to `carbon/data/BaseManager_Shared/`, then
@@ -149,7 +168,7 @@ On any other server with this plugin `/base get` lists the bases on GitHub and `
 (`/base get <name> replace` overwrites a different one of yours). The repository is public, so shared bases are too;
 the file holds no player ids. Photos are not shared.
 
-Loading: `/base load <name> [phase|final] [1|2|3]` gives you the placement tool with the foundation preview (modes,
+Loading: `/load <name>` or `/base load <name> [phase|final] [1|2|3]` gives you the placement tool with the foundation preview (modes,
 snap, lock, middle-mouse menu as before). Left click builds the chosen phase animated, `/base speed` sets parts per
 second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, "Reload phase"
 (`/base redo`: rebuild the current phase from its start), build everything, power always on, crops grown, and real or
@@ -182,9 +201,7 @@ floor). "Load base" at the bottom right swaps the phase in place when you stand 
 or any built copy within 150 m); away from it you get the placement tool. "Delete a phase" picks a phase with < >
 and deletes it after a yes/no question; parts first built in that phase leave the base, later phases move up. While a base is being built the menu also offers tracking, photo (instant camera) and area.
 
-Helper parts that are built and removed again within a phase (build-out for a far external, gap tricks) stay in
-the recorded order when something built meanwhile stood within 6 m of them; the animation then builds them, the
-parts that needed them, and removes them again. Other build-and-remove pairs are dropped. AdminChatCommands'
+AdminChatCommands'
 `/clear` cancels a running `/base start` recording (a base with no saved phase is discarded).
 
 Saves are in `carbon/data/BaseManager.json` (photos in `BaseManager_photos.json`).
