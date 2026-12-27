@@ -90,9 +90,12 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
   simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
   cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`
-- `/showtc` (BaseManager, on/off): draws the outline of the building blocked zone of every tool cupboard within 120 m
-  as a 3D shell, each in its own color (sphere and pole at its cupboard). The zone reaches 16 m from every part of the building, so it grows as you build.
-  Console `base.zonetest` compares it with the game
+- `/showtc` (BaseManager, on/off): the building blocked zone of every tool cupboard within 120 m as a ring of dots on the
+  ground, each in its own color. Hit a cupboard with the hammer: only its zone, in 3D up to its full height, and the
+  foundations that belong to it. Hit it again: all. It grows as you build
+- `/base backup`: copies of your build island, made by themselves (every few minutes with changes, on leaving, on a lost
+  connection, before `/clear`), the last 8. `/base backup 1` puts one back into your bases, `/base backup now` makes one.
+  A crash while saving cannot break the base file; copies from up to 24 different hours are in `data/BaseManager_History`
 - `/bgrade all <1-4|grade|skin> [force]`: your own parts within 100 m become this grade or skin (`2`, `brutalist`, `scrap king`).
   Without `force` better grades stay, with it everything changes
 - Build menu (`/menu`; on a build island always middle mouse, elsewhere middle mouse with hammer/building plan if switched on): auto-upgrade grade and skin, rotational
