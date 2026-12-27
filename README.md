@@ -143,6 +143,12 @@ Saving:
    `/build register` remembers the current contents; loading the base or `/refill` in a raid room puts them back.
    Console `base.contenttest` checks this.
 
+The same base on several servers: `/base share <name>` writes it to `carbon/data/BaseManager_Shared/`, then
+`powershell -ExecutionPolicy Bypass -File tools/sync-bases.ps1` on that PC copies it to `bases/`, commits and pushes.
+On any other server with this plugin `/base get` lists the bases on GitHub and `/base get <name>` takes one
+(`/base get <name> replace` overwrites a different one of yours). The repository is public, so shared bases are too;
+the file holds no player ids. Photos are not shared.
+
 Loading: `/base load <name> [phase|final] [1|2|3]` gives you the placement tool with the foundation preview (modes,
 snap, lock, middle-mouse menu as before). Left click builds the chosen phase animated, `/base speed` sets parts per
 second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, "Reload phase"

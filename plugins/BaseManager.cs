@@ -369,6 +369,8 @@ namespace Oxide.Plugins
                 case "desc": SetDesc(player, rest); break;
                 case "quicksave": case "qs": QuickSaveCommand(player, a1); break;
                 case "register": RegisterCommand(player); break;
+                case "share": Share(player, a1); break;
+                case "get": Get(player, a1, args.Length > 2 && args[2].ToLowerInvariant() == "replace"); break;
                 default: Usage(player); break;
             }
         }
@@ -388,6 +390,7 @@ namespace Oxide.Plugins
                 "<color=#ffd966>/base nextphase | previousphase | complete</color>  while building: phase forward/back, finish all\n" +
                 "<color=#ffd966>/base speed 1-" + MaxSpeed + "</color>  parts per second  ·  <color=#ffd966>/base fake | real</color>  color mode or real materials\n" +
                 "<color=#ffd966>/base delete Name</color>  ·  <color=#ffd966>/base list</color>\n" +
+                "<color=#ffd966>/base share Name</color>  ready for GitHub  ·  <color=#ffd966>/base get [Name]</color>  bases on GitHub: list, or take one\n" +
                 "<color=#ffd966>/base snap [metres] | lock | tol 0-100</color>  preview: snap menu (find a spot), lock, allowed underground");
         }
 
@@ -411,6 +414,82 @@ namespace Oxide.Plugins
             InvalidateCaches(b);
             SaveData();
             SendReply(player, "Base '" + b.Name + "' deleted.");
+        }
+
+        // ---------- the same base on several servers, through the repository ----------
+
+        private const string ShareFolder = "BaseManager_Shared/";
+        private const string ShareApi = "https://api.github.com/repos/KeksAbi/Rust-Plugin/contents/bases";
+        private static readonly Dictionary<string, string> ShareHeaders = new Dictionary<string, string> { { "User-Agent", "Rust-BaseManager" }, { "Accept", "application/vnd.github+json" } };
+
+        private class SharedFile { public string name, git_url; }
+        private class SharedBlob { public string content; }
+
+        // a copy without its place in this world
+        private static BaseSave Portable(BaseSave b)
+        {
+            var copy = JsonConvert.DeserializeObject<BaseSave>(JsonConvert.SerializeObject(b));
+            copy.HasAnchor = false;
+            copy.AX = copy.AY = copy.AZ = copy.AYaw = 0f;
+            return copy;
+        }
+
+        // writes the base into its own file; tools/sync-bases.ps1 brings that to GitHub
+        private void Share(BasePlayer player, string name)
+        {
+            var b = FindBase(player, name);
+            if (b == null) { SendReply(player, "No base '" + name + "'. /base list"); return; }
+            if (b.Phases.Count == 0) { SendReply(player, "'" + b.Name + "' has no saved phase yet. /base save first."); return; }
+            Interface.Oxide.DataFileSystem.WriteObject(ShareFolder + b.Name, Portable(b));
+            SendReply(player, "'" + b.Name + "' is ready. Run tools/sync-bases.ps1 on the server PC, then /base get " + b.Name + " on any server.");
+        }
+
+        private void Get(BasePlayer player, string name, bool replace)
+        {
+            webrequest.Enqueue(ShareApi, null, (code, body) =>
+            {
+                if (player == null || !player.IsConnected) return;
+                if (code == 404) { SendReply(player, "No shared bases on GitHub yet."); return; }
+                List<SharedFile> files = null;
+                if (code == 200) try { files = JsonConvert.DeserializeObject<List<SharedFile>>(body); } catch (JsonException) { }
+                if (files == null) { SendReply(player, "GitHub did not answer (" + code + "). Try again later."); return; }
+                files.RemoveAll(f => f.name == null || !f.name.EndsWith(".json"));
+                if (name == null)
+                {
+                    SendReply(player, "<color=#ffb400>Shared bases</color> (" + files.Count + ")  /base get Name\n" + string.Join(", ", files.Select(f => f.name.Substring(0, f.name.Length - 5)).ToArray()));
+                    return;
+                }
+                var file = files.FirstOrDefault(f => string.Equals(f.name, name + ".json", StringComparison.OrdinalIgnoreCase));
+                if (file == null) { SendReply(player, "No shared base '" + name + "'. /base get lists them."); return; }
+                webrequest.Enqueue(file.git_url, null, (code2, body2) =>
+                {
+                    if (player == null || !player.IsConnected) return;
+                    BaseSave b = null;
+                    if (code2 == 200)
+                        try { b = JsonConvert.DeserializeObject<BaseSave>(Encoding.UTF8.GetString(Convert.FromBase64String(JsonConvert.DeserializeObject<SharedBlob>(body2).content))); }
+                        catch (Exception e) { PrintWarning("shared base " + file.name + ": " + e.Message); }
+                    SendReply(player, Take(player, b, replace));
+                }, this, Oxide.Core.Libraries.RequestMethod.GET, ShareHeaders, 60f);
+            }, this, Oxide.Core.Libraries.RequestMethod.GET, ShareHeaders, 30f);
+        }
+
+        private string Take(BasePlayer player, BaseSave b, bool replace)
+        {
+            if (b == null || !ValidName(b.Name) || b.Ents == null || b.Events == null || b.Phases == null || b.Phases.Count == 0) return "This shared base cannot be read.";
+            b = Portable(b);
+            var own = FindBase(player, b.Name);
+            if (own != null)
+            {
+                if (JsonConvert.SerializeObject(Portable(own)) == JsonConvert.SerializeObject(b)) return "You already have '" + b.Name + "', nothing changed.";
+                if (!replace) return "Your '" + own.Name + "' is different. /base get " + b.Name + " replace overwrites it.";
+                BasesOf(player).Remove(own);
+                Forget(player, own);
+                InvalidateCaches(own);
+            }
+            BasesOf(player).Add(b);
+            InvalidateCaches(b);
+            SaveData();
+            return "Got '" + b.Name + "' (" + b.Phases.Count + " phases). /base load " + b.Name;
         }
 
         // what hangs on a saved base that is gone: its recording and its photos
