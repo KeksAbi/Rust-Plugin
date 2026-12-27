@@ -1341,23 +1341,88 @@ namespace Oxide.Plugins
         private List<BaseEntity> TwinsOf(BasePlayer player, BaseEntity source) =>
             HasBuffs(player) && StateOf(player).ActiveOrder > 1 ? DeployableTwins(source, StateOf(player)) : null;
 
-        // deployables: same prefab at the rotated pivot
+        // deployables: same prefab at the symmetric pivots
         private static List<BaseEntity> DeployableTwins(BaseEntity source, BuildState state)
         {
             var twins = new List<BaseEntity>();
-            int order = state.ActiveOrder;
-            if (order == 0 || source.GetParentEntity() != null) return twins;
-            for (int k = 1; k < order; k++)
-            {
-                Vector3 spot = state.Center + Quaternion.Euler(0f, 360f * k / order, 0f) * (source.transform.position - state.Center);
-                spot.y = source.transform.position.y;
-                var found = new List<BaseEntity>();
-                Vis.Entities(spot, 0.3f, found);
-                foreach (var e in found)
-                    if (e != source && !e.IsDestroyed && e.prefabID == source.prefabID && Vector3.Distance(e.transform.position, spot) < 0.3f && !twins.Contains(e))
-                        twins.Add(e);
-            }
+            foreach (var spot in Spots(source, state))
+                foreach (var e in SameAt(source, spot.Key)) if (!twins.Contains(e)) twins.Add(e);
             return twins;
+        }
+
+        private static bool IsHighWall(BaseEntity e) => e.ShortPrefabName.Contains("external.high");
+
+        // Same thing already standing there. The search ball is large because a pivot can lie inside a hollow mesh (high external
+        // walls) where a small one touches nothing; high walls put up by hand may be a little off.
+        private static List<BaseEntity> SameAt(BaseEntity source, Vector3 position)
+        {
+            var found = new List<BaseEntity>();
+            Vis.Entities(position, 4f, found);
+            float near = IsHighWall(source) ? 1f : 0.3f;
+            return found.Where(e => e != null && e != source && !e.IsDestroyed && e.prefabID == source.prefabID && Vector3.Distance(e.transform.position, position) < near).Distinct().ToList();
+        }
+
+        // Where the copies of a deployable belong. A high wall stands around the whole base: it follows the symmetry the foundations
+        // really have (not a 4x the base has outgrown), and where the base is mirrored it is mirrored too.
+        private static List<KeyValuePair<Vector3, Quaternion>> Spots(BaseEntity source, BuildState state)
+        {
+            var spots = new List<KeyValuePair<Vector3, Quaternion>>();
+            int order = state.ActiveOrder;
+            if (order == 0 || source.GetParentEntity() != null) return spots;
+            Vector3 center = state.Center, position = source.transform.position;
+            var start = new List<KeyValuePair<Vector3, Quaternion>> { new KeyValuePair<Vector3, Quaternion>(position, source.transform.rotation) };
+            if (IsHighWall(source))
+            {
+                Vector3 axis;
+                order = RealSymmetry(center, state, out axis);
+                if (axis != Vector3.zero)
+                {
+                    System.Func<Vector3, Vector3> mirror = v => Vector3.Reflect(v, axis);
+                    start.Add(new KeyValuePair<Vector3, Quaternion>(center + mirror(position - center), Quaternion.LookRotation(mirror(source.transform.forward), mirror(source.transform.up))));
+                }
+            }
+            foreach (var from in start)
+                for (int k = 0; k < order; k++)
+                {
+                    var turn = Quaternion.Euler(0f, 360f * k / order, 0f);
+                    Vector3 spot = center + turn * (from.Key - center);
+                    spot.y = position.y;
+                    // a wall across the mirror axis is its own mirror image
+                    float own = start.Count > 1 ? 2f : 0.3f;
+                    if (Dist2D(spot, position) < own || spots.Any(x => Dist2D(x.Key, spot) < own)) continue;
+                    spots.Add(new KeyValuePair<Vector3, Quaternion>(spot, turn * from.Value));
+                }
+            return spots;
+        }
+
+        private const float SymmetryShare = 0.85f;    // of the foundations have a partner
+
+        // the chosen order if the foundations have it, else the highest possible one that they have; axis = normal of a mirror plane, zero without one
+        private static int RealSymmetry(Vector3 center, BuildState state, out Vector3 axis)
+        {
+            axis = Vector3.zero;
+            var blocks = new List<BuildingBlock>();
+            Vis.Entities(center, MergeRadius, blocks, LayerMask.GetMask("Construction"));
+            var foundations = blocks.Where(b => b != null && !b.IsDestroyed && b.OwnerID != 0 && IsFoundation(b)).Distinct().ToList();
+            if (foundations.Count == 0) return state.ActiveOrder;
+            var points = foundations.Select(b => new KeyValuePair<uint, Vector3>(b.prefabID, FoundationCenter(b) - center)).ToList();
+            System.Func<System.Func<Vector3, Vector3>, float> share = move =>
+                points.Count(p => { var to = move(p.Value); return points.Any(q => q.Key == p.Key && Dist2D(q.Value, to) < SymmetryTolerance); }) / (float)points.Count;
+            System.Func<int, bool> turns = n => share(v => Quaternion.Euler(0f, 360f / n, 0f) * v) >= SymmetryShare;
+            int order = state.ActiveOrder;
+            if (!turns(order)) order = state.Orders.OrderByDescending(n => n).Where(turns).DefaultIfEmpty(order).First();
+            // mirror planes run along or across the foundations, or in the steps of triangles
+            float best = SymmetryShare;
+            foreach (int yaw in foundations.Select(b => Mathf.RoundToInt(b.transform.eulerAngles.y * 2f) % 30).Distinct())
+                for (int k = 0; k < 12; k++)
+                {
+                    var normal = Quaternion.Euler(0f, yaw / 2f + 15f * k, 0f) * Vector3.forward;
+                    float now = share(v => Vector3.Reflect(v, normal));
+                    if (now <= best) continue;
+                    best = now;
+                    axis = normal;
+                }
+            return order;
         }
 
         // ---------- build menu: auto-upgrade grade/skin and symmetry ----------
@@ -2395,7 +2460,7 @@ namespace Oxide.Plugins
                 var st = StateOf(player);
                 if (built is Workbench) NextTick(() => FillWorkbench(built as Workbench));
                 if (built != null && st.AutoPower) NextTick(() => AutoPower(player, built));
-                if (built != null && st.ActiveOrder > 1) NextTick(() => CopyDeployable(player, built, st.Center, st.ActiveOrder));
+                if (built != null && st.ActiveOrder > 1) NextTick(() => CopyDeployable(player, built, st));
                 return;
             }
             ulong ownerId = player.userID;
@@ -2598,6 +2663,7 @@ namespace Oxide.Plugins
                 if (!JoinBuilding(b)) { b.Kill(); return null; }
                 return b;
             };
+            System.Action clear = () => { foreach (var e in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => e.OwnerID == id && IsHighWall(e)).ToList()) e.Kill(); };
             var cupboards = new List<BaseEntity>();
             System.Action<BuildingBlock> cupboard = b =>
             {
@@ -2644,31 +2710,62 @@ namespace Oxide.Plugins
                 found(21f);
                 found(24f);
                 if (found(27f) != null || left.buildingID == next.buildingID) problems.Add("two buildings with cupboards were connected");
+
+                // high walls around a long base (2x and mirrored, 4x is chosen but wrong): four of them, all found again, none twice
+                foreach (var b in all()) b.Kill();
+                foreach (float x in new[] { -9f, -6f, 6f, 9f })
+                    foreach (float z in new[] { -1.5f, 1.5f })
+                    {
+                        var b = (BuildingBlock)GameManager.server.CreateEntity(FoundationPrefab, at + new Vector3(x, 0f, z));
+                        b.OwnerID = id;
+                        b.grounded = true;
+                        b.enableSaving = false;
+                        b.Spawn();
+                    }
+                state.Orders = new List<int> { 2, 4 };
+                state.Order = 1;
+                state.AutoLock = false;
+                foreach (var name in new[] { "wall.external.high.stone", "wall.external.high", "gates.external.high.stone" })
+                {
+                    var wall = GameManager.server.CreateEntity(ItemManager.FindItemDefinition(name).GetComponent<ItemModDeployable>().entityPrefab.resourcePath, at + new Vector3(10f, 0f, 14f), Quaternion.Euler(0f, 30f, 0f));
+                    wall.OwnerID = id;
+                    wall.enableSaving = false;
+                    wall.Spawn();
+                    Physics.SyncTransforms();
+                    CopyDeployable(null, wall, state);
+                    Physics.SyncTransforms();
+                    CopyDeployable(null, wall, state);
+                    Physics.SyncTransforms();
+                    var ring = DeployableTwins(wall, state);
+                    ring.Add(wall);
+                    int standing = BaseNetworkable.serverEntities.OfType<BaseEntity>().Count(e => !e.IsDestroyed && e.prefabID == wall.prefabID && e.OwnerID == id);
+                    string places = string.Join(" ", ring.Select(e => { var v = e.transform.position - at; return Mathf.RoundToInt(v.x) + "/" + Mathf.RoundToInt(v.z) + "@" + Mathf.RoundToInt(e.transform.eulerAngles.y); }).OrderBy(x => x, System.StringComparer.Ordinal));
+                    if (standing != 4 || places != "-10/-14@210 -10/14@330 10/-14@150 10/14@30") problems.Add(name + ": " + standing + " standing, found " + places);
+                    clear();
+                }
             }
             catch (System.Exception e) { problems.Add(e.ToString()); }
             finally
             {
                 foreach (var e in cupboards) if (!e.IsDestroyed) e.Kill();
                 foreach (var b in all()) b.Kill();
+                clear();
             }
             Puts("symmetry.test: " + (problems.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", problems)));
         }
 
         // deployables (doors, boxes, furnaces, ...) rotated around the symmetry centre like blocks; parented ones (on vehicles etc.)
         // are left alone, a tool cupboard is only copied into buildings that have none
-        private void CopyDeployable(BasePlayer player, BaseEntity source, Vector3 center, int order)
+        private void CopyDeployable(BasePlayer player, BaseEntity source, BuildState state)
         {
-            if (source == null || source.IsDestroyed || source.GetParentEntity() != null) return;
-            var state = StateOf(player);
-            for (int k = 1; k < order; k++)
+            if (source == null || source.IsDestroyed) return;
+            foreach (var spot in Spots(source, state))
             {
-                var rotation = Quaternion.Euler(0f, 360f * k / order, 0f);
-                Vector3 position = center + rotation * (source.transform.position - center);
-                position.y = source.transform.position.y;
-                if (DeployableAt(source.prefabID, position)) continue;
-                var copy = GameManager.server.CreateEntity(source.PrefabName, position, rotation * source.transform.rotation, true);
+                if (SameAt(source, spot.Key).Count > 0) continue;
+                var copy = GameManager.server.CreateEntity(source.PrefabName, spot.Key, spot.Value, true);
                 if (copy == null) continue;
-                copy.OwnerID = player.userID;
+                copy.OwnerID = source.OwnerID;
+                copy.enableSaving = source.enableSaving;
                 copy.skinID = source.skinID;
                 copy.Spawn();
                 var decay = copy as DecayEntity;
@@ -2684,17 +2781,8 @@ namespace Oxide.Plugins
                 FillWorkbench(copy as Workbench);
                 if (copy is Door && state.AutoLock) AutoLockDoor(player, copy);
                 if (state.AutoPower) AutoPower(player, copy);
-                BaseManager?.Call("TrackCopy", player, copy);
+                if (player != null) BaseManager?.Call("TrackCopy", player, copy);
             }
-        }
-
-        private static bool DeployableAt(uint prefabID, Vector3 position)
-        {
-            var found = new List<BaseEntity>();
-            Vis.Entities(position, 0.3f, found);
-            foreach (var e in found)
-                if (e != null && !e.IsDestroyed && e.prefabID == prefabID && Vector3.Distance(e.transform.position, position) < 0.3f) return true;
-            return false;
         }
 
         // centre of the block's volume; unlike the pivot it is the same for every rotation of a piece on the axis
