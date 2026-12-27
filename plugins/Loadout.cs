@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Newtonsoft.Json;
 using Oxide.Core;
+using Oxide.Core.Plugins;
 
 namespace Oxide.Plugins
 {
@@ -10,6 +12,7 @@ namespace Oxide.Plugins
     public class Loadout : RustPlugin
     {
         private const string DataFile = "Loadout";
+        [PluginReference] private Plugin AdminChatCommands;
         private static readonly string[] Reserved = { "save", "load", "loadtoggle", "clear", "delete", "list" };
 
         private class ItemData
@@ -37,6 +40,8 @@ namespace Oxide.Plugins
         private class PlayerLoadouts
         {
             public Dictionary<string, Container3> Sets = new Dictionary<string, Container3>();
+            public Dictionary<string, Container3> Lockers = new Dictionary<string, Container3>();       // /easylocker: belt and wear only
+            public Dictionary<string, List<ItemData>> Boxes = new Dictionary<string, List<ItemData>>(); // /easybox
         }
 
         private Dictionary<ulong, PlayerLoadouts> _data = new Dictionary<ulong, PlayerLoadouts>();
@@ -67,7 +72,7 @@ namespace Oxide.Plugins
             var inv = player.inventory;
             var boxes = new[] { inv.containerMain, inv.containerBelt, inv.containerWear };
             var lists = new[] { set.Main.Where(d => d.Slot < 24).ToList(), set.Belt, set.Wear };
-            var have = boxes.SelectMany(c => c.itemList).Where(i => i.amount > 0 && i.parent != null && Visible(player, i)).ToList();
+            var have = boxes.SelectMany(c => c.itemList).Where(i => i.amount > 0 && i.parent != null && Visible(player, i) && !IsTool(i.name)).ToList();   // the easy hammers stay
             var single = have.Where(i => i.info.stackable <= 1).ToDictionary(i => i, i => Sig(Capture(i)));
             var pool = have.Where(i => i.info.stackable > 1).GroupBy(i => BaseId(i.info.itemid)).ToDictionary(g => g.Key, g => g.Sum(i => i.amount));
             var active = player.GetActiveItem();
@@ -216,6 +221,317 @@ namespace Oxide.Plugins
                 ? string.Join(", ", mine.Sets.Keys.OrderBy(k => k).ToArray()) : "(none)";
             SendReply(player, "<color=#ffcc00>Your loadouts:</color> " + names);
             Usage(player);
+        }
+
+        // ---------- easy locker, easy box: a named hammer fills what it hits ----------
+
+        private const string LockerTool = "Easy Locker: ", BoxTool = "Easy Box: ", BoxSaveTool = "Save Easy Box: ";
+        private const int LockerRow = 14, LockerWear = 8;   // Locker.setSize and attireSize: per row 8 wear slots (last = backpack), then 6 belt slots
+
+        [ChatCommand("easylocker")] private void CmdEasyLocker(BasePlayer player, string command, string[] args) => Easy(player, true, args);
+        [ChatCommand("easybox")] private void CmdEasyBox(BasePlayer player, string command, string[] args) => Easy(player, false, args);
+
+        [ChatCommand("easy")]
+        private void CmdEasy(BasePlayer player, string command, string[] args)
+        {
+            string what = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            if (what == "locker" || what == "box") Easy(player, what == "locker", args.Skip(1).ToArray());
+            else SendReply(player, "/easylocker save <name> | get <name>  -  /easybox save <name> | get <name>");
+        }
+
+        private void Easy(BasePlayer player, bool locker, string[] args)
+        {
+            if (player == null) return;
+            if (!player.IsAdmin) { SendReply(player, "<color=#ff5555>Admins only.</color>"); return; }
+            PlayerLoadouts mine;
+            if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
+            string cmd = locker ? "/easylocker" : "/easybox", sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            string name = string.Join(" ", args.Skip(1)).ToLowerInvariant();
+            bool known = locker ? mine.Lockers.ContainsKey(name) : mine.Boxes.ContainsKey(name);
+            if (name == "" || sub != "save" && sub != "get" && sub != "delete")
+            {
+                var names = locker ? mine.Lockers.Keys.ToList() : mine.Boxes.Keys.ToList();
+                SendReply(player, "<color=#ffcc00>" + (locker ? "Your locker kits: " : "Your boxes: ") + "</color>" + (names.Count > 0 ? string.Join(", ", names.OrderBy(n => n)) : "(none)") +
+                    "\n" + cmd + " save <name>  " + (locker ? "your hotbar and armor as a kit" : "hammer: hit the box to save") +
+                    "\n" + cmd + " get <name>  hammer: hit a " + (locker ? "locker, each hit fills one empty row" : "box to fill it") + "\n" + cmd + " delete <name>");
+                return;
+            }
+            if (sub == "save" && !locker) { GiveTool(player, BoxSaveTool + name, "Hit the box you want to save as \"" + name + "\"."); return; }
+            if (sub == "save")
+            {
+                var set = Capture(player);
+                set.Main.Clear();
+                set.Belt.RemoveAll(IsTool);
+                if (set.Belt.Count + set.Wear.Count == 0) { SendReply(player, "<color=#ff5555>Hotbar and armor are empty.</color>"); return; }
+                mine.Lockers[name] = set;
+                SaveData();
+                SendReply(player, "Locker kit \"" + name + "\" saved (" + (set.Belt.Count + set.Wear.Count) + " items). /easylocker get " + name + " gives the hammer.");
+                return;
+            }
+            if (!known) { SendReply(player, "<color=#ff5555>Nothing saved as \"" + name + "\".</color> " + cmd + " shows your list."); return; }
+            if (sub == "get") { GiveTool(player, (locker ? LockerTool : BoxTool) + name, locker ? "Hit a locker: each hit fills one empty row with \"" + name + "\"." : "Hit a box to put \"" + name + "\" into it."); return; }
+            if (locker) mine.Lockers.Remove(name); else mine.Boxes.Remove(name);
+            SaveData();
+            SendReply(player, "\"" + name + "\" deleted.");
+        }
+
+        private static bool IsTool(ItemData d) => IsTool(d.Name);
+        private static bool IsTool(string name) => name != null && (name.StartsWith(LockerTool) || name.StartsWith(BoxTool) || name.StartsWith(BoxSaveTool));
+
+        private void GiveTool(BasePlayer player, string name, string text)
+        {
+            var inv = player.inventory;
+            if (!inv.containerBelt.itemList.Concat(inv.containerMain.itemList).Any(i => i.name == name))
+            {
+                int belt = Free(inv.containerBelt, 6), main = Free(inv.containerMain, 24);   // never into the hidden slots from 24 on
+                if (belt < 0 && main < 0) { SendReply(player, "<color=#ff5555>No free slot for the hammer.</color>"); return; }
+                var hammer = ItemManager.CreateByName("hammer");
+                hammer.name = name;
+                if (!hammer.MoveToContainer(belt >= 0 ? inv.containerBelt : inv.containerMain, belt >= 0 ? belt : main, false)) { hammer.Remove(); return; }
+            }
+            SendReply(player, text);
+        }
+
+        private static int Free(ItemContainer c, int slots)
+        {
+            for (int i = 0; i < Math.Min(slots, c.capacity); i++) if (c.GetSlot(i) == null) return i;
+            return -1;
+        }
+
+        private object OnHammerHit(BasePlayer player, HitInfo info)
+        {
+            var tool = player?.GetActiveItem();
+            if (tool == null || info == null || !IsTool(tool.name) || !player.IsAdmin) return null;
+            var hit = info.HitEntity as StorageContainer;
+            bool save = tool.name.StartsWith(BoxSaveTool);
+            var twins = save || hit == null ? null : AdminChatCommands?.Call("TwinsOf", player, hit) as List<BaseEntity>;
+            string message = UseTool(player, tool, hit);
+            if (twins != null && twins.Count > 0)
+            {
+                foreach (var twin in twins) UseTool(player, tool, twin as StorageContainer);
+                message += " Same in " + twins.Count + " symmetric.";
+            }
+            SendReply(player, message);
+            return true;
+        }
+
+        private string UseTool(BasePlayer player, Item tool, StorageContainer hit)
+        {
+            bool locker = tool.name.StartsWith(LockerTool), save = tool.name.StartsWith(BoxSaveTool);
+            string name = tool.name.Substring((locker ? LockerTool : save ? BoxSaveTool : BoxTool).Length);
+            if (hit == null || hit.inventory == null || hit is Locker != locker) return locker ? "Hit a locker with this hammer." : "Hit a box with this hammer.";
+            PlayerLoadouts mine;
+            if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
+            if (save)
+            {
+                var items = Capture(hit.inventory);
+                if (items.Count == 0) return "<color=#ff5555>This box is empty.</color>";
+                mine.Boxes[name] = items;
+                SaveData();
+                tool.RemoveFromContainer();
+                tool.Remove();
+                return "Box \"" + name + "\" saved (" + items.Count + " stacks). /easybox get " + name + " gives the hammer to fill others.";
+            }
+            Container3 kit;
+            List<ItemData> box;
+            if (locker) return mine.Lockers.TryGetValue(name, out kit) ? FillRow(hit.inventory, kit, name) : "<color=#ff5555>You have no locker kit \"" + name + "\".</color>";
+            return mine.Boxes.TryGetValue(name, out box) ? FillBox(hit.inventory, box, name) : "<color=#ff5555>You have no box \"" + name + "\".</color>";
+        }
+
+        private string FillRow(ItemContainer locker, Container3 kit, string name)
+        {
+            int rows = locker.capacity / LockerRow, row = 0;
+            while (row < rows && Enumerable.Range(row * LockerRow, LockerRow).Any(i => locker.GetSlot(i) != null)) row++;
+            if (row >= rows) return "<color=#ff5555>Locker is full.</color>";
+            int failed = 0;
+            foreach (var d in kit.Wear) if (!PutInto(locker, d, row * LockerRow + d.Slot)) failed++;
+            foreach (var d in kit.Belt) if (!PutInto(locker, d, row * LockerRow + LockerWear + d.Slot)) failed++;
+            return "Kit \"" + name + "\" in row " + (row + 1) + " of " + rows + "." + (failed > 0 ? " <color=#ff5555>" + failed + " items did not fit.</color>" : "");
+        }
+
+        // what is in the box stays; the same slot as in the saved box if it is free, else the next free one
+        private string FillBox(ItemContainer box, List<ItemData> items, string name)
+        {
+            int put = 0;
+            foreach (var d in items)
+            {
+                int slot = d.Slot < box.capacity && box.GetSlot(d.Slot) == null ? d.Slot : Free(box, box.capacity);
+                if (slot < 0) break;
+                if (PutInto(box, d, slot)) put++;
+            }
+            if (put == 0) return "<color=#ff5555>" + (Free(box, box.capacity) < 0 ? "Box is full." : "This container does not take these items.") + "</color>";
+            return "\"" + name + "\": " + put + " stacks put in." + (put < items.Count ? " <color=#ff5555>" + (items.Count - put) + " did not fit.</color>" : "");
+        }
+
+        private bool PutInto(ItemContainer container, ItemData d, int slot)
+        {
+            var item = Build(d);
+            if (item == null) return false;
+            if (item.MoveToContainer(container, slot, false)) return true;
+            if (!item.IsBackpack() || container.GetSlot(slot) != null) { item.Remove(); return false; }
+            item.position = slot;                // the game refuses a filled backpack by its volume
+            item.SetParent(container);
+            return true;
+        }
+
+        // ---------- symmetry: what the player changes in a box or locker happens in its symmetric copies too ----------
+
+        private class Looted
+        {
+            public BaseEntity Box;
+            public List<BaseEntity> Twins;
+            public string[] Before;                      // content per slot when it was opened
+        }
+
+        private readonly Dictionary<ulong, Looted> _looted = new Dictionary<ulong, Looted>();
+
+        private static ItemContainer InventoryOf(BaseEntity e) => e == null || e.IsDestroyed || e is WeaponRack ? null : (e as IItemContainerEntity)?.inventory;
+
+        private static string SlotText(ItemContainer c, int slot)
+        {
+            var item = c.GetSlot(slot);
+            return item == null ? "" : JsonConvert.SerializeObject(Capture(item));
+        }
+
+        private static string[] Slots(ItemContainer c) => Enumerable.Range(0, c.capacity).Select(i => SlotText(c, i)).ToArray();
+
+        private void OnLootEntity(BasePlayer player, BaseEntity entity)
+        {
+            if (player == null || !player.IsAdmin || InventoryOf(entity) == null) return;
+            var twins = AdminChatCommands?.Call("TwinsOf", player, entity) as List<BaseEntity>;
+            if (twins != null && twins.Count > 0) _looted[player.userID] = new Looted { Box = entity, Twins = twins, Before = Slots(InventoryOf(entity)) };
+        }
+
+        private void OnPlayerLootEnd(PlayerLoot loot)
+        {
+            var player = loot != null ? loot.baseEntity : null;
+            Looted l;
+            if (player == null || !_looted.TryGetValue(player.userID, out l)) return;
+            _looted.Remove(player.userID);
+            int n = MirrorChanges(l);
+            if (n > 0) SendReply(player, "Symmetry: same in " + n + (n == 1 ? " other." : " others."));
+        }
+
+        // only the slots that changed; a slot where a copy holds something else is left alone
+        private int MirrorChanges(Looted l)
+        {
+            var box = InventoryOf(l.Box);
+            if (box == null) return 0;
+            var now = Slots(box);
+            int touched = 0;
+            foreach (var twin in l.Twins)
+            {
+                var to = InventoryOf(twin);
+                if (to == null) continue;
+                bool changed = false;
+                for (int i = 0; i < now.Length && i < to.capacity; i++)
+                {
+                    if (now[i] == l.Before[i]) continue;
+                    var old = to.GetSlot(i);
+                    if (old != null && SlotText(to, i) != l.Before[i]) continue;
+                    if (old != null) { old.RemoveFromContainer(); old.Remove(); }
+                    if (now[i] != "") PutInto(to, Capture(box.GetSlot(i)), i);
+                    changed = true;
+                }
+                if (changed) touched++;
+            }
+            return touched;
+        }
+
+        // RCON: saves a kit and a box with a throwaway bot and fills others with them
+        [ConsoleCommand("loadout.easytest")]
+        private void CmdEasyTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            const ulong id = 9312;
+            var problems = new List<string>();
+            Action<bool, string> check = (ok, text) => { if (!ok) problems.Add(text); };
+            var spawned = new List<BaseEntity>();
+            try
+            {
+                var at = new UnityEngine.Vector3(0f, 760f, -200f);
+                Func<string, int, BaseEntity> spawn = (item, x) =>
+                {
+                    var e = GameManager.server.CreateEntity(ItemManager.FindItemDefinition(item).GetComponent<ItemModDeployable>().entityPrefab.resourcePath, at + UnityEngine.Vector3.right * x);
+                    e.enableSaving = false;
+                    e.Spawn();
+                    spawned.Add(e);
+                    return e;
+                };
+                var bot = (BasePlayer)GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", at);
+                bot.enableSaving = false;
+                bot.userID = id;
+                bot.UserIDString = id.ToString();
+                bot.Spawn();
+                spawned.Add(bot);
+                bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);
+                var inv = bot.inventory;
+                inv.Strip();
+                Action<string, int, ItemContainer, int> give = (item, amount, to, slot) => check(ItemManager.CreateByName(item, amount).MoveToContainer(to, slot), "test item " + item);
+                Func<string, Item> tool = name => inv.containerBelt.itemList.Concat(inv.containerMain.itemList).FirstOrDefault(i => i.name == name);
+                give("rifle.ak", 1, inv.containerBelt, 0);
+                give("syringe.medical", 2, inv.containerBelt, 3);
+                give("metal.facemask", 1, inv.containerWear, 0);
+                give("hoodie", 1, inv.containerWear, 2);
+                give("largebackpack", 1, inv.containerWear, 7);
+                give("ammo.rifle", 50, inv.containerWear.GetSlot(7).contents, 1);
+                Easy(bot, true, new[] { "save", "1" });
+                Easy(bot, true, new[] { "get", "1" });
+                Easy(bot, true, new[] { "save", "2" });   // with the hammer in the hotbar
+                check(_data[id].Lockers["2"].Belt.Count == 2, "the hammer is part of the kit");
+                var locker = (Locker)spawn("locker", 5);
+                int rows = locker.inventory.capacity / LockerRow;
+                var hammer = tool(LockerTool + "1");
+                check(hammer != null && rows == 3, "no hammer, or " + rows + " rows");
+                locker.inventory.AddItem(ItemManager.FindItemDefinition("bandage"), 1);   // one row is taken
+                for (int i = 0; i < rows - 1; i++) { string said = UseTool(bot, hammer, locker); check(said.Contains("in row") && !said.Contains("not fit"), said); }
+                check(UseTool(bot, hammer, locker).Contains("full"), "a full locker is not refused");
+                check(locker.inventory.itemList.Count(i => i.info.shortname == "rifle.ak" && i.position % LockerRow == LockerWear) == rows - 1, "AK is not in the first hotbar slot");
+                check(locker.inventory.itemList.Count(i => i.info.shortname == "syringe.medical" && i.amount == 2 && i.position % LockerRow == LockerWear + 3) == rows - 1, "syringes are not in slot 4");
+                check(locker.inventory.itemList.Count(i => i.info.shortname == "largebackpack" && i.position % LockerRow == 7 && i.contents.GetSlot(1)?.amount == 50) == rows - 1, "backpack or its content is missing");
+
+                var from = (StorageContainer)spawn("box.wooden.large", 10);
+                give("ammo.rocket.basic", 3, from.inventory, 0);
+                give("ammo.rocket.basic", 3, from.inventory, 20);
+                Easy(bot, false, new[] { "save", "rockets" });
+                check(UseTool(bot, tool(BoxSaveTool + "rockets"), locker).StartsWith("Hit a box"), "a locker is saved as a box");
+                UseTool(bot, tool(BoxSaveTool + "rockets"), from);
+                check(tool(BoxSaveTool + "rockets") == null, "the save hammer stays");
+                Easy(bot, false, new[] { "get", "rockets" });
+                var big = (StorageContainer)spawn("box.wooden.large", 15);
+                var small = (StorageContainer)spawn("box.wooden", 20);
+                give("wood", 10, big.inventory, 0);
+                UseTool(bot, tool(BoxTool + "rockets"), big);
+                UseTool(bot, tool(BoxTool + "rockets"), small);
+                check(big.inventory.GetSlot(0).amount == 10 && big.inventory.GetSlot(1)?.amount == 3 && big.inventory.GetSlot(20)?.amount == 3, "the box is not filled as saved");
+                check(small.inventory.itemList.Count == 2, "the small box has " + small.inventory.itemList.Count + " stacks");
+                for (int i = 0; i < 20; i++) UseTool(bot, tool(BoxTool + "rockets"), small);
+                check(UseTool(bot, tool(BoxTool + "rockets"), small).Contains("full"), "a full box is not refused");
+
+                var twin = (StorageContainer)spawn("box.wooden.large", 25);
+                give("stones", 5, twin.inventory, 2);
+                give("wood", 7, twin.inventory, 20);
+                give("ammo.rocket.basic", 3, twin.inventory, 0);
+                var l = new Looted { Box = from, Twins = new List<BaseEntity> { twin }, Before = Slots(from.inventory) };
+                foreach (var i in from.inventory.itemList.ToList()) { i.RemoveFromContainer(); i.Remove(); }   // slots 0 and 20 emptied
+                give("scrap", 9, from.inventory, 1);
+                give("scrap", 8, from.inventory, 2);
+                check(MirrorChanges(l) == 1 && twin.inventory.GetSlot(0) == null && twin.inventory.GetSlot(1)?.amount == 9, "changes do not reach the symmetric box");
+                check(twin.inventory.GetSlot(2)?.amount == 5 && twin.inventory.GetSlot(20)?.amount == 7, "the symmetric box loses its own items");
+            }
+            catch (Exception e) { problems.Add(e.ToString()); }
+            finally
+            {
+                _data.Remove(id);
+                SaveData();
+                foreach (var e in spawned) if (e != null && !e.IsDestroyed)
+                {
+                    (e as StorageContainer)?.inventory?.Clear();   // nothing drops
+                    (e as BasePlayer)?.inventory.Strip();
+                    e.Kill();
+                }
+            }
+            Puts("easytest: " + (problems.Count == 0 ? "PASS" : "FAIL\n" + string.Join("\n", problems)));
         }
 
         // ---------- save ----------

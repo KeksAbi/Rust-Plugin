@@ -13,7 +13,7 @@ and a **main** server with a PvP and build lobby.
 | `plugins/BaseManager.cs` | Save whole bases in phases, rebuild them animated, cost and raid calculator |
 | `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
 | `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks, fired one by one, all at once or in groups |
-| `plugins/Loadout.cs` | `/loadout`: save, load and clear your whole inventory (admins) |
+| `plugins/Loadout.cs` | `/loadout`: save, load and clear your whole inventory; `/easylocker`, `/easybox`: fill lockers and boxes with a hammer (admins) |
 | `plugins/MapForge.cs` | Main only, console, makes the map: `forge.world <name>` moves the procedural map into one corner of a 6000 world, `forge.build <name>` raises islands far out at sea (lobby, build plots, godrocks, arenas like Nuketown; hills around each hide the mainland) and walls in fight boxes in the natural landscape, `forge.lobby <name>` shapes the four-biome lobby. Files go to `maps_public/`. `forge.verify` checks the loaded map, `forge.boxes` is a dry run of the box search |
 | `plugins/LobbyWorld.cs` | Main only, console: `lobbyworld.build` builds the lobby platform, target stands and trees, and puts wooden barricades and spawn points into every arena (needed once per new map); `lobbyworld.check` verifies them, also that every spawn can be reached on foot |
 | `plugins/Lobby.cs` | Main only: matchmaking (1v1 with rating, 2v2; any weapon, AK, tier 3, tier 2, primitive, facecheck; one random kit per match with one main weapon and rolled attachments, the same for everyone; the winner stays and plays the next one in the queue at once), raid rooms (public or private with a code, needs `RaidSim`) and private rooms that players create (`/lobby` or middle mouse, `/room`, `/join n`, `/leave`, `/top`), what you move around in the inventory during the countdown is kept for exactly this kit (buttons Save loadout, Reset and Leave at the bottom left), "Loadouts" on the matchmaking page arranges every kit in the lobby, and admins change the content of a kit there for everyone (data file `Lobby_Kits`), health left is shown after a fight, leaving before the fight starts costs no rating, full weapon inventory in the lobby that stays there (off the island you get back what you had on before, or nothing), modes FFA, TDM, duel, ranked, facecheck, gungame, build; console `lobby.check` self-check. Admins join with admin off and switch it with the Admin button on the Play page. Kits per team and per player in private rooms (several guns = a random one per spawn, armour, helmet, ammo kind, syringes, bandages); teams start together and out of sight. In build rooms everyone flies with X and takes items over F1, no other admin commands. Console `lobby.kittest` checks kits, team starts and the F1 gate |
@@ -256,6 +256,13 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - `/loadout clear` wipes the whole inventory. `/loadout delete <name>` deletes a loadout.
 - `/loadout` or `/loadout list` shows your loadout names. Names are case-insensitive; save, load, clear,
   delete and list are reserved. Loadouts are kept per player in `oxide/data/Loadout.json`.
+- `/easylocker save <name>` (or `/easy locker save <name>`) stores hotbar and armor as a kit. `/easylocker get <name>` gives a
+  hammer: each hit on a locker fills one empty row with it, until the locker is full. One hammer per kit.
+- `/easybox save <name>` gives a hammer, the box you hit is saved. `/easybox get <name>` gives a hammer that puts the same
+  items into every box you hit; what is in there stays. Both: `delete <name>`, without arguments the list.
+- With symmetry on (build menu) both hammers also fill the symmetric boxes and lockers. What you change in a box or locker by hand
+  goes into its symmetric copies when you close it; slots where a copy holds something else are left alone.
+  Console `loadout.easytest` checks all of this.
 
 ## Menus (`plugins/UiKit.cs`)
 

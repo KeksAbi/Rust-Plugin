@@ -300,6 +300,8 @@ namespace Oxide.Plugins
                 "/phase save [name] | 0 | back", "save the phase, preview phase 0, your base again",
                 "/base new | name | auto", "another base, rename, autosave",
                 "/base register | /refill", "remember what is in the boxes, fill them again",
+                "/easylocker save | get name", "hotbar and armor as a kit, hammer fills a locker row per hit",
+                "/easybox save | get name", "hammer saves a box, hammer fills others with it",
                 "/base start name", "record: build, upgrade, demolish",
                 "/base save [name]", "save current phase, next one starts",
                 "/base save finish", "save last phase, base done",
@@ -1223,6 +1225,8 @@ namespace Oxide.Plugins
                     twin.SetHealthToMax();
                     twin.SendNetworkUpdate();
                 }
+                // the recording looks at one building at a time: twins of separate buildings (externals) need their own call
+                foreach (var other in twins.Where(t => t != null && !t.IsDestroyed && t.buildingID != block.buildingID).GroupBy(t => t.buildingID)) BaseManager?.Call("OnStructureUpgrade", other.First(), player);
             });
         }
 
@@ -1245,6 +1249,10 @@ namespace Oxide.Plugins
             }
             return twins;
         }
+
+        // Loadout: the symmetric copies of a box or locker, null while symmetry is off
+        private List<BaseEntity> TwinsOf(BasePlayer player, BaseEntity source) =>
+            HasBuffs(player) && StateOf(player).ActiveOrder > 1 ? DeployableTwins(source, StateOf(player)) : null;
 
         // deployables: same prefab at the rotated pivot
         private static List<BaseEntity> DeployableTwins(BaseEntity source, BuildState state)
@@ -2349,6 +2357,7 @@ namespace Oxide.Plugins
                 if (decay != null) decay.AttachToBuilding(null);
                 if (copy is Door && state.AutoLock) AutoLockDoor(player, copy);
                 if (state.AutoPower) AutoPower(player, copy);
+                BaseManager?.Call("TrackCopy", player, copy);
             }
         }
 

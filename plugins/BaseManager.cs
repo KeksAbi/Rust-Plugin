@@ -1098,6 +1098,12 @@ namespace Oxide.Plugins
             }
         }
 
+        // AdminChatCommands: a symmetric copy of a deployable, which may stand in another building than the original
+        private void TrackCopy(BasePlayer player, BaseEntity copy)
+        {
+            if (!_quiet && IsTracking(player)) timer.Once(TrackDelay, () => TrackBuilt(player, copy));
+        }
+
         // no grade argument: Carbon unboxes it, and a plugin calling this hook with a null grade threw in the dispatcher
         private void OnStructureUpgrade(BuildingBlock block, BasePlayer player)
         {
