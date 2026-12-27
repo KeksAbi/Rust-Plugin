@@ -99,6 +99,8 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
   connection, before `/clear`), the last 8. `/base backup 1` puts one back into your bases, `/base backup now` makes one.
   A crash while saving cannot break the base file; copies from up to 24 different hours are in `data/BaseManager_History`
 - A workbench you place has every workbench upgrade in it (console `workbench.test`)
+- `/raise 0.5`, `/raise -0.5`, `/raise max`: the whole base on your build island goes up or down as it stands, with everything in it. It stops where
+  foundations would no longer reach the ground, or the ground would come through. A backup is made first (console `base.raisetest`)
 - `/bgrade hammer` (on/off): look at a part with your hammer, left click = one grade up, right click = one down (30 m), symmetric twins too. Skin: the one
   picked in the menu for that grade, else the one most parts of that grade in the building have
 - `/bgrade all <1-4|grade|skin> [force]`: your own parts within 100 m become this grade or skin (`2`, `brutalist`, `scrap king`).

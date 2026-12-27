@@ -320,6 +320,7 @@ namespace Oxide.Plugins
                 "/phase save [name] | 0 | back", "save the phase, preview phase 0, your base again",
                 "/base new | name | auto", "another base, rename, autosave",
                 "/base register | /refill", "remember what is in the boxes, fill them again",
+                "/raise 0.5 | -0.5 | max", "your whole base on the build island up or down, as it stands",
                 "/base backup [1 | now]", "copies of your island made by themselves, bring one back",
                 "/easylocker save | get name", "hotbar and armor as a kit, hammer fills a locker row per hit",
                 "/easybox save | get name", "hammer saves a box, hammer fills others with it",

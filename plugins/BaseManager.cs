@@ -2611,6 +2611,197 @@ namespace Oxide.Plugins
             EndJob(job);
         }
 
+        // ---------- /raise: everything on the build island up or down, as it stands ----------
+
+        private const float FoundationReach = 2.9f;   // the game connects new foundations while the ground is at most 3 m under their top
+
+        [ChatCommand("raise")]
+        private void CmdRaise(BasePlayer player, string command, string[] args)
+        {
+            if (player == null) return;
+            var plot = Lobby?.Call("BuildPlot", player);
+            if (!(plot is Vector4)) { SendReply(player, "/raise works on a build island."); return; }
+            var p = (Vector4)plot;
+            var parts = new List<BaseEntity>();
+            foreach (var n in BaseNetworkable.serverEntities)
+            {
+                var e = n as BaseEntity;
+                if (e != null && Raisable(e) && OnPlot(e.transform.position, p, p.w)) parts.Add(e);
+            }
+            float up, down;
+            if (!RaiseRange(parts.Select(e => e as BuildingBlock).Where(IsFoundation), at => TerrainMeta.HeightMap.GetHeight(at), out up, out down)) { SendReply(player, "No foundation here."); return; }
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            string range = "Possible from here: " + up.ToString("0.##", inv) + " m up, " + down.ToString("0.##", inv) + " m down.";
+            float dy = 0f;
+            string word = args.Length == 1 ? args[0].ToLowerInvariant().Replace(',', '.') : "";
+            if (word == "max") dy = up;
+            else if (word == "min") dy = -down;
+            else if (!float.TryParse(word, System.Globalization.NumberStyles.Float, inv, out dy) || float.IsNaN(dy) || dy == 0f)
+            {
+                SendReply(player, "<color=#ffd966>/raise 0.5</color>  the whole base half a metre up  ·  <color=#ffd966>/raise -0.5</color>  down  ·  <color=#ffd966>/raise max</color>\n" + range);
+                return;
+            }
+            float wanted = dy;
+            dy = Mathf.Clamp(dy, -down, up);
+            if (Mathf.Abs(dy) < 0.01f) { SendReply(player, (wanted > 0f ? "It cannot go higher: new foundations would no longer reach the ground. " : "It cannot go lower: the ground would come through the foundations. ") + range); return; }
+            var ids = new HashSet<BaseEntity>(parts);
+            if (_jobs.Values.Any(j => (j.Restore || j.Fake || j.Hidden.Count > 0 || !j.Closed && j.Cursor < j.Target) && j.Live.Values.Any(ids.Contains)))
+            {
+                SendReply(player, "A preview or a load is still running here. End it first (/phase back, or \"Build all\" and \"Real look\" in the build menu).");
+                return;
+            }
+            BackupIsland(player, "before /raise");
+            foreach (var other in BasePlayer.activePlayerList) if (OnPlot(other.transform.position, p, p.w)) EndZones(other.userID);     // hidden parts come back first
+            Raise(parts, dy);
+            foreach (var other in BasePlayer.activePlayerList.ToList())
+                if (dy > 0f && !other.IsFlying && !other.IsDead() && OnPlot(other.transform.position, p, p.w)) other.Teleport(other.transform.position + Vector3.up * (dy + 0.05f));    // or he stands in the floor
+            SaveData();
+            SendReply(player, "<color=#40ff40>Base moved " + Mathf.Abs(dy).ToString("0.##", inv) + " m " + (dy > 0f ? "up" : "down") + "</color>, " + parts.Count + " parts" + (Mathf.Abs(wanted - dy) > 0.01f ? " (as far as it goes)" : "") + ". Back: /raise " + (-dy).ToString("0.##", inv));
+        }
+
+        private static bool Raisable(BaseEntity e) => !e.IsDestroyed && e.net != null && e.GetParentEntity() == null && !(e is BasePlayer) && !(e is BaseVehicle) && (e.OwnerID != 0 || e is DecayEntity && ((DecayEntity)e).buildingID != 0);
+
+        // how far all of them can go up (every corner still reaches the ground) and down (no top under the ground)
+        private static bool RaiseRange(IEnumerable<BuildingBlock> foundations, Func<Vector3, float> ground, out float up, out float down)
+        {
+            up = down = float.MaxValue;
+            foreach (var f in foundations)
+            {
+                var spots = f.ShortPrefabName.Contains("triangle") ? new[] { new Vector3(-1.5f, 0f, 0f), new Vector3(1.5f, 0f, 0f), new Vector3(0f, 0f, 2.6f) }
+                    : new[] { new Vector3(-1.5f, 0f, -1.5f), new Vector3(1.5f, 0f, -1.5f), new Vector3(-1.5f, 0f, 1.5f), new Vector3(1.5f, 0f, 1.5f) };
+                foreach (var spot in spots)
+                {
+                    var at = f.transform.TransformPoint(spot);
+                    float above = at.y - ground(at);
+                    up = Mathf.Min(up, FoundationReach - above);
+                    down = Mathf.Min(down, above - 0.05f);
+                }
+            }
+            if (up == float.MaxValue) return false;
+            up = Mathf.Max(0f, up);
+            down = Mathf.Max(0f, down);
+            return true;
+        }
+
+        // What hangs on a part (locks, lights) goes with it. Games do not move standing building parts on their own, so everybody near
+        // gets them anew. The recordings move along: for them nothing has changed.
+        private void Raise(List<BaseEntity> parts, float dy)
+        {
+            var ids = new HashSet<ulong>(parts.Select(e => e.net.ID.Value));
+            foreach (var e in parts) e.transform.position += Vector3.up * dy;
+            Physics.SyncTransforms();
+            foreach (var e in parts)
+            {
+                var block = e as BuildingBlock;
+                if (block != null) BuildingManager.server.RefreshBuildingBlock(block);
+                e.InvalidateNetworkCache();
+            }
+            foreach (var s in _sessions.Values.Where(x => x.HasAnchor && x.Map.Keys.Any(ids.Contains)).ToList())
+            {
+                s.O += Vector3.up * dy;
+                StoreAnchor(s);
+            }
+            foreach (var job in _jobs.Values) if (job.Live.Values.Any(e => e != null && e.net != null && ids.Contains(e.net.ID.Value))) job.O += Vector3.up * dy;
+            _zones.Clear();
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                var connection = player.net != null ? player.net.connection : null;
+                if (connection == null || !player.IsConnected) continue;
+                foreach (var e in parts)
+                {
+                    if (!player.net.subscriber.IsSubscribed(e.net.group)) continue;
+                    var tree = new List<BaseEntity>();
+                    AddTree(e, new HashSet<ulong>(), tree);
+                    foreach (var one in tree) one.DestroyOnClient(connection);
+                    e.SendAsSnapshotWithChildren(player, false);
+                }
+            }
+        }
+
+        // RCON: a small base with cupboard, box and lock in the air goes up; places, links, zone and recording must fit afterwards
+        [ConsoleCommand("base.raisetest")]
+        private void CcRaiseTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null || _testing) return;
+            _testing = true;
+            ClearTest();
+            _bases[TestId] = new List<BaseSave>();
+            var problems = new List<string>();
+            try
+            {
+                var at = new Vector3(0f, 700f, 400f);
+                var bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", at + Vector3.up * 30f) as BasePlayer;
+                bot.enableSaving = false;
+                bot.userID = TestId;
+                bot.UserIDString = TestId.ToString();
+                bot.Spawn();
+                var parts = new List<BaseEntity>();
+                var s = OpenSession(bot, new BaseSave { Name = "raisetest" });
+                s.Tracking = true;
+                Action<string, float, float> build = (name, x, yaw) =>
+                {
+                    var b = (BuildingBlock)GameManager.server.CreateEntity("assets/prefabs/building core/" + name + ".prefab", at + Vector3.right * x, YawQ(yaw));
+                    b.OwnerID = TestId;
+                    b.grounded = true;
+                    b.Spawn();
+                    if (parts.Count == 0) b.AttachToBuilding(BuildingManager.server.NewBuildingID()); else b.AttachToBuilding((DecayEntity)parts[0]);
+                    parts.Add(b);
+                    TrackBuilt(bot, b);
+                };
+                Func<string, float, BaseEntity> put = (item, x) =>
+                {
+                    var e = GameManager.server.CreateEntity(DeployPrefab(item), at + new Vector3(x, 0.05f, 0f));
+                    e.OwnerID = TestId;
+                    e.Spawn();
+                    ((DecayEntity)e).AttachToBuilding((DecayEntity)parts[0]);
+                    parts.Add(e);
+                    TrackBuilt(bot, e);
+                    return e;
+                };
+                build("foundation/foundation", 0f, 0f);
+                build("foundation/foundation", 3f, 0f);
+                build("wall/wall", 4.5f, 0f);
+                put("cupboard.tool", 0f);
+                var box = (StorageContainer)put("box.wooden.large", 3f);
+                Put(ItemManager.CreateByName("wood", 555), box.inventory, 2);
+                var padlock = GameManager.server.CreateEntity(DeployPrefab("lock.code"));
+                padlock.OwnerID = TestId;
+                padlock.SetParent(box, box.GetSlotAnchorName(BaseEntity.Slot.Lock));
+                padlock.Spawn();
+                box.SetSlot(BaseEntity.Slot.Lock, padlock);
+                TrackBuilt(bot, padlock);
+                if (SavePhase(bot, s, "a", false, true) != Saved.Done) problems.Add("could not save the first phase");
+                Func<int> links = () => { int n = 0; foreach (var b in parts.OfType<BuildingBlock>()) foreach (var l in b.GetEntityLinks()) n += l.connections.Length; return n; };
+                Func<float, bool> blocked = y => bot.GetBuildingPrivilege(new OBB(at + Vector3.up * y, Quaternion.identity, new Bounds(Vector3.zero, Vector3.one * 0.02f)), false, 0f, null, false) != null;
+                Physics.SyncTransforms();
+                float high = 0f;
+                while (high < 40f && blocked(high)) high += 0.25f;
+                int linked = links();
+                uint building = ((DecayEntity)parts[0]).buildingID;
+                var was = parts.Concat(new[] { padlock }).ToDictionary(e => e, e => e.transform.position);
+                Raise(parts, 1.5f);
+                if (was.Any(x => x.Key.IsDestroyed || Vector3.Distance(x.Key.transform.position, x.Value + Vector3.up * 1.5f) > 0.01f)) problems.Add("not everything went up by the same");
+                if (links() != linked || linked == 0 || parts.OfType<DecayEntity>().Any(e => e.buildingID != building)) problems.Add("links " + linked + " -> " + links() + " or buildings changed");
+                if (box.inventory.GetAmount(-151838493, false) != 555) problems.Add("the box lost its content");
+                if (!blocked(high + 1f) || blocked(high + 1.75f)) problems.Add("the building blocked zone did not go along (ended at " + high + ")");
+                var again = SavePhase(bot, s, "b", false, true);
+                if (again != Saved.NoChanges) problems.Add("the recording sees changes: " + again);
+                float up, down;
+                RaiseRange(parts.Select(e => e as BuildingBlock).Where(IsFoundation), p => at.y + 1.5f - 0.94f, out up, out down);
+                if (Mathf.Abs(up - 1.96f) > 0.01f || Mathf.Abs(down - 0.89f) > 0.01f) problems.Add("range " + up + " up, " + down + " down");
+            }
+            catch (Exception e) { problems.Add(e.ToString()); }
+            finally
+            {
+                ClearTest();
+                _bases.Remove(TestId);
+                _sessions.Remove(TestId);
+                SaveData();
+                _testing = false;
+            }
+            Puts("raisetest: " + (problems.Count == 0 ? "PASS" : "FAIL\n  " + string.Join("\n  ", problems)));
+        }
+
         // ---------- buildings by what really touches ----------
 
         // The game keeps a building together until a part of it is removed, even when parts of it do not touch (glued by older
