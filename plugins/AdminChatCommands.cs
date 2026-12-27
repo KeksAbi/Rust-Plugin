@@ -120,6 +120,7 @@ namespace Oxide.Plugins
         {
             if (_harmony != null) _harmony.UnpatchAll(HarmonyId);
             SaveBuildStates();
+            Interface.Oxide.DataFileSystem.WriteObject(LobbyBuffsFile, _lobbyBuffs.Where(p => BasePlayer.FindByID(p.Key) != null).ToDictionary(p => p.Key, p => p.Value));
             foreach (var boost in UnityEngine.Object.FindObjectsOfType<VehicleSpeedBoost>()) UnityEngine.Object.Destroy(boost);
             foreach (var player in BasePlayer.activePlayerList) CloseMenu(player);
             _instance = null;
@@ -138,6 +139,7 @@ namespace Oxide.Plugins
             ConVar.Creative.freeBuild = true;
             ConVar.Creative.freeRepair = true;
             LoadGradeOptions();
+            RestoreLobbyBuffs();
             foreach (var player in BasePlayer.activePlayerList) ApplyMode(player);
             timer.Every(KeepMarkInterval, KeepMarkTick);
             // turrets and SAM sites placed with auto power before a reload keep it
@@ -187,6 +189,21 @@ namespace Oxide.Plugins
         // Set by the Lobby plugin per player: true = creative and buffs on (build rooms, admins or not),
         // false = everything off (PvP rooms, normal players in the lobby). No entry = the rules below.
         private readonly Dictionary<ulong, bool> _lobbyBuffs = new Dictionary<ulong, bool>();
+
+        // a reload of this plugin keeps the rights: the Lobby plugin only sends them when somebody changes rooms
+        private const string LobbyBuffsFile = "AdminChatCommands_LobbyBuffs";
+
+        private void RestoreLobbyBuffs()
+        {
+            if (Lobby == null) return;
+            var saved = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, bool>>(LobbyBuffsFile) ?? new Dictionary<ulong, bool>();
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                bool on;
+                if (Lobby.Call("InBuildRoom", player) is true) _lobbyBuffs[player.userID] = true;
+                else if (saved.TryGetValue(player.userID, out on)) _lobbyBuffs[player.userID] = on;
+            }
+        }
 
         private void SetLobbyBuffs(ulong id, object state)
         {

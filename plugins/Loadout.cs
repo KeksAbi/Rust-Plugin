@@ -242,7 +242,7 @@ namespace Oxide.Plugins
         private void Easy(BasePlayer player, bool locker, string[] args)
         {
             if (player == null) return;
-            if (!player.IsAdmin) { SendReply(player, "<color=#ff5555>Admins only.</color>"); return; }
+            if (!MayBuild(player)) { SendReply(player, "<color=#ff5555>Only on a build island, while a raid is prepared, or as an admin.</color>"); return; }
             PlayerLoadouts mine;
             if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
             string cmd = locker ? "/easylocker" : "/easybox", sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
@@ -256,6 +256,7 @@ namespace Oxide.Plugins
                     "\n" + cmd + " get <name>  hammer: hit a " + (locker ? "locker, each hit fills one empty row" : "box to fill it") + "\n" + cmd + " delete <name>");
                 return;
             }
+            if (sub == "save" && !known && (name.Length > 30 || mine.Lockers.Count + mine.Boxes.Count >= 100)) { SendReply(player, "<color=#ff5555>Name too long, or already 100 saved.</color>"); return; }
             if (sub == "save" && !locker) { GiveTool(player, BoxSaveTool + name, "Hit the box you want to save as \"" + name + "\"."); return; }
             if (sub == "save")
             {
@@ -273,6 +274,13 @@ namespace Oxide.Plugins
             if (locker) mine.Lockers.Remove(name); else mine.Boxes.Remove(name);
             SaveData();
             SendReply(player, "\"" + name + "\" deleted.");
+        }
+
+        // the Lobby plugin takes admin away on build islands and gives build rights instead, to everybody there
+        private bool MayBuild(BasePlayer player)
+        {
+            var buffs = AdminChatCommands?.Call("HasBuffs", player);
+            return buffs is bool ? (bool)buffs : player.IsAdmin;
         }
 
         private static bool IsTool(ItemData d) => IsTool(d.Name);
@@ -301,7 +309,7 @@ namespace Oxide.Plugins
         private object OnHammerHit(BasePlayer player, HitInfo info)
         {
             var tool = player?.GetActiveItem();
-            if (tool == null || info == null || !IsTool(tool.name) || !player.IsAdmin) return null;
+            if (tool == null || info == null || !IsTool(tool.name) || !MayBuild(player)) return null;
             var hit = info.HitEntity as StorageContainer;
             bool save = tool.name.StartsWith(BoxSaveTool);
             var twins = save || hit == null ? null : AdminChatCommands?.Call("TwinsOf", player, hit) as List<BaseEntity>;
@@ -397,7 +405,7 @@ namespace Oxide.Plugins
 
         private void OnLootEntity(BasePlayer player, BaseEntity entity)
         {
-            if (player == null || !player.IsAdmin || InventoryOf(entity) == null) return;
+            if (player == null || InventoryOf(entity) == null) return;   // TwinsOf checks the rights
             var twins = AdminChatCommands?.Call("TwinsOf", player, entity) as List<BaseEntity>;
             if (twins != null && twins.Count > 0) _looted[player.userID] = new Looted { Box = entity, Twins = twins, Before = Slots(InventoryOf(entity)) };
         }
