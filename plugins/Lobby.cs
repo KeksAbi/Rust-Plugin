@@ -864,7 +864,7 @@ namespace Oxide.Plugins
             "arrow.wooden", "arrow.hv", "arrow.bone", "arrow.fire", "ammo.nailgun.nails",
         };
 
-        private const int MainSlots = 24;   // what the client shows; ammo sits in the slots after these
+        private const int MainSlots = 24;   // what the client shows; lobby ammo and build stock sit in the slots after these
 
         private class Kept { public Item Item; public int Box, Pos; }
         private readonly HashSet<ulong> _armed = new HashSet<ulong>();                          // carries the lobby kit
@@ -916,8 +916,7 @@ namespace Oxide.Plugins
         {
             StopEditing(player);
             _armed.Remove(player.userID);
-            player.inventory.Strip();
-            player.inventory.containerMain.capacity = MainSlots;
+            StripAll(player);
         }
 
         // straight into a slot: stacks far above the normal limit would be split by MoveToContainer
@@ -1068,7 +1067,7 @@ namespace Oxide.Plugins
             room.Out.Remove(player.userID);
             room.Own.Remove(player.userID);
             _editing.Remove(player.userID);
-            if (player.IsConnected && !player.IsDead()) player.inventory.Strip();
+            if (player.IsConnected && !player.IsDead()) StripAll(player);
             SetBuffs(player, player.IsAdmin ? (object)null : false);
             UiKit.Close(player);
             UiKit.Hide(player, CountUi);
@@ -1234,7 +1233,7 @@ namespace Oxide.Plugins
         }
 
         // build rooms craft for free (AdminChatCommands), but the quick craft menu only offers what the
-        // inventory could pay for: so every player there carries one full stack of each resource and part
+        // inventory could pay for: so every player there carries one full stack of each resource and part, in hidden slots
         private static readonly string[] BuildStock =
         {
             "wood", "stones", "metal.fragments", "metal.refined", "cloth", "lowgradefuel", "scrap", "leather",
@@ -1244,13 +1243,20 @@ namespace Oxide.Plugins
 
         private static void GiveBuildStock(BasePlayer player)
         {
-            foreach (var name in BuildStock)
+            var main = player.inventory.containerMain;
+            main.capacity = MainSlots + BuildStock.Length;
+            for (int i = 0; i < BuildStock.Length; i++)
             {
-                var def = ItemManager.FindItemDefinition(name);
-                if (def == null || player.inventory.GetAmount(def.itemid) > 0) continue;
-                var item = ItemManager.Create(def, def.stackable);
-                if (item != null && !item.MoveToContainer(player.inventory.containerMain)) item.Remove();
+                var def = ItemManager.FindItemDefinition(BuildStock[i]);
+                if (def != null && main.GetSlot(MainSlots + i) == null) Put(ItemManager.Create(def, 1), main, MainSlots + i, def.stackable);
             }
+        }
+
+        // empty, and without hidden slots that would swallow what the player picks up later
+        private static void StripAll(BasePlayer player)
+        {
+            player.inventory.Strip();
+            player.inventory.containerMain.capacity = MainSlots;
         }
 
         // X is the game's key for "swap seats" and reaches the server as a command; on foot in a build room it switches flying
@@ -1322,7 +1328,7 @@ namespace Oxide.Plugins
             if (!_roomOf.TryGetValue(player.userID, out room) || room.Out.Contains(player.userID)) GiveLobbyKit(player);     // out of the round: train until it ends
             else if (room.Mode.Pvp) GiveKit(player, room);
             else if (Builds(room)) GiveBuildStock(player);
-            else player.inventory.Strip();      // a raid: only what is in the base
+            else StripAll(player);      // a raid: only what is in the base
         }
 
         // the game lets everybody sleep after a respawn until they press a key; here they get up as soon as the world is there
@@ -1371,7 +1377,7 @@ namespace Oxide.Plugins
 
         private void GiveKit(BasePlayer player, Room room)
         {
-            player.inventory.Strip();
+            StripAll(player);
             var kit = KitOf(room, player.userID);
             string key = kit.Guns[UnityEngine.Random.Range(0, kit.Guns.Count)];
             List<KitItem> edited;
@@ -2038,6 +2044,9 @@ namespace Oxide.Plugins
                 ClearLobbyKit(bot);
                 int left = inv.containerBelt.itemList.Count + inv.containerMain.itemList.Count + inv.containerWear.itemList.Count;
                 if (left > 0) problems.Add("lobby kit leaves " + left + " items behind");
+                GiveBuildStock(bot);
+                if (inv.containerMain.itemList.Count != BuildStock.Length || inv.containerMain.itemList.Any(i => i.position < MainSlots || i.amount != i.info.stackable)) problems.Add("build stock is visible or not full");
+                StripAll(bot);
                 foreach (var key in Weapons.Select(w => w.Key).Concat(Playlists.SelectMany(p => p.Pool)).Distinct()) TestKit(bot, key, problems);
                 TestLayout(bot, problems);
                 bot.Kill();
@@ -2490,7 +2499,7 @@ namespace Oxide.Plugins
                     room.Team.Clear();
                     int t = 0;
                     foreach (var id in room.Players) { if (mode.Teams) room.Team[id] = t++ % 2; }
-                    foreach (var id in room.Players) { var p = BasePlayer.FindByID(id); if (p != null) { SetBuffs(p, mode.Key == "build"); if (!mode.Pvp) p.inventory.Strip(); } }
+                    foreach (var id in room.Players) { var p = BasePlayer.FindByID(id); if (p != null) { SetBuffs(p, mode.Key == "build"); if (!mode.Pvp) StripAll(p); } }
                     ResetScores(room);
                     RestartRound(room);
                     FlyRights(room);
@@ -2599,6 +2608,7 @@ namespace Oxide.Plugins
             {
                 SetBuffs(p, Builds(room));
                 if (Builds(room) && !p.IsDead()) GiveBuildStock(p);
+                else if (phase == "raid" && !room.Out.Contains(p.userID)) StripAll(p);
             }
             FlyRights(room);
             RefreshHuds(room);

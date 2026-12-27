@@ -430,7 +430,8 @@ namespace Oxide.Plugins
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             if (sub == "inventory" || sub == "inv")
             {
-                player.inventory.Strip();
+                var inv = player.inventory;      // slots from 24 on are hidden: ammo and build material of the Lobby plugin
+                foreach (var item in inv.containerMain.itemList.Where(i => i.position < 24).Concat(inv.containerBelt.itemList).Concat(inv.containerWear.itemList).ToList()) { item.RemoveFromContainer(); item.Remove(); }
                 SendReply(player, "Inventory emptied.");
                 return;
             }

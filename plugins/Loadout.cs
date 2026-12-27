@@ -65,8 +65,8 @@ namespace Oxide.Plugins
         {
             var inv = player.inventory;
             var boxes = new[] { inv.containerMain, inv.containerBelt, inv.containerWear };
-            var lists = new[] { set.Main, set.Belt, set.Wear };
-            var have = boxes.SelectMany(c => c.itemList).Where(i => i.amount > 0 && i.parent != null).ToList();
+            var lists = new[] { set.Main.Where(d => d.Slot < 24).ToList(), set.Belt, set.Wear };
+            var have = boxes.SelectMany(c => c.itemList).Where(i => i.amount > 0 && i.parent != null && Visible(player, i)).ToList();
             var single = have.Where(i => i.info.stackable <= 1).ToDictionary(i => i, i => Sig(Capture(i)));
             var pool = have.Where(i => i.info.stackable > 1).GroupBy(i => BaseId(i.info.itemid)).ToDictionary(g => g.Key, g => g.Sum(i => i.amount));
             var active = player.GetActiveItem();
@@ -127,6 +127,15 @@ namespace Oxide.Plugins
             gun.SendNetworkUpdateImmediate();
         }
 
+        // slots from 24 on are hidden from the player: ammo and build material of the Lobby plugin, never touched here
+        private static bool Visible(BasePlayer player, Item item) => item.parent != player.inventory.containerMain || item.position < 24;
+
+        private static void StripVisible(BasePlayer player)
+        {
+            var inv = player.inventory;
+            foreach (var item in inv.containerMain.itemList.Concat(inv.containerBelt.itemList).Concat(inv.containerWear.itemList).Where(i => Visible(player, i)).ToList()) { item.RemoveFromContainer(); item.Remove(); }
+        }
+
         private Container3 SetOf(ulong id, string name)
         {
             PlayerLoadouts mine;
@@ -157,7 +166,7 @@ namespace Oxide.Plugins
             {
                 case "list": List(player); return;
                 case "clear":
-                    player.inventory.Strip();
+                    StripVisible(player);
                     SendReply(player, "Inventory cleared.");
                     return;
                 case "save":
@@ -216,7 +225,7 @@ namespace Oxide.Plugins
             if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
             var set = new Container3
             {
-                Main = Capture(player.inventory.containerMain),
+                Main = Capture(player.inventory.containerMain).Where(d => d.Slot < 24).ToList(),
                 Belt = Capture(player.inventory.containerBelt),
                 Wear = Capture(player.inventory.containerWear)
             };
@@ -273,8 +282,8 @@ namespace Oxide.Plugins
 
         private int Fill(BasePlayer player, Container3 set)
         {
-            player.inventory.Strip();
-            return Restore(set.Main, player.inventory.containerMain, player)
+            StripVisible(player);
+            return Restore(set.Main.Where(d => d.Slot < 24).ToList(), player.inventory.containerMain, player)
                  + Restore(set.Belt, player.inventory.containerBelt, player)
                  + Restore(set.Wear, player.inventory.containerWear, player);
         }

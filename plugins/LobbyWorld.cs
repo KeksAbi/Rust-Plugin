@@ -84,6 +84,8 @@ namespace Oxide.Plugins
             FindView();
             foreach (var p in AnimalPopulations) ConsoleSystem.Run(ConsoleSystem.Option.Server.Quiet(), p, 0);
             foreach (var animal in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(IsAnimal).ToList()) animal.Kill();
+            foreach (var c in NoClutter) ConsoleSystem.Run(ConsoleSystem.Option.Server.Quiet(), c);
+            foreach (var clutter in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => e is HotAirBalloon || e is HalloweenDungeon).ToList()) clutter.Kill();
             foreach (var tree in BaseNetworkable.serverEntities.OfType<TreeEntity>().Where(BlocksView).ToList()) tree.Kill();
             // the server may have a new name
             foreach (var id in _signs)
@@ -101,6 +103,9 @@ namespace Oxide.Plugins
             "jellyfish.population", "birdflock.crowpopulation", "birdflock.seagullpopulation", "panther.population", "rabbit.population", "ridablehorse.population", "seagullgroup.population",
             "seaturtle.population", "sheep.population", "snakehazard.population", "squirrel.population", "stag.population", "tiger.population", "wolf2.population",
         };
+
+        // these land on the build islands too: balloons, the gingerbread houses and gifts of the Christmas event, the Halloween portals
+        private static readonly string[] NoClutter = { "hotairballoon.population 0", "xmasdungeon.xmaspopulation 0", "halloweendungeon.population 0", "xmas.enabled false" };
 
         // the game keeps every animal in this folder, next to the human NPCs
         private static bool IsAnimal(BaseEntity entity) =>
