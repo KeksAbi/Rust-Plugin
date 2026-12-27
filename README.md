@@ -98,6 +98,8 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - `/base backup`: copies of your build island, made by themselves (every few minutes with changes, on leaving, on a lost
   connection, before `/clear`), the last 8. `/base backup 1` puts one back into your bases, `/base backup now` makes one.
   A crash while saving cannot break the base file; copies from up to 24 different hours are in `data/BaseManager_History`
+- `/bgrade hammer` (on/off): look at a part with your hammer, left click = one grade up, right click = one down (30 m), symmetric twins too. Skin: the one
+  picked in the menu for that grade, else the one most parts of that grade in the building have
 - `/bgrade all <1-4|grade|skin> [force]`: your own parts within 100 m become this grade or skin (`2`, `brutalist`, `scrap king`).
   Without `force` better grades stay, with it everything changes
 - Build menu (`/menu`; on a build island always middle mouse, elsewhere middle mouse with hammer/building plan if switched on): auto-upgrade grade and skin, rotational

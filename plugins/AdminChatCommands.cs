@@ -305,6 +305,7 @@ namespace Oxide.Plugins
                 "Map marker", "teleport there" },
             new[] { "build", "Build",
                 "/menu", "build menu (middle-click with hammer/plan if switched on there)",
+                "/bgrade hammer", "on/off: hammer left click = one grade up, right click = one down, with your skins",
                 "/bgrade all 1-4|skin [force]", "your parts within 100 m to this grade, force = better ones too",
                 "/showtc", "building blocked zones as spheres, hammer on a tool cupboard: only its building stays visible",
                 "Hammer + R", "remove the piece in front of you",
@@ -1084,6 +1085,14 @@ namespace Oxide.Plugins
                 var held = player.GetActiveItem();
                 if (held != null && held.info.shortname == "hammer") { Honeycomb(player); return; }
             }
+            bool up = input.WasJustPressed(BUTTON.FIRE_PRIMARY), down = input.WasJustPressed(BUTTON.FIRE_SECONDARY);
+            if (up || down)
+            {
+                // not while the hammer does something else: picking a pattern, kept foundations, the named ones of /easybox and /easylocker
+                BuildState mine;
+                var held = _build.TryGetValue(player.userID, out mine) && mine.GradeHammer && mine.Pick == null && !_keep.ContainsKey(player.userID) && HasBuffs(player) ? player.GetActiveItem() : null;
+                if (held != null && held.info.shortname == "hammer" && string.IsNullOrEmpty(held.name)) { GradeClick(player, up ? 1 : -1); return; }
+            }
             bool reload = input.WasJustPressed(BUTTON.RELOAD);
             bool middle = input.WasJustPressed(BUTTON.FIRE_THIRD);
             if ((!reload && !middle) || !HasBuffs(player)) return;
@@ -1369,6 +1378,8 @@ namespace Oxide.Plugins
         {
             public int GradeType = -1;      // BuildingGrade.Enum as int, -1 = no auto-upgrade
             public ulong SkinId;
+            public Dictionary<int, ulong> Skins = new Dictionary<int, ulong>();   // grade -> skin last picked for it
+            public bool GradeHammer;        // /bgrade hammer: left click one grade up, right click one down
             public bool HasCenter;
             public float CenterX, CenterY, CenterZ;
             public string CenterInfo = "";
@@ -1466,7 +1477,73 @@ namespace Oxide.Plugins
         private void CmdBgrade(BasePlayer player, string command, string[] args)
         {
             if (args.Length > 0 && args[0].ToLowerInvariant() == "all") GradeAll(player, args.Skip(1).ToList());
+            else if (args.Length > 0 && args[0].ToLowerInvariant() == "hammer") ToggleGradeHammer(player);
             else CmdMenu(player, command, args);
+        }
+
+        // ---------- /bgrade hammer: left click one grade up, right click one down ----------
+
+        private void ToggleGradeHammer(BasePlayer player)
+        {
+            if (!IsBuffAllowed(player)) return;
+            var state = StateOf(player);
+            state.GradeHammer = !state.GradeHammer;
+            SaveBuildStates();
+            SendReply(player, state.GradeHammer
+                ? "<color=#40ff40>Grade hammer on.</color> Look at a part with your hammer: <color=#ffd966>left click</color> one grade up, <color=#ffd966>right click</color> one grade down, with your skins and symmetry. Off: /bgrade hammer"
+                : "Grade hammer off.");
+        }
+
+        private void GradeClick(BasePlayer player, int step)
+        {
+            RaycastHit hit;
+            if (!Physics.Raycast(player.eyes.HeadRay(), out hit, HammerRemoveRange, _removeMask, QueryTriggerInteraction.Ignore)) return;
+            var block = hit.GetEntity() as BuildingBlock;
+            if (block == null || block.IsDestroyed) return;
+            if (BaseManager?.Call("HiddenFor", player, block) is true) { UiKit.Toast(player, "A part hidden by /showtc is in the way", "circle-alert", UiKit.Warn); return; }
+            var state = StateOf(player);
+            var changed = StepGrade(player, block, step, state);
+            if (changed.Count == 0) { UiKit.Toast(player, step > 0 ? "Already the highest grade" : "Already the lowest grade"); return; }
+            string name = block.grade == BuildingGrade.Enum.Twigs ? "Twig" : block.grade == BuildingGrade.Enum.TopTier ? "HQM" : block.grade.ToString();
+            var look = block.skinID != 0 && _skins.ContainsKey(block.grade) ? _skins[block.grade].FirstOrDefault(o => o.Skin == block.skinID) : null;
+            UiKit.Toast(player, name + (look != null ? " · " + GradeName(look) : "") + (changed.Count > 1 ? "  (+" + (changed.Count - 1) + " symmetric)" : ""), "circle-check", UiKit.Success);
+            foreach (var building in changed.GroupBy(b => b.buildingID)) BaseManager?.Call("OnStructureUpgrade", building.First(), player);
+        }
+
+        // the next grade this part has, in the player's skin; its symmetric twins get the same look
+        private List<BuildingBlock> StepGrade(BasePlayer player, BuildingBlock block, int step, BuildState state)
+        {
+            var changed = new List<BuildingBlock>();
+            if (_grades.Count == 0) LoadGradeOptions();
+            if (block.blockDefinition == null) return changed;
+            int grade = (int)block.grade + step;
+            while (grade >= (int)BuildingGrade.Enum.Twigs && grade <= (int)BuildingGrade.Enum.TopTier && block.blockDefinition.GetGrade((BuildingGrade.Enum)grade, 0) == null) grade += step;
+            if (grade < (int)BuildingGrade.Enum.Twigs || grade > (int)BuildingGrade.Enum.TopTier) return changed;
+            ulong skin = SkinFor(block, (BuildingGrade.Enum)grade, state);
+            uint colour = skin != 0 ? ResolveColour(player, block, state, skin) : 0;
+            changed.Add(block);
+            changed.AddRange(SymmetricTwins(block, state).Where(t => t != null && !t.IsDestroyed));
+            foreach (var b in changed)
+            {
+                ChangeGrade(b, (BuildingGrade.Enum)grade, skin, colour > 0 ? (uint?)colour : null);
+                b.SetHealthToMax();
+                b.SendNetworkUpdate();
+            }
+            return changed;
+        }
+
+        // the skin picked in the menu for this grade, else the one most parts of this grade in the building have
+        private static ulong SkinFor(BuildingBlock block, BuildingGrade.Enum grade, BuildState state)
+        {
+            ulong skin = 0;
+            if (state.GradeType == (int)grade && state.SkinId != 0) skin = state.SkinId;
+            else if (!state.Skins.TryGetValue((int)grade, out skin))
+            {
+                var building = block.GetBuilding();
+                var most = building == null ? null : building.buildingBlocks.Where(b => b != null && b != block && !b.IsDestroyed && b.grade == grade).GroupBy(b => b.skinID).OrderByDescending(g => g.Count()).FirstOrDefault();
+                skin = most != null ? most.Key : 0;
+            }
+            return skin != 0 && block.blockDefinition.GetGrade(grade, skin) != null ? skin : 0;
         }
 
         private const float GradeAllRadius = 100f;    // metres
@@ -1778,7 +1855,7 @@ namespace Oxide.Plugins
             var selected = SelectedGrade(state);
             ulong skin;
             if (selected == null || !ulong.TryParse(arg.GetString(0, ""), out skin)) return;
-            foreach (var option in _skins[selected.Grade]) if (option.Skin == skin) state.SkinId = skin;
+            foreach (var option in _skins[selected.Grade]) if (option.Skin == skin) state.SkinId = state.Skins[(int)selected.Grade] = skin;
             ShowMenu(player);
         }
 
@@ -2454,6 +2531,21 @@ namespace Oxide.Plugins
                 if (walls != 12 || roofs != 3 || twins != 2 || all().GroupBy(b => b.buildingID).Count() != 3 || all().GroupBy(b => b.buildingID).Any(g => g.Count() != 6))
                     problems.Add("honeycomb: " + walls + " walls, " + roofs + " ceilings, " + twins + " twins, buildings " + string.Join(" ", all().GroupBy(b => b.buildingID).Select(g => g.Count())));
                 foreach (var b in all()) if (!IsFoundation(b)) b.Kill();
+                // grade hammer: up and down with the twins, in the menu's skin, else in the one of the building
+                if (_grades.Count == 0) LoadGradeOptions();
+                state.ContainerColour = 1;
+                var stone = _skins[BuildingGrade.Enum.Stone].Last();
+                var metal = _skins[BuildingGrade.Enum.Metal].Last();
+                var mate = found(18f);
+                ChangeGrade(mate, BuildingGrade.Enum.Stone, stone.Skin, null);
+                state.Skins[(int)BuildingGrade.Enum.Metal] = metal.Skin;
+                System.Func<string> look = () => (int)source.grade + "/" + source.skinID;
+                var seen = new List<string>();
+                int count = 0;
+                foreach (int step in new[] { 1, 1, 1, 1, 1, -1, -1, -1, -1, -1 }) { count += StepGrade(null, source, step, state).Count; seen.Add(look()); }
+                string want = "1/0 2/" + stone.Skin + " 3/" + metal.Skin + " 4/0 4/0 3/" + metal.Skin + " 2/" + stone.Skin + " 1/0 0/0 0/0";
+                if (string.Join(" ", seen) != want || count != 24) problems.Add("grade hammer: " + string.Join(" ", seen) + " instead of " + want + ", " + count + " changes");
+                mate.Kill();
                 var next = found(18f);
                 for (int k = 1; k < 3; k++) SpawnCopy(next, at, 120f * k, id, 0, new List<Vector3>());
                 if (all().Count != 6 || all().GroupBy(b => b.buildingID).Any(g => g.Count() != 2) || next.buildingID != source.buildingID) problems.Add("grown arms: " + string.Join(" ", all().GroupBy(b => b.buildingID).Select(g => g.Count())) + " instead of 2 2 2");
