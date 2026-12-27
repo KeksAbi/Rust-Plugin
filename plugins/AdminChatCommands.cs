@@ -320,7 +320,7 @@ namespace Oxide.Plugins
                 "/phase save [name] | 0 | back", "save the phase, preview phase 0, your base again",
                 "/base new | name | auto", "another base, rename, autosave",
                 "/base register | /refill", "remember what is in the boxes, fill them again",
-                "/raise 0.5 | -0.5 | max", "your whole base on the build island up or down, as it stands",
+                "/raise 0.1 | -0.1 | max", "your whole base on the build island up or down, as it stands",
                 "/base backup [1 | now]", "copies of your island made by themselves, bring one back",
                 "/easylocker save | get name", "hotbar and armor as a kit, hammer fills a locker row per hit",
                 "/easybox save | get name", "hammer saves a box, hammer fills others with it",
@@ -1668,7 +1668,7 @@ namespace Oxide.Plugins
 
         private void DrawTools(UiKit.Ui ui, BuildState state, bool tabs = false)
         {
-            if (tabs) ui.Segments(ui.Root, 692, 19, 280, 34, new[] { new[] { "tools", "Tools" }, new[] { "phases", "Phases" }, new[] { "bases", "Bases" } }, "tools", "base.ui tab");
+            if (tabs) ui.Segments(ui.Root, 620, 19, 352, 34, new[] { new[] { "tools", "Tools" }, new[] { "phases", "Phases" }, new[] { "checklist", "Checklist" }, new[] { "bases", "Bases" } }, "tools", "base.ui tab");
             ui.Header("Building tools", "Apply to everything you build from now on.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
             DrawGradeCard(ui, ui.Card(ui.Root, 28, 76, 464, 356), state);
             DrawSymmetryCard(ui, ui.Card(ui.Root, 508, 76, 464, 356), state);

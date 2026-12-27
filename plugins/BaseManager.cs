@@ -501,6 +501,7 @@ namespace Oxide.Plugins
                 case "": case "menu": OpenMain(player, null); break;
                 case "help": Usage(player); break;
                 case "phases": OpenPhases(player); break;
+                case "checklist": OpenChecklist(player); break;
                 case "new": NewDraft(player); break;
                 case "name": Rename(player, SessionOf(player)?.Base, a1); break;
                 case "auto": ToggleAutosave(player); break;
@@ -2013,6 +2014,7 @@ namespace Oxide.Plugins
         {
             var st = Replay(b, p.End);
             var byEnt = b.Ents.ToDictionary(x => x.Id);
+            var cost = new Dictionary<string, float>();
             foreach (var pair in st)
             {
                 Ent ent;
@@ -2023,38 +2025,66 @@ namespace Oxide.Plugins
                 if (con != null)
                 {
                     p.Blocks++;
-                    var twig = con.GetGrade(BuildingGrade.Enum.Twigs, 0);
-                    if (twig != null) AddCost(p.Cost, twig.CostToBuild());
-                    if (pair.Value.Grade > 0)
-                    {
-                        var grade = con.GetGrade((BuildingGrade.Enum)pair.Value.Grade, pair.Value.Skin);
-                        if (grade != null) AddCost(p.Cost, grade.CostToBuild());
-                    }
+                    AddBlock(cost, con, pair.Value.Grade, pair.Value.Skin);
                     continue;
                 }
                 if (ent.Prefab.Contains("cupboard.tool")) p.Tcs++;
                 ItemDefinition def;
                 if (!_deployItem.TryGetValue(pid, out def)) continue;
                 p.Deployables++;
-                var bp = ItemManager.FindBlueprint(def);
-                if (bp != null) AddCost(p.Cost, bp.ingredients);
+                AddRecipe(cost, def, 1f);
             }
+            foreach (var pair in cost) p.Cost[pair.Key] = Mathf.CeilToInt(pair.Value - 0.01f);
             if (world == null) return;
             foreach (var e in world)
             {
                 var tc = e as BuildingPrivlidge;
                 if (tc == null || tc.IsDestroyed) continue;
-                var list = new List<ItemAmount>();
-                tc.CalculateUpkeepCostAmounts(list);
-                var building = tc.GetBuilding();
-                if (list.Count == 0 && building != null)
-                {
-                    // the server's cached upkeep is still empty right after building: add it up per part
-                    float parts = tc.CalculateUpkeepCostFraction(false), doors = tc.CalculateUpkeepCostFraction(true);
-                    foreach (var d in building.decayEntities) d.CalculateUpkeepCostAmounts(list, tc.GetEntityUpkeepMultiplier(d, parts, doors));
-                }
-                AddCost(p.Upkeep, list);
+                AddCost(p.Upkeep, UpkeepOf(tc));
             }
+        }
+
+        // per day
+        private static List<ItemAmount> UpkeepOf(BuildingPrivlidge tc)
+        {
+            var list = new List<ItemAmount>();
+            tc.CalculateUpkeepCostAmounts(list);
+            var building = tc.GetBuilding();
+            if (list.Count == 0 && building != null)
+            {
+                // the server's cached upkeep is still empty right after building: add it up per part
+                float parts = tc.CalculateUpkeepCostFraction(false), doors = tc.CalculateUpkeepCostFraction(true);
+                foreach (var d in building.decayEntities) d.CalculateUpkeepCostAmounts(list, tc.GetEntityUpkeepMultiplier(d, parts, doors));
+            }
+            return list;
+        }
+
+        // twig first, then the upgrade
+        private static void AddBlock(Dictionary<string, float> into, Construction con, int grade, ulong skin)
+        {
+            var twig = con.GetGrade(BuildingGrade.Enum.Twigs, 0);
+            var up = grade > 0 ? con.GetGrade((BuildingGrade.Enum)grade, skin) : null;
+            foreach (var g in new[] { twig, up }) if (g != null) foreach (var a in g.CostToBuild()) AddTo(into, a.itemDef.shortname, a.amount);
+        }
+
+        // what one item costs to craft (external walls come in threes); placeable ingredients like the ladder of a hatch count as their own ingredients
+        private static void AddRecipe(Dictionary<string, float> into, ItemDefinition def, float times)
+        {
+            var bp = ItemManager.FindBlueprint(def);
+            if (bp == null) return;
+            foreach (var a in bp.ingredients)
+            {
+                float amount = a.amount * times / Mathf.Max(1, bp.amountToCreate);
+                if (a.itemDef.GetComponent<ItemModDeployable>() != null && ItemManager.FindBlueprint(a.itemDef) != null) AddRecipe(into, a.itemDef, amount);
+                else AddTo(into, a.itemDef.shortname, amount);
+            }
+        }
+
+        private static void AddTo(Dictionary<string, float> into, string key, float amount)
+        {
+            float had;
+            into.TryGetValue(key, out had);
+            into[key] = had + amount;
         }
 
         private static void AddCost(Dictionary<string, int> into, IEnumerable<ItemAmount> list)
@@ -2613,6 +2643,7 @@ namespace Oxide.Plugins
 
         // ---------- /raise: everything on the build island up or down, as it stands ----------
 
+        private readonly Dictionary<ulong, float> _raised = new Dictionary<ulong, float>();   // time of the last backup before a /raise
         private const float FoundationReach = 2.9f;   // the game connects new foundations while the ground is at most 3 m under their top
 
         [ChatCommand("raise")]
@@ -2638,7 +2669,7 @@ namespace Oxide.Plugins
             else if (word == "min") dy = -down;
             else if (!float.TryParse(word, System.Globalization.NumberStyles.Float, inv, out dy) || float.IsNaN(dy) || dy == 0f)
             {
-                SendReply(player, "<color=#ffd966>/raise 0.5</color>  the whole base half a metre up  ·  <color=#ffd966>/raise -0.5</color>  down  ·  <color=#ffd966>/raise max</color>\n" + range);
+                SendReply(player, "<color=#ffd966>/raise 0.1</color>  the whole base 10 cm up, any number from 0.01  ·  <color=#ffd966>/raise -0.1</color>  down  ·  <color=#ffd966>/raise max</color>\n" + range);
                 return;
             }
             float wanted = dy;
@@ -2650,7 +2681,13 @@ namespace Oxide.Plugins
                 SendReply(player, "A preview or a load is still running here. End it first (/phase back, or \"Build all\" and \"Real look\" in the build menu).");
                 return;
             }
-            BackupIsland(player, "before /raise");
+            // small steps one after the other share one backup, or they would push the older ones out
+            float last;
+            if (!_raised.TryGetValue(player.userID, out last) || Time.realtimeSinceStartup - last > 600f)
+            {
+                BackupIsland(player, "before /raise");
+                _raised[player.userID] = Time.realtimeSinceStartup;
+            }
             foreach (var other in BasePlayer.activePlayerList) if (OnPlot(other.transform.position, p, p.w)) EndZones(other.userID);     // hidden parts come back first
             Raise(parts, dy);
             foreach (var other in BasePlayer.activePlayerList.ToList())
@@ -2786,6 +2823,17 @@ namespace Oxide.Plugins
                 if (!blocked(high + 1f) || blocked(high + 1.75f)) problems.Add("the building blocked zone did not go along (ended at " + high + ")");
                 var again = SavePhase(bot, s, "b", false, true);
                 if (again != Saved.NoChanges) problems.Add("the recording sees changes: " + again);
+                was = parts.Concat(new[] { padlock }).ToDictionary(e => e, e => e.transform.position);
+                Raise(parts, 0.01f);
+                if (was.Any(x => Mathf.Abs(x.Key.transform.position.y - x.Value.y - 0.01f) > 0.001f)) problems.Add("a step of 1 cm is not exact");
+                Raise(parts, -0.01f);
+                var tally = Count(parts.Concat(new[] { padlock }));
+                int doors;
+                if (tally.Parts != 3 || tally.Count.Count != 3 || !tally.Count.TryGetValue("lock.code", out doors) || doors != 1 || !tally.Count.ContainsKey("cupboard.tool") || !tally.Count.ContainsKey("box.wooden.large")) problems.Add("checklist counts " + tally.Parts + " parts, " + string.Join(", ", tally.Count.Select(x => x.Value + " " + x.Key)));
+                if (tally.Deploy["wood"] != 1250f || tally.Deploy["metal.fragments"] != 150f || tally.Build.Count == 0 || tally.Upkeep.Count == 0) problems.Add("checklist cost " + string.Join(", ", tally.Deploy.Select(x => x.Value + " " + x.Key)) + ", upkeep " + tally.Upkeep.Count);
+                var three = new Dictionary<string, float>();
+                AddRecipe(three, ItemManager.FindItemDefinition("wall.external.high.stone"), 3f);
+                if (Mathf.Abs(three["stones"] - 4000f) > 0.1f) problems.Add("three external walls cost " + three["stones"]);
                 float up, down;
                 RaiseRange(parts.Select(e => e as BuildingBlock).Where(IsFoundation), p => at.y + 1.5f - 0.94f, out up, out down);
                 if (Mathf.Abs(up - 1.96f) > 0.01f || Mathf.Abs(down - 0.89f) > 0.01f) problems.Add("range " + up + " up, " + down + " down");
@@ -4122,7 +4170,7 @@ namespace Oxide.Plugins
         private const string PhasesPage = "phases";
 
         private static void Tabs(UiKit.Ui ui, float x, string on) =>
-            ui.Segments(ui.Root, x, 19, 280, 34, new[] { new[] { "tools", "Tools" }, new[] { "phases", "Phases" }, new[] { "bases", "Bases" } }, on, "base.ui tab");
+            ui.Segments(ui.Root, x, 19, 352, 34, new[] { new[] { "tools", "Tools" }, new[] { "phases", "Phases" }, new[] { "checklist", "Checklist" }, new[] { "bases", "Bases" } }, on, "base.ui tab");
 
         private void OpenPhases(BasePlayer player)
         {
@@ -4142,7 +4190,7 @@ namespace Oxide.Plugins
             bool preview = job != null && job.Restore, on = s != null && s.Tracking;
             int running = b == null ? 0 : Running(b);
             ui.Header("Phases", b == null ? "No base is being recorded" : b.Name + (b.Finished ? ", finished" : ", phase " + running + (on ? " is being recorded" : " is on hold")), UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            Tabs(ui, 692, "phases");
+            Tabs(ui, 620, "phases");
 
             string card = ui.Card(ui.Root, 28, 76, 464, 438);
             ui.Panel(card, 20, 22, 10, 10, on ? UiKit.Pvp : UiKit.Alpha(UiKit.White, 0.3f), 5);
@@ -4252,6 +4300,128 @@ namespace Oxide.Plugins
             DrawPhasesPage(player);
         }
 
+        // ---------- checklist: what stands here, what it costs, what is missing ----------
+
+        private class Tally
+        {
+            public int Parts;
+            public Dictionary<string, float> Build = new Dictionary<string, float>(), Deploy = new Dictionary<string, float>(), Upkeep = new Dictionary<string, float>();
+            public Dictionary<string, int> Count = new Dictionary<string, int>();     // item -> how many; skins count as the normal item
+        }
+
+        // always listed, a missing one with a red 0; everything else only when it is there
+        private static readonly string[][] Important =
+        {
+            new[] { "cupboard.tool", "Tool cupboard" }, new[] { "autoturret", "Auto turret" }, new[] { "samsite", "SAM site" },
+            new[] { "workbench2", "Workbench 2" }, new[] { "workbench3", "Workbench 3" }, new[] { "guntrap", "Shotgun trap" },
+            new[] { "box.wooden.large", "Large box" }, new[] { "locker", "Locker" }, new[] { "flameturret", "Flame turret" },
+            new[] { "bed", "Bed" }, new[] { "sleepingbag", "Sleeping bag" }, new[] { "vending.machine", "Vending machine" },
+            new[] { "furnace", "Furnace" }, new[] { "electric.furnace", "Electric furnace" }, new[] { "furnace.large", "Large furnace" },
+            new[] { "small.oil.refinery", "Oil refinery" }, new[] { "box.repair.bench", "Repair bench" }, new[] { "research.table", "Research table" },
+            new[] { "mixingtable", "Mixing table" }, new[] { "electric.battery.rechargable.large", "Large battery" }, new[] { "generator.wind.scrap", "Wind turbine" },
+            new[] { "wall.frame.garagedoor", "Garage door" }, new[] { "door.hinged.toptier", "Armored door" }, new[] { "lock.code", "Code lock" },
+        };
+
+        private Tally Count(IEnumerable<BaseEntity> parts)
+        {
+            var t = new Tally();
+            foreach (var e in parts)
+            {
+                var block = e as BuildingBlock;
+                if (block != null)
+                {
+                    t.Parts++;
+                    if (block.blockDefinition != null) AddBlock(t.Build, block.blockDefinition, (int)block.grade, block.skinID);
+                    continue;
+                }
+                if (e is BuildingPrivlidge) foreach (var a in UpkeepOf((BuildingPrivlidge)e)) if (a != null && a.itemDef != null) AddTo(t.Upkeep, a.itemDef.shortname, a.amount);
+                ItemDefinition def;
+                if (!_deployItem.TryGetValue(e.prefabID, out def)) continue;
+                AddRecipe(t.Deploy, def, 1f);
+                string key = (def.isRedirectOf ?? def).shortname;
+                int had;
+                t.Count.TryGetValue(key, out had);
+                t.Count[key] = had + 1;
+            }
+            return t;
+        }
+
+        private const float ChecklistRadius = 60f;    // metres, away from the build islands
+
+        // on a build island everything on it, elsewhere what the team owns around the player
+        private void OpenChecklist(BasePlayer player)
+        {
+            var plot = Lobby?.Call("BuildPlot", player);
+            bool island = plot is Vector4;
+            var p = island ? (Vector4)plot : Vector4.zero;
+            var team = TeamOf(player.userID);
+            var here = player.transform.position;
+            var parts = new List<BaseEntity>();
+            foreach (var n in BaseNetworkable.serverEntities)
+            {
+                var e = n as BaseEntity;
+                if (e == null || e.OwnerID == 0) continue;
+                if (island ? !OnPlot(e.transform.position, p, p.w) : !team.Contains(e.OwnerID) || Vector3.Distance(e.transform.position, here) > ChecklistRadius) continue;
+                if (Savable(e)) parts.Add(e);
+            }
+            var tally = Count(parts);
+            UiKit.Show(player, "checklist", "play", ui => DrawChecklist(ui, tally, island ? "Everything on this build island" : "Everything of your team within " + ChecklistRadius + " m"));
+        }
+
+        private static void DrawChecklist(UiKit.Ui ui, Tally t, string where)
+        {
+            ui.Header("Checklist", where, UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
+            Tabs(ui, 620, "checklist");
+            string card = ui.Card(ui.Root, 28, 76, 336, 438);
+            float y = 12f;
+            Costs(ui, card, ref y, "Build cost", t.Parts + " parts", t.Build, 6);
+            Costs(ui, card, ref y, "Upkeep per day", null, t.Upkeep, 6);
+            Costs(ui, card, ref y, "Deployables", "metal, components, rest", t.Deploy, 21);
+
+            string right = ui.Card(ui.Root, 380, 76, 592, 438);
+            ui.Text(right, 20, 13, 200, 28, "Deployables", 18, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
+            int missing = Important.Count(i => !t.Count.ContainsKey(i[0]));
+            ui.Text(right, 272, 13, 300, 28, t.Count.Values.Sum() + " placed  ·  " + (missing == 0 ? "nothing missing" : missing + " important ones missing"), 12, ui.T.Muted, TextAnchor.MiddleRight);
+            var known = new HashSet<string>(Important.Select(i => i[0]));
+            var rows = Important.ToList();
+            rows.AddRange(t.Count.Where(c => !known.Contains(c.Key)).OrderByDescending(c => c.Value).Select(c => new[] { c.Key, ItemManager.FindItemDefinition(c.Key)?.displayName.english ?? c.Key }));
+            const float w = 181f, h = 40f;
+            string list = ui.Scroll(396, 122, 568, 380, (rows.Count + 2) / 3 * h - 5f);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                int count;
+                t.Count.TryGetValue(rows[i][0], out count);
+                string row = ui.Panel(list, i % 3 * (w + 5f), i / 3 * h, w, h - 5f, ui.T.Fill, 10), name = rows[i][1];
+                if (UiKit.Ui.Width(name, 12) > 100f)
+                {
+                    while (UiKit.Ui.Width(name, 12) > 84f) name = name.Substring(0, name.Length - 1);
+                    name = name.TrimEnd() + "…";
+                }
+                ui.Item(row, rows[i][0], 6, 5, 25);
+                ui.Text(row, 36, 0, 108, h - 5f, name, 12, count > 0 ? ui.T.Text : ui.T.Muted);
+                ui.Text(row, 137, 0, 34, h - 5f, count.ToString(), 15, count > 0 ? ui.T.Text : UiKit.Pvp, TextAnchor.MiddleRight, UiKit.Strong);
+            }
+        }
+
+        // a title and one icon with its amount per material, three in a row
+        private static void Costs(UiKit.Ui ui, string card, ref float y, string title, string note, Dictionary<string, float> cost, int max)
+        {
+            ui.Text(card, 18, y, 180, 22, title, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            if (note != null) ui.Text(card, 158, y, 160, 22, note, 11, ui.T.Muted, TextAnchor.MiddleRight);
+            y += 25f;
+            Func<string, int> rank = key => key.StartsWith("metal.") ? 0 : ItemManager.FindItemDefinition(key)?.category == ItemCategory.Component ? 1 : 2;
+            var list = cost.Where(c => c.Value > 0.01f).OrderBy(c => max > 6 ? rank(c.Key) : 0).ThenByDescending(c => c.Value).ToList();
+            if (list.Count == 0) ui.Text(card, 18, y, 300, 24, "None", 13, ui.T.Muted);
+            for (int i = 0; i < Mathf.Min(list.Count, max); i++)
+            {
+                float x = 18f + i % 3 * 102f, at = y + i / 3 * 30f;
+                if (i == max - 1 && list.Count > max) { ui.Text(card, x, at, 98, 26, "+" + (list.Count - i) + " more", 12, ui.T.Muted); break; }
+                ui.Item(card, list[i].Key, x, at + 1, 24);
+                ui.Text(card, x + 29, at, 72, 26, Mathf.CeilToInt(list[i].Value - 0.01f).ToString("N0", System.Globalization.CultureInfo.InvariantCulture), 13, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            }
+            y += Mathf.Max(1, (Mathf.Min(list.Count, max) + 2) / 3) * 30f + 10f;
+        }
+
         // ---------- main menu: /base ----------
 
         private const string BasesPage = "bases";
@@ -4322,7 +4492,7 @@ namespace Oxide.Plugins
         private void DrawBases(UiKit.Ui ui, BasePlayer player, List<BaseSave> list, UiState state)
         {
             ui.Header("Saved bases", (list.Count == 1 ? "1 base" : list.Count + " bases") + ", costs and raid calculator", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            Tabs(ui, 540, "bases");
+            Tabs(ui, 468, "bases");
             var sel = list.FirstOrDefault(b => b.Name == state.Base);
             if (sel == null)
             {
@@ -4570,6 +4740,7 @@ namespace Oxide.Plugins
                 case "open": OpenMain(player, null); break;
                 case "tab":
                     if (action == "phases") OpenPhases(player);
+                    else if (action == "checklist") OpenChecklist(player);
                     else if (action == "tools") AdminChatCommands?.Call("ShowMenu", player);
                     else OpenMain(player, SessionOf(player)?.Base.Name);
                     break;
@@ -5596,6 +5767,15 @@ namespace Oxide.Plugins
             var state = new UiState();
             UiKit.Show(bot, BasesPage, "play", ui => DrawBases(ui, bot, new List<BaseSave>(), state));
             snap("bases-empty");
+            var tally = new Tally { Parts = 684 };
+            UiKit.Show(bot, "checklist", "play", ui => DrawChecklist(ui, tally, "Everything on this build island"));
+            snap("checklist-empty");
+            foreach (var x in new[] { "wood", "stones", "metal.fragments", "metal.refined" }) tally.Upkeep[x] = (tally.Build[x] = 123456f) / 9f;
+            int made = 0;
+            foreach (var def in _deployItem.Values.Where(d => d.isRedirectOf == null && ItemManager.FindBlueprint(d) != null).OrderBy(d => d.shortname))
+                if (++made % 4 == 0) { tally.Count[def.shortname] = made; AddRecipe(tally.Deploy, def, made); }
+            UiKit.Show(bot, "checklist", "play", ui => DrawChecklist(ui, tally, "Everything on this build island"));
+            snap("checklist");
             var sample = (Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<BaseSave>>>("UiKit_SampleBases") ?? new Dictionary<ulong, List<BaseSave>>()).Values.FirstOrDefault(l => l.Any(b => b.Phases.Count > 0));
             if (sample == null) return;
             var big = sample.OrderByDescending(b => b.Phases.Count).First();
