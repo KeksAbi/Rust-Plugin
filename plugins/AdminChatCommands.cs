@@ -1131,7 +1131,7 @@ namespace Oxide.Plugins
             foreach (var spot in WallSpots(block))
                 if (!BlockNear(spot.Key, 0.6f, "wall") && Place(WallPrefab, spot.Key, spot.Value, block, ownerId, colour) != null) walls++;
             var top = block.transform.position + block.transform.up * 3f;
-            roof = !BlockNear(top, 0.6f, "floor") && Place(floorPrefab, top, block.transform.rotation, block, ownerId, colour) != null;
+            roof = !FloorOver(block) && Place(floorPrefab, top, block.transform.rotation, block, ownerId, colour) != null;
             return walls;
         }
 
@@ -1150,8 +1150,8 @@ namespace Oxide.Plugins
                 if (!female.female || !female.socketName.Replace('\u2013', '-').Contains("wall-female")) continue;
                 var rot = block.transform.rotation * female.rotation * Quaternion.Inverse(male.rotation);
                 var pos = block.transform.position + block.transform.rotation * female.position - rot * male.position;
-                // the sockets do not agree on a facing: a wall's front goes outside, so its soft side is inside
-                if (Vector3.Dot(rot * Vector3.forward, pos - block.CenterPoint()) < 0f)
+                // the sockets do not agree on a facing: a wall's hard side is its right (forward runs along it) and goes outside
+                if (Vector3.Dot(rot * Vector3.right, pos - Middle(block)) < 0f)
                 {
                     rot = Quaternion.AngleAxis(180f, Vector3.up) * rot;
                     pos = block.transform.position + block.transform.rotation * female.position - rot * male.position;
@@ -1159,6 +1159,17 @@ namespace Oxide.Plugins
                 spots.Add(new KeyValuePair<Vector3, Quaternion>(pos, rot));
             }
             return spots;
+        }
+
+        // middle of the footprint; triangles have their pivot in the middle of one edge, which the neighbour shares
+        private static Vector3 Middle(BaseEntity e) => e.transform.position + (e.ShortPrefabName.Contains("triangle") ? e.transform.forward * 0.866f : Vector3.zero);
+
+        private static bool FloorOver(BuildingBlock block)
+        {
+            var at = Middle(block) + block.transform.up * 3f;
+            var found = new List<BuildingBlock>();
+            Vis.Entities(at, 0.6f, found, LayerMask.GetMask("Construction"));
+            return found.Any(b => b != null && !b.IsDestroyed && b.ShortPrefabName.StartsWith("floor") && Vector3.Distance(Middle(b), at) < 0.6f);
         }
 
         private static bool BlockNear(Vector3 at, float radius, string kind)
@@ -1197,22 +1208,32 @@ namespace Oxide.Plugins
                 found.Spawn();
                 found.ChangeGradeAndSkin(BuildingGrade.Enum.Stone, 0, false, true);
                 spawned.Add(found);
+                // the neighbour cell is already roofed: its triangle has the same pivot as ours and must not count as our roof
+                if (kind != "foundation")
+                {
+                    var beside = (BuildingBlock)GameManager.server.CreateEntity(FloorAbove[kind], at + Vector3.up * 3f, rot * Quaternion.Euler(0f, 180f, 0f), true);
+                    beside.grounded = true;
+                    beside.Spawn();
+                    beside.AttachToBuilding(found);
+                    spawned.Add(beside);
+                }
                 bool roof, roof2;
                 int walls = HoneycombAt(found, FloorAbove[kind], 0, out roof);
                 int again = HoneycombAt(found, FloorAbove[kind], 0, out roof2);
                 var near = new List<BuildingBlock>();
                 Vis.Entities(at + Vector3.up * 1.5f, 4f, near, LayerMask.GetMask("Construction"));
-                var parts = near.Where(b => b != found).ToList();
+                var parts = near.Where(b => b != found && !spawned.Contains(b)).ToList();
                 spawned.AddRange(parts.Cast<BaseEntity>());
                 var lines = new List<string>();
                 foreach (var w in parts.Where(b => b.ShortPrefabName == "wall"))
                 {
                     var mid = w.transform.position + w.transform.up * 1.5f;   // wall middle, 1.5 m up
                     var flat = found.transform.InverseTransformPoint(w.transform.position);
-                    lines.Add("wall at " + flat.ToString("F2") + " grade " + w.grade + ", up " + w.transform.up.ToString("F2") + ", front " + (Vector3.Dot(w.transform.forward, w.transform.position - found.CenterPoint()) > 0 ? "outside" : "inside"));
+                    lines.Add("wall at " + flat.ToString("F2") + " grade " + w.grade + ", up " + w.transform.up.ToString("F2") + ", front " + (Vector3.Dot(w.transform.right, w.transform.position - Middle(found)) > 0.1f ? "outside" : "INSIDE (wrong)"));
                 }
                 var floor = parts.FirstOrDefault(b => b.ShortPrefabName.StartsWith("floor"));
-                Puts(kind + ": " + walls + " walls, roof " + roof + "; again " + again + " walls, roof " + roof2 + "; floor " + (floor != null ? floor.ShortPrefabName + " at " + found.transform.InverseTransformPoint(floor.transform.position).ToString("F2") + " grade " + floor.grade : "none") + "\n  " + string.Join("\n  ", lines.ToArray()));
+                bool good = walls == (kind == "foundation" ? 4 : 3) && roof && again == 0 && !roof2 && !lines.Any(l => l.Contains("wrong"));
+                Puts((good ? "PASS " : "FAIL ") + kind + ": " + walls + " walls, roof " + roof + "; again " + again + " walls, roof " + roof2 + "; floor " + (floor != null ? floor.ShortPrefabName + " at " + found.transform.InverseTransformPoint(floor.transform.position).ToString("F2") + " grade " + floor.grade : "none") + "\n  " + string.Join("\n  ", lines.ToArray()));
             }
             foreach (var e in spawned) if (e != null && !e.IsDestroyed) e.Kill();
         }
