@@ -554,6 +554,10 @@ namespace Oxide.Plugins
             foreach (var loot in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => (e is DroppedItem || e is DroppedItemContainer) && InLobby(e, LobbyRadius + FenceWidth)).ToList()) loot.Kill();
             foreach (var player in BasePlayer.activePlayerList) Welcome(player);
             foreach (var sleeper in BasePlayer.sleepingPlayerList.ToList()) RemoveBody(sleeper);
+            // saves from before the check in OnPlayerSleepEnded: shopkeepers of the monuments stand in a pile on the lobby spawn
+            var pile = BaseNetworkable.serverEntities.OfType<BasePlayer>().Where(p => p.IsNpc && InLobby(p, 3f)).ToList();
+            foreach (var npc in pile) npc.Kill();
+            if (pile.Count > 0) Puts("Removed " + pile.Count + " shopkeepers from the lobby spawn.");
             timer.Every(2f, ZoneTick);
             timer.Every(0.5f, LobbyFence);
             timer.Every(300f, SaveStats);
@@ -797,7 +801,8 @@ namespace Oxide.Plugins
 
         private void OnPlayerSleepEnded(BasePlayer player)
         {
-            if (_lobbySpawn == null || _roomOf.ContainsKey(player.userID) || !_greeted.Add(player.userID)) return;
+            // the shopkeepers of the monuments wake up too when the server loads a save
+            if (_lobbySpawn == null || !RealPlayer(player) || _roomOf.ContainsKey(player.userID) || !_greeted.Add(player.userID)) return;
             Teleport(player, _lobbySpawn);
             Heal(player);
             GiveLobbyKit(player);
