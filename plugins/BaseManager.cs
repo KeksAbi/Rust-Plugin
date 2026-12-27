@@ -199,6 +199,7 @@ namespace Oxide.Plugins
 
         private void Init()
         {
+            Unsubscribe(nameof(CanNetworkTo));       // asked for every entity and player: only while /showtc is on
             _groundMask = LayerMask.GetMask("Terrain", "World");
             _constructionMask = LayerMask.GetMask("Construction");
             _noBuildMask = Rust.Layers.Mask.Prevent_Building;
@@ -229,6 +230,7 @@ namespace Oxide.Plugins
 
         private void Unload()
         {
+            foreach (var id in _showTc.Keys.ToList()) EndZones(id);
             foreach (var player in BasePlayer.activePlayerList)
             {
                 var preview = JobOf(player);
@@ -397,7 +399,7 @@ namespace Oxide.Plugins
             if (_jobs.TryGetValue(player.userID, out job) && job.Room == 0) { job.XRay = false; XRay(job); } // nothing stays left out; raid rooms: JobTickAll
             _previews.Remove(player.userID);
             _ui.Remove(player.userID);
-            _showTc.Remove(player.userID);
+            EndZones(player.userID);
         }
 
         // old FootprintTester saves become bases with one phase (foundations and TCs, no tracked order)
@@ -5578,43 +5580,181 @@ namespace Oxide.Plugins
 
         private const float ZoneView = 120f, ZoneRedraw = 3f;
         private const int ZoneMax = 8;                                     // nearest cupboards drawn at once
-        private static readonly Color[] ZoneColours = { new Color(0.2f, 1f, 0.2f), new Color(1f, 0.25f, 0.2f), new Color(0.2f, 0.85f, 1f), new Color(1f, 0.9f, 0.1f), new Color(1f, 0.3f, 1f), new Color(1f, 0.55f, 0.1f), Color.white, new Color(0.45f, 0.5f, 1f) };
+        private const string Spheres = "assets/bundled/prefabs/modding/events/twitch/br_sphere";
+        private static readonly string[] ZoneSpheres = { "_green", "_red", "", "_purple" };      // all the colours the game has
+        private static readonly Color[] ZoneColours = { new Color(0.2f, 1f, 0.2f), new Color(1f, 0.25f, 0.2f), new Color(0.3f, 0.7f, 1f), new Color(0.8f, 0.35f, 1f) };
 
         private class Zone
         {
             public ulong Key;                                              // changes with every part built or removed
             public int Colour, Parts;
-            public float Top;
-            public List<Vector3> Ring, Shell, Feet;                        // on the ground; the rings above (only made for a selected one); its foundations
+            public List<Vector3> Ring;                                     // the exact border, on the ground
+            public Vector3 Centre;                                         // the sphere around all of it
+            public float Radius;
         }
 
         private class ZoneViewer
         {
             public float Next;                                             // redraw
             public ulong Tc;                                               // selected with the hammer, 0 = all
+            public List<BaseEntity> Around;                                // what stood here when it was selected; newer parts always stay visible
+            public HashSet<ulong> Hidden = new HashSet<ulong>();           // replaced, never changed: the game reads it from other threads too
+            public Dictionary<ulong, SphereEntity> Spheres = new Dictionary<ulong, SphereEntity>();
         }
 
         private readonly Dictionary<ulong, ZoneViewer> _showTc = new Dictionary<ulong, ZoneViewer>();
         private readonly Dictionary<ulong, Zone> _zones = new Dictionary<ulong, Zone>();    // tool cupboard (net id) -> its zone
+        private readonly Dictionary<ulong, ulong> _sphereOf = new Dictionary<ulong, ulong>();   // sphere (net id) -> who sees it
 
         [ChatCommand("showtc")]
         private void CmdShowTc(BasePlayer player, string command, string[] args)
         {
             if (player == null) return;
-            if (_showTc.Remove(player.userID)) { SendReply(player, "Tool cupboard zones hidden."); return; }
+            if (_showTc.ContainsKey(player.userID)) { EndZones(player.userID); SendReply(player, "Tool cupboard zones hidden, everything visible again."); return; }
             if (!CanUse(player)) { SendReply(player, "Only in a build room, or in a raid room before the raid starts."); return; }
-            _showTc[player.userID] = new ZoneViewer();
-            SendReply(player, "Building blocked zones within " + ZoneView + " m, each tool cupboard in its own color. <color=#ffd966>Hit a tool cupboard with the hammer</color>: only its zone, in 3D, and the foundations that belong to it. Hit it again: all. /showtc hides them.");
+            BeginZones(player.userID);
+            SendReply(player, "A sphere around the building blocked zone of each tool cupboard; the dots on the ground are its exact border.\n<color=#ffd966>Hit a tool cupboard with the hammer</color>: only the building connected to it stays visible. Hit it again: all. /showtc ends it.");
+        }
+
+        private void BeginZones(ulong id)
+        {
+            if (_showTc.Count == 0) Subscribe(nameof(CanNetworkTo));
+            _showTc[id] = new ZoneViewer();
+        }
+
+        private void EndZones(ulong id)
+        {
+            ZoneViewer view;
+            if (!_showTc.TryGetValue(id, out view)) return;
+            KeepSpheres(view, null);
+            HideParts(BasePlayer.FindByID(id), view, new List<BaseEntity>());
+            _showTc.Remove(id);
+            if (_showTc.Count == 0) Unsubscribe(nameof(CanNetworkTo));
+        }
+
+        // Hidden parts stay on the server as they are, only this player's game does not get them. Spheres are only for who asked for them.
+        private object CanNetworkTo(BaseNetworkable entity, BasePlayer player)
+        {
+            if (entity == null || entity.net == null || player == null) return null;
+            ulong id = entity.net.ID.Value, owner;
+            if (entity is SphereEntity) return _sphereOf.TryGetValue(id, out owner) && owner != player.userID ? (object)false : null;
+            ZoneViewer view;
+            return _showTc.TryGetValue(player.userID, out view) && view.Hidden.Contains(id) ? (object)false : null;
+        }
+
+        // for tools that aim on the server (R with the hammer): nobody may remove what he cannot see
+        private bool HiddenFor(BasePlayer player, BaseEntity entity)
+        {
+            ZoneViewer view;
+            return entity != null && entity.net != null && _showTc.TryGetValue(player.userID, out view) && view.Hidden.Contains(entity.net.ID.Value);
         }
 
         private void SelectZone(BasePlayer player, BuildingPrivlidge tc)
         {
             ZoneViewer view;
             if (tc == null || tc.net == null || !_showTc.TryGetValue(player.userID, out view)) return;
-            view.Tc = view.Tc == tc.net.ID.Value ? 0 : tc.net.ID.Value;
             view.Next = 0f;
-            var building = tc.GetBuilding();
-            SendReply(player, view.Tc == 0 ? "All zones." : "Only this tool cupboard: " + (building != null ? building.buildingBlocks.Count : 0) + " connected parts. Hit it again for all.");
+            if (view.Tc == tc.net.ID.Value)
+            {
+                view.Tc = 0;
+                HideParts(player, view, new List<BaseEntity>());
+                SendReply(player, "Everything visible again.");
+                return;
+            }
+            view.Tc = tc.net.ID.Value;
+            view.Around = PartsAround(tc.transform.position);
+            var others = Others(tc, view.Around);
+            HideParts(player, view, others);
+            SendReply(player, "Only what is connected to this tool cupboard: " + (view.Around.Count - others.Count) + " parts. " + others.Count + " others are hidden for you, nothing was removed. Hit it again for all.");
+        }
+
+        private static List<BaseEntity> PartsAround(Vector3 at)
+        {
+            var list = new List<BaseEntity>();
+            foreach (var n in BaseNetworkable.serverEntities)
+            {
+                var e = n as BaseEntity;
+                if (e != null && e.OwnerID != 0 && !(e is BasePlayer) && e.GetParentEntity() == null && Dist2D(e.transform.position, at) <= ZoneView) list.Add(e);
+            }
+            return list;
+        }
+
+        // what belongs to another building than this tool cupboard, or to none
+        private static List<BaseEntity> Others(BuildingPrivlidge tc, List<BaseEntity> around)
+        {
+            return around.Where(e => e != null && !e.IsDestroyed && e.net != null && !(e is DecayEntity && ((DecayEntity)e).buildingID == tc.buildingID)).ToList();
+        }
+
+        // exactly these parts (with their locks and lights) are missing on the player's screen, all others come back
+        private void HideParts(BasePlayer player, ZoneViewer view, List<BaseEntity> parts)
+        {
+            var want = new HashSet<ulong>();
+            var gone = new List<BaseEntity>();                             // children before their parents
+            foreach (var e in parts) AddTree(e, want, gone);
+            var before = view.Hidden;
+            if (want.SetEquals(before)) return;
+            view.Hidden = want;
+            var connection = player != null && player.net != null ? player.net.connection : null;
+            if (connection == null || !player.IsConnected) return;
+            foreach (var e in gone) if (!before.Contains(e.net.ID.Value)) e.DestroyOnClient(connection);
+            foreach (var id in before)
+            {
+                if (want.Contains(id)) continue;
+                var e = BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as BaseEntity;
+                if (e == null || e.IsDestroyed || e.GetParentEntity() != null || !player.net.subscriber.IsSubscribed(e.net.group)) continue;
+                e.SendAsSnapshotWithChildren(player, false);
+            }
+        }
+
+        private static void AddTree(BaseEntity e, HashSet<ulong> ids, List<BaseEntity> order)
+        {
+            if (e == null || e.IsDestroyed || e.net == null || e is BasePlayer) return;
+            foreach (var child in e.children) AddTree(child, ids, order);
+            if (ids.Add(e.net.ID.Value)) order.Add(e);
+        }
+
+        // one sphere per zone (null: none); a new one when the zone has grown
+        private void KeepSpheres(ZoneViewer view, List<BuildingPrivlidge> near, ulong owner = 0)
+        {
+            foreach (var pair in view.Spheres.ToList())
+            {
+                Zone zone;
+                var ball = pair.Value;
+                if (ball != null && !ball.IsDestroyed && near != null && near.Any(t => t.net.ID.Value == pair.Key) && _zones.TryGetValue(pair.Key, out zone)
+                    && Mathf.Abs(ball.currentRadius - zone.Radius * 2f) < 0.05f && Vector3.Distance(ball.transform.position, zone.Centre) < 0.05f) continue;
+                if (ball != null && !ball.IsDestroyed) { _sphereOf.Remove(ball.net.ID.Value); ball.Kill(); }
+                view.Spheres.Remove(pair.Key);
+            }
+            if (near == null) return;
+            foreach (var tc in near)
+            {
+                var zone = _zones[tc.net.ID.Value];
+                if (zone.Radius <= 0f || view.Spheres.ContainsKey(tc.net.ID.Value)) continue;
+                var ball = GameManager.server.CreateEntity(Spheres + ZoneSpheres[zone.Colour] + ".prefab", zone.Centre) as SphereEntity;
+                if (ball == null) continue;
+                ball.enableSaving = false;
+                ball.currentRadius = ball.lerpRadius = zone.Radius * 2f;   // the game's "radius" is the width
+                ball.limitNetworking = true;                               // nobody gets it before it has its owner
+                ball.Spawn();
+                _sphereOf[ball.net.ID.Value] = owner;
+                ball.limitNetworking = false;
+                view.Spheres[tc.net.ID.Value] = ball;
+            }
+        }
+
+        // the smallest easy sphere around everything the building blocks: from its middle to the farthest corner, plus TcRange
+        private static float Around(List<OBB> boxes, out Vector3 centre)
+        {
+            centre = Vector3.zero;
+            if (boxes.Count == 0) return 0f;
+            var corners = new List<Vector3>();
+            foreach (var b in boxes)
+                for (int i = 0; i < 8; i++)
+                    corners.Add(b.position + b.right * ((i & 1) == 0 ? b.extents.x : -b.extents.x) + b.up * ((i & 2) == 0 ? b.extents.y : -b.extents.y) + b.forward * ((i & 4) == 0 ? b.extents.z : -b.extents.z));
+            var bounds = new Bounds(corners[0], Vector3.zero);
+            foreach (var p in corners) bounds.Encapsulate(p);
+            var middle = centre = bounds.center;
+            return corners.Max(p => Vector3.Distance(p, middle)) + TcRange;
         }
 
         private void ZoneTick()
@@ -5623,7 +5763,7 @@ namespace Oxide.Plugins
             foreach (var id in _showTc.Keys.ToList())
             {
                 var player = BasePlayer.FindByID(id);
-                if (player == null || !CanUse(player)) { _showTc.Remove(id); continue; }
+                if (player == null || !CanUse(player)) { EndZones(id); continue; }
                 bool changed = false;
                 var near = new List<BuildingPrivlidge>();
                 foreach (var building in BuildingManager.server.buildingDictionary.Values)
@@ -5636,8 +5776,8 @@ namespace Oxide.Plugins
                 if (view.Tc != 0)
                 {
                     var one = near.Where(t => t.net.ID.Value == view.Tc).ToList();
-                    if (one.Count > 0) near = one;
-                    else if (!(BaseNetworkable.serverEntities.Find(new NetworkableId(view.Tc)) is BuildingPrivlidge)) view.Tc = 0;   // it is gone: all again
+                    if (one.Count > 0) { near = one; HideParts(player, view, Others(one[0], view.Around)); }     // a wall gone can split the building
+                    else if (!(BaseNetworkable.serverEntities.Find(new NetworkableId(view.Tc)) is BuildingPrivlidge)) { view.Tc = 0; HideParts(player, view, new List<BaseEntity>()); }   // it is gone: all again
                     else continue;                                         // too far away
                 }
                 foreach (var tc in near)
@@ -5655,50 +5795,29 @@ namespace Oxide.Plugins
                     {
                         zone.Key = key;
                         zone.Parts = blocks.Count;
-                        zone.Shell = null;
                         var boxes = blocks.Where(b => b != null && !b.IsDestroyed).Select(b => b.WorldSpaceBounds()).ToList();
-                        zone.Ring = boxes.Count == 0 ? new List<Vector3>() : Dots(Outline(boxes, boxes.Min(b => b.position.y - b.extents.y), true), 2f).Select(OnGround).ToList();
-                        zone.Feet = blocks.Where(IsFoundation).Select(b => FoundationCenter(b) + Vector3.up * 0.3f).ToList();
+                        zone.Ring = boxes.Count == 0 ? new List<Vector3>() : Dots(Outline(boxes, boxes.Min(b => b.position.y - b.extents.y)), 2f).Select(OnGround).ToList();
+                        zone.Radius = Around(boxes, out zone.Centre);
                         changed = true;
                     }
-                    if (view.Tc == 0 || zone.Shell != null) continue;
-                    zone.Shell = Shell(blocks, out zone.Top);
-                    changed = true;
                 }
+                KeepSpheres(view, view.Tc == 0 ? near : null, id);
                 if (near.Count == 0 || !changed && Time.realtimeSinceStartup < view.Next) continue;
                 view.Next = Time.realtimeSinceStartup + ZoneRedraw - 0.1f;
                 AsAdmin(player, () => { foreach (var tc in near) DrawZone(player, tc, _zones[tc.net.ID.Value], view.Tc != 0, ZoneRedraw + 0.1f); });
             }
         }
 
-        // dots made of text: the only thing ddraw shows in its real colour, lines turn black in the light of the world
+        // text keeps its real colour in ddraw, lines turn black in the light of the world
         private static void DrawZone(BasePlayer player, BuildingPrivlidge tc, Zone zone, bool alone, float duration)
         {
             var colour = ZoneColours[zone.Colour];
             Action<Vector3, string> text = (at, what) => player.SendConsoleCommand("ddraw.text", duration, colour, at, what);
-            foreach (var p in zone.Ring) text(p, "<size=26><b>•</b></size>");
-            text(tc.transform.position + Vector3.up * 1.6f, "<size=18><b>TC " + (zone.Colour + 1) + "</b></size>" + (alone ? "\n<size=13>" + zone.Parts + " parts</size>" : ""));
-            if (!alone) return;
-            foreach (var p in zone.Shell) text(p, "<size=18><b>•</b></size>");
-            foreach (var p in zone.Feet) text(p, "<size=14><b>+</b></size>");
+            if (!alone) foreach (var p in zone.Ring) text(p, "<size=22><b>•</b></size>");
+            text(tc.transform.position + Vector3.up * 1.6f, "<size=18><b>TC</b></size>\n<size=13>" + zone.Parts + " parts</size>");
         }
 
         private Vector3 OnGround(Vector3 p) => new Vector3(p.x, GroundAt(p) + 0.4f, p.z);
-
-        // the rings above the one on the ground, up to TcRange over the highest part
-        private static List<Vector3> Shell(IEnumerable<BuildingBlock> blocks, out float top)
-        {
-            var boxes = blocks.Where(b => b != null && !b.IsDestroyed).Select(b => b.WorldSpaceBounds()).ToList();
-            var dots = new List<Vector3>();
-            top = 0f;
-            if (boxes.Count == 0) return dots;
-            float ground = boxes.Min(b => b.position.y - b.extents.y);
-            top = boxes.Max(b => b.position.y + b.extents.y) + TcRange;
-            float height = top - 0.5f - ground;                             // half a metre under the top there is still a ring to see
-            int steps = Mathf.Clamp(Mathf.CeilToInt(height / 5f), 3, 6);
-            for (int i = 1; i <= steps; i++) dots.AddRange(Dots(Outline(boxes, ground + height * i / steps, false), 3f));
-            return dots;
-        }
 
         private static List<Vector3> Dots(List<KeyValuePair<Vector3, Vector3>> lines, float spacing)
         {
@@ -5717,13 +5836,13 @@ namespace Oxide.Plugins
 
         // The game blocks everything within TcRange of any part of the building (box to box). At one height that is a rectangle
         // with round corners around each part; only the pieces outside of all others make the outline.
-        private static List<KeyValuePair<Vector3, Vector3>> Outline(List<OBB> boxes, float level, bool ground)
+        private static List<KeyValuePair<Vector3, Vector3>> Outline(List<OBB> boxes, float level)
         {
             var lines = new List<KeyValuePair<Vector3, Vector3>>();
             var parts = new Dictionary<string, KeyValuePair<OBB, float>>();   // one per footprint: walls on several floors count once
             foreach (var b in boxes)
             {
-                float up = Mathf.Max(0f, b.position.y - b.extents.y - level - (ground ? 1f : 0f), level - b.position.y - b.extents.y);   // 1 m: what gets built has a height too
+                float up = Mathf.Max(0f, b.position.y - b.extents.y - level - 1f, level - b.position.y - b.extents.y);   // 1 m: what gets built has a height too
                 float reach = TcRange * TcRange - up * up;
                 if (reach <= 0f) continue;
                 string at = b.position.x.ToString("F1") + "/" + b.position.z.ToString("F1") + "/" + b.forward.x.ToString("F1") + "/" + b.forward.z.ToString("F1") + "/" + b.extents.x.ToString("F1") + "/" + b.extents.z.ToString("F1");
@@ -5735,7 +5854,7 @@ namespace Oxide.Plugins
             var centre = new Vector3(boxes.Average(b => b.position.x), 0f, boxes.Average(b => b.position.z));
             var all = parts.Values.OrderByDescending(p => Dist2D(p.Key.position, centre)).ToList();
             var flat = all.Select(p => new[] { p.Key.position.x, p.Key.position.z, p.Key.right.x, p.Key.right.z, p.Key.extents.x, p.Key.forward.x, p.Key.forward.z, p.Key.extents.z, (p.Value - 0.15f) * (p.Value - 0.15f) }).ToArray();
-            int arc = ground ? 8 : 5;
+            const int arc = 8;
             int cover = 0;                                                    // the part that covered the last piece mostly covers the next one too
             for (int k = 0; k < all.Count; k++)
             {
@@ -5814,7 +5933,7 @@ namespace Oxide.Plugins
                     Physics.SyncTransforms();
                     var boxes = root.GetBuilding().buildingBlocks.Select(b => b.WorldSpaceBounds()).ToList();
                     float low = boxes.Min(b => b.position.y - b.extents.y), high = boxes.Max(b => b.position.y + b.extents.y);
-                    var lines = Outline(boxes, low, true);
+                    var lines = Outline(boxes, low);
                     int wrong = 0;
                     foreach (var line in lines)
                     {
@@ -5826,16 +5945,16 @@ namespace Oxide.Plugins
                         Vector3 beyond = mid + outward * 0.5f;   // in an inner corner the next part may reach there
                         if (!blocked(mid - outward * 0.5f) || blocked(beyond) != boxes.Any(b => FlatDistance(b, beyond) <= TcRange)) wrong++;
                     }
-                    // the rings above: just inside blocked, just outside free
-                    foreach (float level in new[] { low + 6f, high + 8f, high + 14f })
-                        foreach (var line in Outline(boxes, level, false))
-                        {
-                            Vector3 mid = (line.Key + line.Value) / 2f;
-                            Func<Vector3, float> gap = p => boxes.Min(b => Vector3.Distance(b.ClosestPoint(p), p));
-                            var near = boxes.OrderBy(b => Vector3.Distance(b.ClosestPoint(mid), mid)).First();
-                            Vector3 outward = (mid - near.ClosestPoint(mid)).normalized;
-                            if (!blocked(mid - outward * 0.5f) || blocked(mid + outward * 0.5f) != gap(mid + outward * 0.5f) <= TcRange) wrong++;
-                        }
+                    // the sphere: nothing outside of it is blocked, and it is no bigger than it has to be
+                    Vector3 centre;
+                    float radius = Around(boxes, out centre), gap = float.MaxValue;
+                    for (int i = 0; i < 200; i++)
+                    {
+                        var way = UnityEngine.Random.onUnitSphere;
+                        if (blocked(centre + way * (radius + 0.3f))) wrong++;
+                        gap = Mathf.Min(gap, radius - boxes.Max(b => Vector3.Dot(b.ClosestPoint(centre + way * 1000f) - centre, way)) - TcRange);
+                    }
+                    if (gap > 1.5f) problems.Add(name + ": the sphere is " + gap.ToString("F1") + " m too big");
                     if (wrong > 0 || lines.Count == 0) problems.Add(name + ": " + wrong + " of " + lines.Count + " lines are not where the game blocks");
                     info += (info == "" ? "" : ", ") + name + " " + lines.Count + " lines, " + lines.Sum(l => Vector3.Distance(l.Key, l.Value)).ToString("F0") + " m, " + lines.Max(l => l.Key.x - at.x).ToString("F1") + " m to the side";
                 };
@@ -5880,13 +5999,43 @@ namespace Oxide.Plugins
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 for (int x = 0; x < 20; x++) for (int z = 0; z < 20; z++) build("foundation/foundation", 40f + 3f * x, 0f, 3f * z, 0f);
                 watch.Restart();
-                float top;
-                int n = Shell(root.GetBuilding().buildingBlocks, out top).Count;
-                info += ", " + root.GetBuilding().buildingBlocks.Count + " parts: " + n + " dots in " + watch.ElapsedMilliseconds + " ms";
+                Vector3 middle;
+                var all = root.GetBuilding().buildingBlocks.Select(b => b.WorldSpaceBounds()).ToList();
+                float size = Around(all, out middle);
+                int n = Dots(Outline(all, all.Min(b => b.position.y - b.extents.y)), 2f).Count;
+                info += ", " + all.Count + " parts: " + n + " dots, sphere " + size.ToString("F0") + " m in " + watch.ElapsedMilliseconds + " ms";
+
+                // selecting a cupboard: only the other building disappears, only for this player, and it comes back
+                var mine = root;
+                root = null;
+                build("foundation/foundation", 0f, 0f, 60f, 0f);
+                build("wall/wall", 0f, 0f, 61.5f, 270f);
+                var other = root;
+                root = mine;
+                BeginZones(TestId);
+                Func<BaseEntity, bool> sees = e => CanNetworkTo(e, bot) == null;   // the bot has no connection the game could be asked about
+                watch.Restart();
+                SelectZone(bot, tc);
+                info += ", select " + watch.ElapsedMilliseconds + " ms";
+                if (sees(other) || !HiddenFor(bot, other) || !sees(mine) || !sees(tc)) problems.Add("select: the wrong building is hidden");
+                int away = _showTc[TestId].Hidden.Count;
+                if (away != 3) problems.Add("select: " + away + " parts hidden instead of 3 (2 of the other building, 1 box without one)");
+                if (other.IsDestroyed || !other.isSpawned) problems.Add("select: the hidden part is gone from the server");
+                build("foundation/foundation", 0f, 0f, -30f, 0f);
+                HideParts(bot, _showTc[TestId], Others(tc, _showTc[TestId].Around));
+                SelectZone(bot, tc);
+                if (!sees(other) || HiddenFor(bot, other)) problems.Add("select: does not come back");
+                _zones[tc.net.ID.Value] = new Zone { Colour = 1, Centre = at, Radius = 20f };
+                KeepSpheres(_showTc[TestId], new List<BuildingPrivlidge> { tc }, TestId);
+                var ball = _showTc[TestId].Spheres.Values.FirstOrDefault();
+                if (ball == null || !sees(ball) || BasePlayer.activePlayerList.Any(p => ball.ShouldNetworkTo(p))) problems.Add("sphere: missing, or others see it");
+                EndZones(TestId);
+                if (ball != null && !ball.IsDestroyed) problems.Add("sphere: stays behind");
             }
             catch (Exception e) { problems.Add(e.ToString()); }
             finally
             {
+                EndZones(TestId);
                 ClearTest();
                 _bases.Remove(TestId);
                 _backups.Remove(TestId);

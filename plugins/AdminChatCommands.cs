@@ -305,7 +305,7 @@ namespace Oxide.Plugins
             new[] { "build", "Build",
                 "/menu", "build menu (middle-click with hammer/plan if switched on there)",
                 "/bgrade all 1-4|skin [force]", "your parts within 100 m to this grade, force = better ones too",
-                "/showtc", "building blocked zones, hammer on a tool cupboard: only that one in 3D",
+                "/showtc", "building blocked zones as spheres, hammer on a tool cupboard: only its building stays visible",
                 "Hammer + R", "remove the piece in front of you",
                 "/color", "container pieces in one color",
                 "/merge", "join your own pieces (40 m) into one building",
@@ -1087,6 +1087,7 @@ namespace Oxide.Plugins
             if (!Physics.Raycast(player.eyes.HeadRay(), out hit, HammerRemoveRange, _removeMask, QueryTriggerInteraction.Ignore)) return;
             var entity = hit.GetEntity();
             if (entity == null || entity.IsDestroyed || entity is BasePlayer) return;
+            if (BaseManager?.Call("HiddenFor", player, entity) is true) { SendReply(player, "A part hidden by /showtc is in the way. Show everything first: hit the tool cupboard again, or /showtc."); return; }
 
             string name = entity.ShortPrefabName;
             // collect the symmetric twins before the original is gone
