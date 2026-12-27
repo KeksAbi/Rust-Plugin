@@ -3085,10 +3085,11 @@ namespace Oxide.Plugins
             return team;
         }
 
-        // the client draws ddraw only for admins: everyone else is one for the moment his lines are sent
+        // the client draws ddraw only for admins and developers: everyone else is an admin for the moment his lines are sent.
+        // On build islands everybody is a developer (Lobby.Fly), and switching admin there would throw him out of noclip.
         private static void AsAdmin(BasePlayer player, Action draw)
         {
-            if (player.IsAdmin) { draw(); return; }
+            if (player.IsAdmin || player.HasPlayerFlag(BasePlayer.PlayerFlags.IsDeveloper)) { draw(); return; }
             player.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);
             player.SendNetworkUpdateImmediate();
             try { draw(); }
@@ -5433,16 +5434,22 @@ namespace Oxide.Plugins
 
         // ---------- /showtc: outline of the building blocked zone of every tool cupboard ----------
 
-        private const float ZoneView = 120f, ZoneRedraw = 2f;
+        private const float ZoneView = 120f, ZoneRedraw = 3f;
+        private const int ZoneMax = 8;                                     // nearest cupboards drawn at once
+
+        // only pure colours: Glow would turn mixed ones into others
+        private static readonly Color[] ZoneColours = { Color.green, Color.red, Color.cyan, Color.magenta, new Color(1f, 1f, 0f), Color.blue, Color.white };
 
         private class Zone
         {
             public ulong Key;                                              // changes with every part built or removed
+            public int Colour;
+            public float Top;
             public List<KeyValuePair<Vector3, Vector3>> Lines;
         }
 
         private readonly Dictionary<ulong, float> _showTc = new Dictionary<ulong, float>(); // player -> next redraw
-        private readonly Dictionary<uint, Zone> _zones = new Dictionary<uint, Zone>();      // building id -> outline
+        private readonly Dictionary<ulong, Zone> _zones = new Dictionary<ulong, Zone>();    // tool cupboard (net id) -> its zone
 
         [ChatCommand("showtc")]
         private void CmdShowTc(BasePlayer player, string command, string[] args)
@@ -5451,7 +5458,7 @@ namespace Oxide.Plugins
             if (_showTc.Remove(player.userID)) { SendReply(player, "Tool cupboard zones hidden."); return; }
             if (!CanUse(player)) { SendReply(player, "Only in a build room, or in a raid room before the raid starts."); return; }
             _showTc[player.userID] = 0f;
-            SendReply(player, "Building blocked zone of every tool cupboard within " + ZoneView + " m: green = you may build, red = blocked. It grows with the base. Again /showtc hides it.");
+            SendReply(player, "Building blocked zone of every tool cupboard within " + ZoneView + " m, each in its own color, with its height. It grows with the base. Again /showtc hides it.");
         }
 
         private void ZoneTick()
@@ -5462,52 +5469,102 @@ namespace Oxide.Plugins
                 var player = BasePlayer.FindByID(id);
                 if (player == null || !CanUse(player)) { _showTc.Remove(id); continue; }
                 bool changed = false;
-                var show = new List<KeyValuePair<Zone, bool>>();
+                var near = new List<BuildingPrivlidge>();
                 foreach (var building in BuildingManager.server.buildingDictionary.Values)
                 {
                     var tc = building.buildingPrivileges != null && building.buildingPrivileges.Count > 0 ? building.GetDominatingBuildingPrivilege() : null;
-                    if (tc == null || Dist2D(tc.transform.position, player.transform.position) > ZoneView) continue;
-                    ulong key = 0;
-                    foreach (var b in building.buildingBlocks) if (b != null && b.net != null) key += b.net.ID.Value * 2654435761UL + 1;
-                    Zone zone;
-                    if (!_zones.TryGetValue(building.ID, out zone) || zone.Key != key)
-                    {
-                        _zones[building.ID] = zone = new Zone { Key = key, Lines = Outline(building.buildingBlocks) };
-                        for (int i = 0; i < zone.Lines.Count; i++) zone.Lines[i] = new KeyValuePair<Vector3, Vector3>(OnGround(zone.Lines[i].Key), OnGround(zone.Lines[i].Value));
-                        changed = true;
-                    }
-                    show.Add(new KeyValuePair<Zone, bool>(zone, tc.CanBuild(player)));
+                    if (tc != null && tc.net != null && Dist2D(tc.transform.position, player.transform.position) <= ZoneView) near.Add(tc);
                 }
-                if (show.Count == 0 || !changed && Time.realtimeSinceStartup < _showTc[id]) continue;
+                if (near.Count > ZoneMax) near = near.OrderBy(t => Dist2D(t.transform.position, player.transform.position)).Take(ZoneMax).ToList();
+                foreach (var tc in near)
+                {
+                    var blocks = tc.GetBuilding().buildingBlocks;
+                    ulong key = 0;
+                    foreach (var b in blocks) if (b != null && b.net != null) key += b.net.ID.Value * 2654435761UL + 1;
+                    Zone zone;
+                    if (!_zones.TryGetValue(tc.net.ID.Value, out zone))
+                    {
+                        int free = Enumerable.Range(0, ZoneColours.Length).OrderBy(i => near.Count(t => _zones.ContainsKey(t.net.ID.Value) && _zones[t.net.ID.Value].Colour == i)).First();
+                        _zones[tc.net.ID.Value] = zone = new Zone { Colour = free };
+                    }
+                    if (zone.Lines != null && zone.Key == key) continue;
+                    zone.Key = key;
+                    zone.Lines = Shell(blocks, out zone.Top);
+                    changed = true;
+                }
+                if (near.Count == 0 || !changed && Time.realtimeSinceStartup < _showTc[id]) continue;
                 _showTc[id] = Time.realtimeSinceStartup + ZoneRedraw - 0.1f;
-                AsAdmin(player, () => { foreach (var z in show) foreach (var line in z.Key.Lines) Line(player, ZoneRedraw + 0.2f, z.Value ? Green : Red, line.Key, line.Value); });
+                AsAdmin(player, () =>
+                {
+                    foreach (var tc in near)
+                    {
+                        var zone = _zones[tc.net.ID.Value];
+                        var colour = ZoneColours[zone.Colour];
+                        foreach (var line in zone.Lines) Line(player, ZoneRedraw + 0.2f, colour, line.Key, line.Value);
+                        Vector3 at = tc.transform.position + Vector3.up;      // which cupboard it belongs to, and how high it reaches
+                        Sphere(player, ZoneRedraw + 0.2f, colour, at, 0.6f);
+                        Line(player, ZoneRedraw + 0.2f, colour, at, new Vector3(at.x, zone.Top, at.z));
+                    }
+                });
             }
+        }
+
+        // rings one above the other, up to TcRange over the highest part, and ribs between them
+        private List<KeyValuePair<Vector3, Vector3>> Shell(IEnumerable<BuildingBlock> blocks, out float top)
+        {
+            var boxes = blocks.Where(b => b != null && !b.IsDestroyed).Select(b => b.WorldSpaceBounds()).ToList();
+            var lines = new List<KeyValuePair<Vector3, Vector3>>();
+            top = 0f;
+            if (boxes.Count == 0) return lines;
+            float ground = boxes.Min(b => b.position.y - b.extents.y);
+            top = boxes.Max(b => b.position.y + b.extents.y) + TcRange;
+            float height = top - 0.5f - ground;                             // half a metre under the top there is still a ring to see
+            int steps = Mathf.Clamp(Mathf.CeilToInt(height / 4f), 4, 8);
+            var ribs = new List<Vector3>();
+            for (int i = 0; i <= steps; i++)
+            {
+                var ring = Outline(boxes, ground + height * i / steps, i == 0);
+                if (i == 0) for (int k = 0; k < ring.Count; k++) ring[k] = new KeyValuePair<Vector3, Vector3>(OnGround(ring[k].Key), OnGround(ring[k].Value));
+                lines.AddRange(ring);
+                if (ring.Count == 0) continue;
+                if (i == 0)
+                {
+                    foreach (var line in ring) if (ribs.All(p => Dist2D(p, line.Key) > 9f)) ribs.Add(line.Key);
+                    continue;
+                }
+                for (int k = 0; k < ribs.Count; k++)
+                {
+                    var from = ribs[k];
+                    ribs[k] = ring.OrderBy(l => Dist2D(l.Key, from)).First().Key;
+                    lines.Add(new KeyValuePair<Vector3, Vector3>(from, ribs[k]));
+                }
+            }
+            return lines;
         }
 
         private Vector3 OnGround(Vector3 p) => new Vector3(p.x, GroundAt(p) + 0.4f, p.z);
 
-        // The game blocks everything within TcRange of any part of the building (box to box). At the height of the lowest part
-        // that is a rectangle with round corners around each part; only the pieces outside of all others make the outline.
-        private static List<KeyValuePair<Vector3, Vector3>> Outline(IEnumerable<BuildingBlock> blocks)
+        // The game blocks everything within TcRange of any part of the building (box to box). At one height that is a rectangle
+        // with round corners around each part; only the pieces outside of all others make the outline.
+        private static List<KeyValuePair<Vector3, Vector3>> Outline(List<OBB> boxes, float level, bool ground)
         {
-            var boxes = blocks.Where(b => b != null && !b.IsDestroyed).Select(b => b.WorldSpaceBounds()).ToList();
             var lines = new List<KeyValuePair<Vector3, Vector3>>();
-            if (boxes.Count == 0) return lines;
-            float ground = boxes.Min(b => b.position.y - b.extents.y);
             var parts = new Dictionary<string, KeyValuePair<OBB, float>>();   // one per footprint: walls on several floors count once
             foreach (var b in boxes)
             {
-                float up = Mathf.Max(0f, b.position.y - b.extents.y - ground - 1f), reach = TcRange * TcRange - up * up;   // 1 m: what gets built has a height too
+                float up = Mathf.Max(0f, b.position.y - b.extents.y - level - (ground ? 1f : 0f), level - b.position.y - b.extents.y);   // 1 m: what gets built has a height too
+                float reach = TcRange * TcRange - up * up;
                 if (reach <= 0f) continue;
                 string at = b.position.x.ToString("F1") + "/" + b.position.z.ToString("F1") + "/" + b.forward.x.ToString("F1") + "/" + b.forward.z.ToString("F1") + "/" + b.extents.x.ToString("F1") + "/" + b.extents.z.ToString("F1");
                 KeyValuePair<OBB, float> known;
                 if (!parts.TryGetValue(at, out known) || known.Value < Mathf.Sqrt(reach)) parts[at] = new KeyValuePair<OBB, float>(b, Mathf.Sqrt(reach));
             }
+            if (parts.Count == 0) return lines;
             // outer parts first: they cover most pieces, so the search below ends early
             var centre = new Vector3(boxes.Average(b => b.position.x), 0f, boxes.Average(b => b.position.z));
             var all = parts.Values.OrderByDescending(p => Dist2D(p.Key.position, centre)).ToList();
             var flat = all.Select(p => new[] { p.Key.position.x, p.Key.position.z, p.Key.right.x, p.Key.right.z, p.Key.extents.x, p.Key.forward.x, p.Key.forward.z, p.Key.extents.z, (p.Value - 0.15f) * (p.Value - 0.15f) }).ToArray();
-            const int arc = 8;
+            int arc = ground ? 8 : 5;
             int cover = 0;                                                    // the part that covered the last piece mostly covers the next one too
             for (int k = 0; k < all.Count; k++)
             {
@@ -5528,7 +5585,7 @@ namespace Oxide.Plugins
                     bool inside = cover != k && Covers(flat[cover], mid.x, mid.z);
                     for (int o = 0; o < flat.Length && !inside; o++)
                         if (o != k && Covers(flat[o], mid.x, mid.z)) { inside = true; cover = o; }
-                    a.y = z.y = ground;
+                    a.y = z.y = level;
                     if (!inside) lines.Add(new KeyValuePair<Vector3, Vector3>(a, z));
                 }
             }
@@ -5584,8 +5641,9 @@ namespace Oxide.Plugins
                 Action<string> compare = name =>
                 {
                     Physics.SyncTransforms();
-                    var lines = Outline(root.GetBuilding().buildingBlocks);
                     var boxes = root.GetBuilding().buildingBlocks.Select(b => b.WorldSpaceBounds()).ToList();
+                    float low = boxes.Min(b => b.position.y - b.extents.y), high = boxes.Max(b => b.position.y + b.extents.y);
+                    var lines = Outline(boxes, low, true);
                     int wrong = 0;
                     foreach (var line in lines)
                     {
@@ -5597,6 +5655,16 @@ namespace Oxide.Plugins
                         Vector3 beyond = mid + outward * 0.5f;   // in an inner corner the next part may reach there
                         if (!blocked(mid - outward * 0.5f) || blocked(beyond) != boxes.Any(b => FlatDistance(b, beyond) <= TcRange)) wrong++;
                     }
+                    // the rings above: just inside blocked, just outside free
+                    foreach (float level in new[] { low + 6f, high + 8f, high + 14f })
+                        foreach (var line in Outline(boxes, level, false))
+                        {
+                            Vector3 mid = (line.Key + line.Value) / 2f;
+                            Func<Vector3, float> gap = p => boxes.Min(b => Vector3.Distance(b.ClosestPoint(p), p));
+                            var near = boxes.OrderBy(b => Vector3.Distance(b.ClosestPoint(mid), mid)).First();
+                            Vector3 outward = (mid - near.ClosestPoint(mid)).normalized;
+                            if (!blocked(mid - outward * 0.5f) || blocked(mid + outward * 0.5f) != gap(mid + outward * 0.5f) <= TcRange) wrong++;
+                        }
                     if (wrong > 0 || lines.Count == 0) problems.Add(name + ": " + wrong + " of " + lines.Count + " lines are not where the game blocks");
                     info += (info == "" ? "" : ", ") + name + " " + lines.Count + " lines, " + lines.Sum(l => Vector3.Distance(l.Key, l.Value)).ToString("F0") + " m, " + lines.Max(l => l.Key.x - at.x).ToString("F1") + " m to the side";
                 };
@@ -5615,7 +5683,8 @@ namespace Oxide.Plugins
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 for (int x = 0; x < 20; x++) for (int z = 0; z < 20; z++) build("foundation/foundation", 40f + 3f * x, 0f, 3f * z, 0f);
                 watch.Restart();
-                int n = Outline(root.GetBuilding().buildingBlocks).Count;
+                float top;
+                int n = Shell(root.GetBuilding().buildingBlocks, out top).Count;
                 info += ", " + root.GetBuilding().buildingBlocks.Count + " parts: " + n + " lines in " + watch.ElapsedMilliseconds + " ms";
             }
             catch (Exception e) { problems.Add(e.ToString()); }
