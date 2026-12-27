@@ -23,6 +23,7 @@ namespace Oxide.Plugins
             public int BlueprintTarget;
             public int AmmoType;                 // weapon magazine ammo item id (0 = none)
             public int AmmoCount;
+            public string Name, Text;            // the tools of BaseManager are known by their name
             public List<ItemData> Contents;      // attachments / mods inside the item
         }
 
@@ -223,15 +224,47 @@ namespace Oxide.Plugins
         {
             PlayerLoadouts mine;
             if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
-            var set = new Container3
-            {
-                Main = Capture(player.inventory.containerMain).Where(d => d.Slot < 24).ToList(),
-                Belt = Capture(player.inventory.containerBelt),
-                Wear = Capture(player.inventory.containerWear)
-            };
+            var set = Capture(player);
             mine.Sets[name] = set;   // overwrites an existing loadout of the same name
             SaveData();
             SendReply(player, "Loadout \"" + name + "\" saved (" + (set.Main.Count + set.Belt.Count + set.Wear.Count) + " items).");
+        }
+
+        private static Container3 Capture(BasePlayer player) => new Container3
+        {
+            Main = Capture(player.inventory.containerMain).Where(d => d.Slot < 24).ToList(),
+            Belt = Capture(player.inventory.containerBelt),
+            Wear = Capture(player.inventory.containerWear)
+        };
+
+        // ---------- for the Lobby plugin: everybody comes back to a build room with what they had there last ----------
+
+        private const string BuildFile = "Loadout_Build";
+        private Dictionary<ulong, Container3> _build;
+
+        private Dictionary<ulong, Container3> Build()
+        {
+            if (_build != null) return _build;
+            try { _build = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Container3>>(BuildFile); }
+            catch (Exception e) { PrintWarning("Could not read the build inventories, starting empty: " + e.Message); }
+            return _build = _build ?? new Dictionary<ulong, Container3>();
+        }
+
+        // an empty inventory never replaces a saved one
+        private void SaveBuild(BasePlayer player)
+        {
+            var set = Capture(player);
+            if (set.Main.Count + set.Belt.Count + set.Wear.Count == 0) return;
+            Build()[player.userID] = set;
+            Interface.Oxide.DataFileSystem.WriteObject(BuildFile, _build);
+        }
+
+        private bool LoadBuild(BasePlayer player)
+        {
+            Container3 set;
+            if (!Build().TryGetValue(player.userID, out set)) return false;
+            Fill(player, set);
+            return true;
         }
 
         private static List<ItemData> Capture(ItemContainer container)
@@ -252,7 +285,9 @@ namespace Oxide.Plugins
                 Condition = item.condition,
                 MaxCondition = item.maxCondition,
                 Slot = item.position,
-                BlueprintTarget = item.blueprintTarget
+                BlueprintTarget = item.blueprintTarget,
+                Name = item.name,
+                Text = item.text
             };
             var gun = item.GetHeldEntity() as BaseProjectile;
             if (gun != null && gun.primaryMagazine != null && gun.primaryMagazine.ammoType != null)
@@ -313,6 +348,8 @@ namespace Oxide.Plugins
             if (d.MaxCondition > 0f) item.maxCondition = d.MaxCondition;
             if (item.hasCondition) item.condition = d.Condition;
             if (d.BlueprintTarget != 0) item.blueprintTarget = d.BlueprintTarget;
+            if (d.Name != null) item.name = d.Name;
+            if (d.Text != null) item.text = d.Text;
 
             var gun = item.GetHeldEntity() as BaseProjectile;
             if (gun != null && d.AmmoType != 0)

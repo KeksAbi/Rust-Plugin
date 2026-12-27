@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using HarmonyLib;
 using Oxide.Core;
+using Oxide.Core.Plugins;
 using UnityEngine;
 
 namespace Oxide.Plugins
@@ -48,6 +49,7 @@ namespace Oxide.Plugins
         private const float HammerRemoveRange = 30f;      // hammer + R removes, hammer + Ctrl+E honeycombs, this far
         private const string HarmonyId = "alex.adminchatcommands";
 
+        [PluginReference] private Plugin Lobby;
         private static AdminChatCommands _instance;
         private Harmony _harmony;
         private int _removeMask;
@@ -1032,8 +1034,8 @@ namespace Oxide.Plugins
             var item = player.GetActiveItem();
             string shortname = item != null ? item.info.shortname : null;
 
-            // middle mouse with hammer or building plan opens the build menu, or closes it when it is open
-            if (middle && (shortname == "hammer" || shortname == "building.planner") && StateOf(player).MiddleMenu)
+            // middle mouse with hammer or building plan opens the build menu, or closes it when it is open; always on a build island
+            if (middle && (shortname == "hammer" || shortname == "building.planner") && (StateOf(player).MiddleMenu || Lobby?.Call("InBuildRoom", player) is true))
             {
                 if (UiKit.PageOf(player) == ToolsPage) CloseMenu(player);
                 else ShowMenu(player);

@@ -90,7 +90,7 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
   simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
   cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends
 - `/giveadmin <steam name | profile link | SteamID64>`, `/adminlist`
-- Build menu (`/menu` or middle mouse with hammer/building plan): auto-upgrade grade and skin, rotational
+- Build menu (`/menu`; on a build island always middle mouse, elsewhere middle mouse with hammer/building plan if switched on): auto-upgrade grade and skin, rotational
   symmetry (2/3/4/6 sided: Set symmetry, hit the symmetric foundations with the hammer, Finish pattern, then pick the pattern; deployables and doors are copied too, except tool cupboards), symmetric delete
 - Instant and free crafting, no workbench needed, free building, infinite ammo (the magazine stays full, no ammo is put into the inventory)
 - Hammer + R removes the building block you look at (30 m)

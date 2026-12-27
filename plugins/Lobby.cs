@@ -12,7 +12,7 @@ namespace Oxide.Plugins
     [Description("Arena lobby: players create rooms, the owner picks mode, arena and kit; build rooms on flat plots")]
     public class Lobby : RustPlugin
     {
-        [PluginReference] private Plugin AdminChatCommands, BaseManager, ReactionTrainer, RaidSim;
+        [PluginReference] private Plugin AdminChatCommands, BaseManager, ReactionTrainer, RaidSim, Loadout;
 
         // ---------- knobs ----------
 
@@ -561,6 +561,7 @@ namespace Oxide.Plugins
             timer.Every(2f, ZoneTick);
             timer.Every(0.5f, LobbyFence);
             timer.Every(300f, SaveStats);
+            timer.Every(60f, KeepBuilds);
             timer.Every(2f, MakeMatches);      // arenas that private rooms gave back
         }
 
@@ -949,7 +950,7 @@ namespace Oxide.Plugins
             return item;
         }
 
-        // middle mouse: lobby menu, inside a room the room window; hammer, building plan and named tools keep their own menus
+        // middle mouse: lobby menu, on a build island the building tools (/menu), in other rooms the room window; hammer, building plan and named tools keep their own menus
         // ---------- solo: alone in the lobby. LobbyTargets does it: own targets, nothing seen or heard of the others ----------
 
         [PluginReference] private Plugin LobbyTargets;
@@ -973,6 +974,7 @@ namespace Oxide.Plugins
             var item = player.GetActiveItem();
             if (item != null && (item.info.shortname == "hammer" || item.info.shortname == "building.planner" || !string.IsNullOrEmpty(item.name))) return;
             if (UiKit.PageOf(player) != null) UiKit.Close(player);
+            else if (InBuildRoom(player)) AdminChatCommands?.Call("ShowMenu", player);
             else if (_roomOf.ContainsKey(player.userID)) OpenRoom(player);
             else OpenMenu(player, "play");
         }
@@ -1059,6 +1061,7 @@ namespace Oxide.Plugins
         {
             Room room;
             if (!_roomOf.TryGetValue(player.userID, out room)) return;
+            if (room.ModeKey == "build") KeepBuild(player);
             _roomOf.Remove(player.userID);
             room.Players.Remove(player.userID);
             Fly(player, false);
@@ -1229,7 +1232,7 @@ namespace Oxide.Plugins
             Teleport(player, spot);
             Heal(player);
             if (room.Mode.Pvp) GiveKit(player, room);
-            else if (Builds(room)) GiveBuildStock(player);
+            else if (Builds(room)) GiveBuild(player, room);
         }
 
         // build rooms craft for free (AdminChatCommands), but the quick craft menu only offers what the
@@ -1250,6 +1253,34 @@ namespace Oxide.Plugins
                 var def = ItemManager.FindItemDefinition(BuildStock[i]);
                 if (def != null && main.GetSlot(MainSlots + i) == null) Put(ItemManager.Create(def, 1), main, MainSlots + i, def.stackable);
             }
+        }
+
+        // build rooms: what they carried there last time, the first time a building plan and a hammer
+        private void GiveBuild(BasePlayer player, Room room)
+        {
+            GiveBuildStock(player);
+            var inv = player.inventory;
+            if (room.ModeKey != "build" || inv.containerMain.itemList.Concat(inv.containerBelt.itemList).Concat(inv.containerWear.itemList).Any(i => i.parent != inv.containerMain || i.position < MainSlots)) return;
+            if (Loadout?.Call("LoadBuild", player) is true) return;
+            Put(ItemManager.CreateByName("building.planner", 1), inv.containerBelt, 0, 1);
+            Put(ItemManager.CreateByName("hammer", 1), inv.containerBelt, 1, 1);
+        }
+
+        private void KeepBuild(BasePlayer player)
+        {
+            if (!player.IsDead()) Loadout?.Call("SaveBuild", player);
+        }
+
+        // for the case that the server stops without a goodbye
+        private void KeepBuilds()
+        {
+            foreach (var player in BasePlayer.activePlayerList) if (InBuildRoom(player)) KeepBuild(player);
+        }
+
+        private bool InBuildRoom(BasePlayer player)
+        {
+            Room room;
+            return player != null && _roomOf.TryGetValue(player.userID, out room) && room.ModeKey == "build";
         }
 
         // empty, and without hidden slots that would swallow what the player picks up later
@@ -1327,7 +1358,7 @@ namespace Oxide.Plugins
             StandUp(player);
             if (!_roomOf.TryGetValue(player.userID, out room) || room.Out.Contains(player.userID)) GiveLobbyKit(player);     // out of the round: train until it ends
             else if (room.Mode.Pvp) GiveKit(player, room);
-            else if (Builds(room)) GiveBuildStock(player);
+            else if (Builds(room)) GiveBuild(player, room);
             else StripAll(player);      // a raid: only what is in the base
         }
 
@@ -1782,6 +1813,7 @@ namespace Oxide.Plugins
                 timer.Once(RespawnDelay, () => { if (victim != null && victim.IsConnected && victim.IsDead() && _roomOf.ContainsKey(victim.userID)) victim.Respawn(); });
                 return;
             }
+            if (room.ModeKey == "build") { Loadout?.Call("SaveBuild", victim); victim.inventory.Strip(); return; }      // comes back with everything
             if (!room.Mode.Pvp) return;
             victim.inventory.Strip();   // nothing to loot, nothing dropped
             var attacker = info?.InitiatorPlayer;
@@ -2499,7 +2531,7 @@ namespace Oxide.Plugins
                     room.Team.Clear();
                     int t = 0;
                     foreach (var id in room.Players) { if (mode.Teams) room.Team[id] = t++ % 2; }
-                    foreach (var id in room.Players) { var p = BasePlayer.FindByID(id); if (p != null) { SetBuffs(p, mode.Key == "build"); if (!mode.Pvp) StripAll(p); } }
+                    foreach (var id in room.Players) { var p = BasePlayer.FindByID(id); if (p != null) { if (wasBuild) KeepBuild(p); SetBuffs(p, mode.Key == "build"); if (!mode.Pvp) StripAll(p); } }
                     ResetScores(room);
                     RestartRound(room);
                     FlyRights(room);
@@ -3107,7 +3139,7 @@ namespace Oxide.Plugins
             {
                 ui.Item(kit, "building.planner", 98, 30, 140);
                 ui.Text(kit, 24, 190, 288, 30, "Creative for everyone", 19, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
-                ui.Text(kit, 24, 228, 288, 100, "Free building and upgrading, no damage.\nYou build on your own plot only.\n\nHammer or building plan in hand:\nmiddle mouse opens the building tools.", 13, ui.T.Muted, TextAnchor.UpperCenter);
+                ui.Text(kit, 24, 228, 288, 100, "Free building and upgrading, no damage.\nYou build on your own plot only.\n\nMiddle mouse opens the building tools,\n/room this window.", 13, ui.T.Muted, TextAnchor.UpperCenter);
                 ui.Primary(kit, 68, 380, 200, 38, "Building tools", "menu.open", UiKit.Build, "wrench");
                 return;
             }
@@ -3221,7 +3253,7 @@ namespace Oxide.Plugins
                 score = kills + " / " + deaths;
                 detail = (lead.Value > 0 ? "Leader " + Short(NameOf(lead.Key), 14) + " " + lead.Value : "Kills / deaths") + (room.Limit > 0 ? ", first to " + room.Limit : "");
             }
-            else detail = "Middle mouse: room · /menu: building tools · /leave";
+            else detail = "Middle mouse: building tools · /room · /leave";
             if (room.Match != null)
             {
                 int side;

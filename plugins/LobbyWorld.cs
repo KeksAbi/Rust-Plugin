@@ -87,6 +87,7 @@ namespace Oxide.Plugins
             foreach (var c in NoClutter) ConsoleSystem.Run(ConsoleSystem.Option.Server.Quiet(), c);
             foreach (var clutter in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => e is HotAirBalloon || e is HalloweenDungeon).ToList()) clutter.Kill();
             foreach (var tree in BaseNetworkable.serverEntities.OfType<TreeEntity>().Where(BlocksView).ToList()) tree.Kill();
+            ClearIslands();
             // the server may have a new name
             foreach (var id in _signs)
             {
@@ -114,6 +115,69 @@ namespace Oxide.Plugins
         private void OnEntitySpawned(BaseEntity entity)
         {
             if (entity != null && IsAnimal(entity)) NextTick(() => { if (entity != null && !entity.IsDestroyed) entity.Kill(); });
+        }
+
+        // ---------- build islands stay bare: no trees, cacti, bushes, ore or loot ----------
+
+        private const float IslandHalf = 174f;      // MapForge: flat square and the hills around it down to the sea
+
+        // The game draws the places of everything that grows from one weight map per population. The islands get weight 0 there and
+        // the wanted number shrinks with it, so the rest of the map keeps its density. Doing it twice changes nothing.
+        private void ClearIslands()
+        {
+            var plots = Interface.Oxide.DataFileSystem.ReadObject<MapForgePlots>("MapForge_Plots");
+            var handler = SingletonComponent<SpawnHandler>.Instance;
+            if (plots?.Plots == null || handler?.population2distribution == null) return;
+            var islands = plots.Plots.Where(p => p.Kind == "build" || p.Kind == "godrock").ToList();
+            if (islands.Count == 0) return;
+            // one map per step: 117 maps with 4 million cells each at once would freeze the server for seconds
+            var maps = new Queue<SpawnDistribution>(handler.population2distribution.Values);
+            timer.Repeat(0.1f, maps.Count, () =>
+            {
+                var d = maps.Dequeue();
+                var tree = d.quadtree;
+                int size = tree.Size;
+                float cell = d.area.x;      // the size of one cell
+                var bare = new HashSet<int>();
+                foreach (var p in islands)
+                {
+                    int x0 = Mathf.Max(0, Mathf.FloorToInt((p.X - IslandHalf - d.origin.x) / cell)), x1 = Mathf.Min(size - 1, Mathf.CeilToInt((p.X + IslandHalf - d.origin.x) / cell));
+                    int z0 = Mathf.Max(0, Mathf.FloorToInt((p.Z - IslandHalf - d.origin.z) / cell)), z1 = Mathf.Min(size - 1, Mathf.CeilToInt((p.Z + IslandHalf - d.origin.z) / cell));
+                    for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) if (tree.GetValue(0, x, z) > 0) bare.Add(z * size + x);
+                }
+                if (bare.Count == 0) { if (maps.Count == 0) ClearGrown(islands); return; }
+                var map = new byte[size * size];
+                double before = 0, after = 0;
+                for (int z = 0, i = 0; z < size; z++)
+                    for (int x = 0; x < size; x++, i++)
+                    {
+                        uint v = tree.GetValue(0, x, z);
+                        before += v;
+                        if (v == 0 || bare.Contains(i)) continue;
+                        map[i] = (byte)v;
+                        after += v;
+                    }
+                tree.UpdateValues(map);
+                d.Density *= (float)(after / before);
+                if (maps.Count == 0) ClearGrown(islands);
+            });
+        }
+
+        // what already grows there goes in small steps too
+        private void ClearGrown(List<MapForgePlot> islands)
+        {
+            var grown = new Queue<BaseEntity>(BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e =>
+            {
+                var at = e.transform.position;
+                if (!islands.Any(p => Mathf.Abs(at.x - p.X) < IslandHalf && Mathf.Abs(at.z - p.Z) < IslandHalf)) return false;
+                return e.GetComponent<Spawnable>()?.Population != null;
+            }));
+            if (grown.Count == 0) return;
+            Puts("Clearing " + grown.Count + " plants, rocks and barrels off " + islands.Count + " build islands.");
+            timer.Repeat(0.1f, grown.Count / 300 + 1, () =>
+            {
+                for (int i = 0; i < 300 && grown.Count > 0; i++) { var e = grown.Dequeue(); if (e != null && !e.IsDestroyed) e.Kill(); }
+            });
         }
 
         // ---------- free view from the platform to the target stands: the map keeps growing trees there ----------
