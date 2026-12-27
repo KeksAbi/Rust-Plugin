@@ -143,7 +143,7 @@ namespace Oxide.Plugins
             foreach (var player in BasePlayer.activePlayerList) ApplyMode(player);
             timer.Every(KeepMarkInterval, KeepMarkTick);
             // turrets and SAM sites placed with auto power before a reload keep it
-            foreach (var e in BaseNetworkable.serverEntities.OfType<IOEntity>().Where(x => x is AutoTurret || x is SamSite).ToList())
+            foreach (var e in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(x => x is AutoTurret || x is SamSite || x is GunTrap).ToList())
             {
                 BuildState s;
                 if (e.OwnerID != 0 && _build.TryGetValue(e.OwnerID, out s) && s.AutoPower) _powered.Add(e.net.ID.Value);
@@ -1390,7 +1390,7 @@ namespace Oxide.Plugins
             public uint ContainerColour;    // locked container colour, 0 = not decided yet
             public bool BgradeOn = true;    // BGRADE switch in the menu; keeps the chosen grade while off
             public bool AutoLock = true;    // every door you place gets a code lock with your code
-            public bool AutoPower = true;   // placed electrics get power; turrets a gun and ammo, SAM sites ammo
+            public bool AutoPower = true;   // placed electrics get power; turrets a gun and ammo, SAM sites and shotgun traps ammo
             public bool MiddleMenu;         // middle mouse with hammer or plan opens this menu (off: middle click splits stacks in peace)
             public string LockCode = "";    // your code, made once; you and your team are on every lock
 
@@ -1673,7 +1673,7 @@ namespace Oxide.Plugins
             DrawGradeCard(ui, ui.Card(ui.Root, 28, 76, 464, 356), state);
             DrawSymmetryCard(ui, ui.Card(ui.Root, 508, 76, 464, 356), state);
             AutoCard(ui, 28, "lock", "Auto lock", state.LockCode.Length > 0 ? "Doors lock with code " + state.LockCode : "Doors get a code lock", state.AutoLock, "menu.autolock");
-            AutoCard(ui, 348, "zap", "Auto power", "No wires, turrets get ammo", state.AutoPower, "menu.autopower");
+            AutoCard(ui, 348, "zap", "Auto power", "No wires, turrets, traps loaded", state.AutoPower, "menu.autopower");
             AutoCard(ui, 668, "mouse", "Middle click", "Hammer or plan opens this", state.MiddleMenu, "menu.middle");
         }
 
@@ -2010,7 +2010,7 @@ namespace Oxide.Plugins
             ShowMenu(player);
         }
 
-        // ---------- auto power: electrics run without wiring; turrets get a Python and ammo, SAM sites ammo ----------
+        // ---------- auto power: electrics run without wiring; turrets get a Python and ammo, SAM sites and shotgun traps ammo ----------
         // Nobody is on the turret list, not even you: like a shotgun trap, the turret spares whoever is
         // authorised on the TC of its building.
 
@@ -2020,8 +2020,10 @@ namespace Oxide.Plugins
 
         private void AutoPower(BasePlayer player, BaseEntity e)
         {
+            if (e == null || e.IsDestroyed || e.net == null) return;
+            if (e is GunTrap) { _powered.Add(e.net.ID.Value); Refill(e); return; }
             var io = e as IOEntity;
-            if (io == null || io.IsDestroyed || io.net == null) return;
+            if (io == null) return;
             var turret = io as AutoTurret;
             if (turret != null)
             {
@@ -2036,15 +2038,16 @@ namespace Oxide.Plugins
             if (turret != null || io is SamSite) _powered.Add(io.net.ID.Value);
             Refill(io);
             PowerUp(io);
+            // the turret first unloads and reloads the new gun, which keeps one slot busy
+            if (turret != null) timer.Once(2f, () => { if (turret != null && !turret.IsDestroyed) Refill(turret); });
         }
 
         // full magazine and every free slot full of the right ammo
-        private static void Refill(IOEntity io)
+        private static void Refill(BaseEntity e)
         {
-            var turret = io as AutoTurret;
-            var sam = io as SamSite;
-            ItemContainer inv = turret != null ? turret.inventory : sam != null ? sam.inventory : null;
-            ItemDefinition ammo = sam != null ? sam.ammoType : null;
+            var turret = e as AutoTurret;
+            var inv = (e as IItemContainerEntity)?.inventory;
+            ItemDefinition ammo = (e as SamSite)?.ammoType ?? (e as GunTrap)?.ammoType;
             if (turret != null)
             {
                 var weapon = turret.GetAttachedWeapon();
@@ -2064,7 +2067,51 @@ namespace Oxide.Plugins
                 else if (item.info == ammo && item.amount < ammo.stackable) { item.amount = ammo.stackable; item.MarkDirty(); }
             }
             if (turret != null) { turret.UpdateAttachedWeapon(); turret.UpdateTotalAmmo(); }
-            io.SendNetworkUpdate();
+            e.SendNetworkUpdate();
+        }
+
+        // what was filled for free is gone with it instead of lying on the ground
+        private void OnEntityDeath(BaseCombatEntity entity, HitInfo info) => EmptyFilled(entity);
+        private void OnEntityKill(BaseNetworkable entity) => EmptyFilled(entity);
+
+        private void EmptyFilled(BaseNetworkable entity)
+        {
+            if (_powered.Count == 0 || !(entity is AutoTurret || entity is SamSite || entity is GunTrap) || entity.net == null || !_powered.Contains(entity.net.ID.Value)) return;
+            ((IItemContainerEntity)entity).inventory?.Clear();
+        }
+
+        // RCON: turret, SAM site and shotgun trap are full after placing and leave nothing behind, killed or shot
+        [ConsoleCommand("trap.test")]
+        private void CcTrapTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var at = new Vector3(0f, 780f, -460f);
+            var all = new List<BaseCombatEntity>();
+            foreach (var name in new[] { "guntrap", "guntrap", "autoturret", "autoturret", "samsite", "samsite" })
+            {
+                var e = GameManager.server.CreateEntity(ItemManager.FindItemDefinition(name).GetComponent<ItemModDeployable>().entityPrefab.resourcePath, at + Vector3.right * (all.Count * 20f)) as BaseCombatEntity;
+                e.enableSaving = false;
+                e.Spawn();
+                AutoPower(null, e);
+                all.Add(e);
+            }
+            timer.Once(3f, () =>
+            {
+                for (int i = 0; i < all.Count; i++)
+                {
+                    var e = all[i];
+                    var where = e.transform.position;
+                    var inv = ((IItemContainerEntity)e).inventory;
+                    int slots = inv.capacity;
+                    string content = string.Join(", ", inv.itemList.Select(x => x.amount + " " + x.info.shortname));
+                    bool full = inv.itemList.Count == slots && inv.itemList.All(x => x.info.stackable == 1 || x.amount == x.info.stackable);
+                    if (i % 2 == 1) e.Die(); else e.Kill();
+                    var left = new List<BaseEntity>();
+                    foreach (var n in BaseNetworkable.serverEntities) if ((n is DroppedItem || n is DroppedItemContainer) && Vector3.Distance(n.transform.position, where) < 9f) left.Add((BaseEntity)n);
+                    Puts("trap.test: " + (full && left.Count == 0 ? "PASS " : "FAIL ") + e.ShortPrefabName + (i % 2 == 1 ? " shot" : " removed") + ": " + content + " in " + slots + " slots, left behind " + left.Count);
+                    foreach (var one in left) one.Kill();
+                }
+            });
         }
 
         private static void PowerUp(IOEntity io)
@@ -2080,11 +2127,11 @@ namespace Oxide.Plugins
             if (_powered.Count == 0) return;
             foreach (ulong id in _powered.ToList())
             {
-                var io = BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as IOEntity;
-                if (io == null || io.IsDestroyed) { _powered.Remove(id); continue; }
-                PowerUp(io);
-                var owner = BasePlayer.FindAwakeOrSleepingByID(io.OwnerID);
-                if (owner != null && InfiniteAmmo(owner)) Refill(io);
+                var e = BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as BaseEntity;
+                if (e == null || e.IsDestroyed) { _powered.Remove(id); continue; }
+                if (e is IOEntity) PowerUp((IOEntity)e);
+                var owner = BasePlayer.FindAwakeOrSleepingByID(e.OwnerID);
+                if (owner != null && InfiniteAmmo(owner)) Refill(e);
             }
         }
 

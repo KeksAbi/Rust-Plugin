@@ -98,6 +98,8 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - `/base backup`: copies of your build island, made by themselves (every few minutes with changes, on leaving, on a lost
   connection, before `/clear`), the last 8. `/base backup 1` puts one back into your bases, `/base backup now` makes one.
   A crash while saving cannot break the base file; copies from up to 24 different hours are in `data/BaseManager_History`
+- Auto power: turrets, SAM sites and shotgun traps you place are full of ammo at once; destroyed or removed, their content is gone, nothing drops
+  (console `trap.test`)
 - A workbench you place has every workbench upgrade in it (console `workbench.test`)
 - Tab "Checklist" (middle mouse, or `/base checklist`): build cost, upkeep per day, cost of all deployables, and how many of each stand on the island.
   Important ones (turrets, workbench 2 and 3, large boxes, ...) are always listed, with a red 0 when missing
