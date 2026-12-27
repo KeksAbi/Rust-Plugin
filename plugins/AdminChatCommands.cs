@@ -296,6 +296,7 @@ namespace Oxide.Plugins
             new[] { "player", "Player",
                 "/creative", "admin buffs on/off (play legit)",
                 "/noclip", "fly on/off",
+                "/flyspeed 1-100", "fly speed, 10 = normal; Shift is five times as fast",
                 "/god", "god mode on/off",
                 "/heal", "full health, food, water",
                 "/speed 0.1-10", "vehicle speed, 1 = normal",
@@ -374,6 +375,24 @@ namespace Oxide.Plugins
             SendReply(player, nowLegit
                 ? "Legit mode: creative and admin buffs OFF. Turn off noclip with /noclip first if needed."
                 : "Creative mode: admin buffs ON.");
+        }
+
+        // like noclip a setting of the client: the server asks the player's game to change it
+        [ChatCommand("flyspeed")]
+        private void CmdFlySpeed(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            float speed;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (args.Length != 1 || !float.TryParse(args[0].Replace(',', '.'), System.Globalization.NumberStyles.Float, inv, out speed) || !(speed >= 1f && speed <= 100f))
+            {
+                SendReply(player, "Usage: /flyspeed 1-100, e.g. /flyspeed 5 for careful building (10 = normal)");
+                return;
+            }
+            player.SendConsoleCommand("noclipspeed " + speed.ToString(inv));
+            player.SendConsoleCommand("noclipspeedfast " + (speed * 5f).ToString(inv));
+            player.SendConsoleCommand("noclipspeedslow " + (speed / 5f).ToString(inv));
+            SendReply(player, "Fly speed " + speed.ToString(inv) + ", with Shift " + (speed * 5f).ToString(inv) + ". /flyspeed 10 = normal");
         }
 
         [ChatCommand("noclip")]
