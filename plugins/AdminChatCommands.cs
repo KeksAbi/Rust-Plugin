@@ -2345,6 +2345,7 @@ namespace Oxide.Plugins
             if (block == null)
             {
                 var st = StateOf(player);
+                if (built is Workbench) NextTick(() => FillWorkbench(built as Workbench));
                 if (built != null && st.AutoPower) NextTick(() => AutoPower(player, built));
                 if (built != null && st.ActiveOrder > 1) NextTick(() => CopyDeployable(player, built, st.Center, st.ActiveOrder));
                 return;
@@ -2490,6 +2491,46 @@ namespace Oxide.Plugins
             return true;
         }
 
+        // one of every upgrade the game has and this bench takes; returns the ones it refused
+        private static List<string> FillWorkbench(Workbench bench)
+        {
+            var refused = new List<string>();
+            if (bench == null || bench.IsDestroyed || bench.inventory == null) return refused;
+            foreach (var def in ItemManager.itemList)
+            {
+                if (def.GetComponent<ItemModWorkbenchUpgrade>() == null || bench.inventory.GetAmount(def.itemid, false) > 0) continue;
+                var item = ItemManager.Create(def);
+                if (item.MoveToContainer(bench.inventory)) continue;
+                refused.Add(def.shortname);
+                item.Remove();
+            }
+            bench.SendNetworkUpdate();
+            return refused;
+        }
+
+        // RCON: every kind of workbench in the air, filled twice
+        [ConsoleCommand("workbench.test")]
+        private void CcWorkbenchTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            int all = ItemManager.itemList.Count(d => d.GetComponent<ItemModWorkbenchUpgrade>() != null);
+            foreach (var name in new[] { "workbench1", "workbench2", "workbench3", "iotable" })
+            {
+                var def = ItemManager.FindItemDefinition(name);
+                var bench = GameManager.server.CreateEntity(def.GetComponent<ItemModDeployable>().entityPrefab.resourcePath, new Vector3(0f, 760f, -460f)) as Workbench;
+                if (bench == null) { Puts("workbench.test: " + name + " is no workbench"); continue; }
+                bench.enableSaving = false;
+                bench.Spawn();
+                var refused = FillWorkbench(bench);
+                int count = bench.inventory.itemList.Count;
+                FillWorkbench(bench);
+                bool good = count + refused.Count == all && bench.inventory.itemList.Count == count && bench.InstalledUpgradeCount == count;
+                Puts("workbench.test: " + (good && refused.Count == 0 ? "PASS " : good ? "PARTLY " : "FAIL ") + name + ": " + count + " of " + all + " upgrades, active " + bench.InstalledUpgradeCount + (refused.Count > 0 ? ", refused: " + string.Join(", ", refused) : ""));
+                bench.inventory.Clear();
+                bench.Kill();
+            }
+        }
+
         // RCON: copies that touch nothing are their own building, touching ones join, and two buildings with cupboards are never connected
         [ConsoleCommand("symmetry.test")]
         private void CcSymmetryTest(ConsoleSystem.Arg arg)
@@ -2592,6 +2633,7 @@ namespace Oxide.Plugins
                     foreach (var id in ((BuildingPrivlidge)source).authorizedPlayers) cupboard.authorizedPlayers.Add(id);
                     cupboard.SendNetworkUpdate();
                 }
+                FillWorkbench(copy as Workbench);
                 if (copy is Door && state.AutoLock) AutoLockDoor(player, copy);
                 if (state.AutoPower) AutoPower(player, copy);
                 BaseManager?.Call("TrackCopy", player, copy);
