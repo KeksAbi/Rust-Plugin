@@ -223,6 +223,7 @@ namespace Oxide.Plugins
             timer.Every(SelectionInterval, SelectionTick);
             timer.Every(JobTick, JobTickAll);
             timer.Every(5f, KeepAlive);
+            timer.Every(0.5f, ZoneTick);
             timer.Every(AutosaveEvery, Autosave);
         }
 
@@ -260,6 +261,7 @@ namespace Oxide.Plugins
             if (_jobs.TryGetValue(player.userID, out job) && job.Room == 0) { job.XRay = false; XRay(job); } // nothing stays left out; raid rooms: JobTickAll
             _previews.Remove(player.userID);
             _ui.Remove(player.userID);
+            _showTc.Remove(player.userID);
         }
 
         // old FootprintTester saves become bases with one phase (foundations and TCs, no tracked order)
@@ -5427,6 +5429,198 @@ namespace Oxide.Plugins
                 Puts("contenttest: " + (problems.Count == 0 ? "PASS, " + info : "FAIL\n  " + string.Join("\n  ", problems.ToArray())));
             };
             run(0);
+        }
+
+        // ---------- /showtc: outline of the building blocked zone of every tool cupboard ----------
+
+        private const float ZoneView = 120f, ZoneRedraw = 2f;
+
+        private class Zone
+        {
+            public ulong Key;                                              // changes with every part built or removed
+            public List<KeyValuePair<Vector3, Vector3>> Lines;
+        }
+
+        private readonly Dictionary<ulong, float> _showTc = new Dictionary<ulong, float>(); // player -> next redraw
+        private readonly Dictionary<uint, Zone> _zones = new Dictionary<uint, Zone>();      // building id -> outline
+
+        [ChatCommand("showtc")]
+        private void CmdShowTc(BasePlayer player, string command, string[] args)
+        {
+            if (player == null) return;
+            if (_showTc.Remove(player.userID)) { SendReply(player, "Tool cupboard zones hidden."); return; }
+            if (!CanUse(player)) { SendReply(player, "Only in a build room, or in a raid room before the raid starts."); return; }
+            _showTc[player.userID] = 0f;
+            SendReply(player, "Building blocked zone of every tool cupboard within " + ZoneView + " m: green = you may build, red = blocked. It grows with the base. Again /showtc hides it.");
+        }
+
+        private void ZoneTick()
+        {
+            if (_showTc.Count == 0) { _zones.Clear(); return; }
+            foreach (var id in _showTc.Keys.ToList())
+            {
+                var player = BasePlayer.FindByID(id);
+                if (player == null || !CanUse(player)) { _showTc.Remove(id); continue; }
+                bool changed = false;
+                var show = new List<KeyValuePair<Zone, bool>>();
+                foreach (var building in BuildingManager.server.buildingDictionary.Values)
+                {
+                    var tc = building.buildingPrivileges != null && building.buildingPrivileges.Count > 0 ? building.GetDominatingBuildingPrivilege() : null;
+                    if (tc == null || Dist2D(tc.transform.position, player.transform.position) > ZoneView) continue;
+                    ulong key = 0;
+                    foreach (var b in building.buildingBlocks) if (b != null && b.net != null) key += b.net.ID.Value * 2654435761UL + 1;
+                    Zone zone;
+                    if (!_zones.TryGetValue(building.ID, out zone) || zone.Key != key)
+                    {
+                        _zones[building.ID] = zone = new Zone { Key = key, Lines = Outline(building.buildingBlocks) };
+                        for (int i = 0; i < zone.Lines.Count; i++) zone.Lines[i] = new KeyValuePair<Vector3, Vector3>(OnGround(zone.Lines[i].Key), OnGround(zone.Lines[i].Value));
+                        changed = true;
+                    }
+                    show.Add(new KeyValuePair<Zone, bool>(zone, tc.CanBuild(player)));
+                }
+                if (show.Count == 0 || !changed && Time.realtimeSinceStartup < _showTc[id]) continue;
+                _showTc[id] = Time.realtimeSinceStartup + ZoneRedraw - 0.1f;
+                AsAdmin(player, () => { foreach (var z in show) foreach (var line in z.Key.Lines) Line(player, ZoneRedraw + 0.2f, z.Value ? Green : Red, line.Key, line.Value); });
+            }
+        }
+
+        private Vector3 OnGround(Vector3 p) => new Vector3(p.x, GroundAt(p) + 0.4f, p.z);
+
+        // The game blocks everything within TcRange of any part of the building (box to box). At the height of the lowest part
+        // that is a rectangle with round corners around each part; only the pieces outside of all others make the outline.
+        private static List<KeyValuePair<Vector3, Vector3>> Outline(IEnumerable<BuildingBlock> blocks)
+        {
+            var boxes = blocks.Where(b => b != null && !b.IsDestroyed).Select(b => b.WorldSpaceBounds()).ToList();
+            var lines = new List<KeyValuePair<Vector3, Vector3>>();
+            if (boxes.Count == 0) return lines;
+            float ground = boxes.Min(b => b.position.y - b.extents.y);
+            var parts = new Dictionary<string, KeyValuePair<OBB, float>>();   // one per footprint: walls on several floors count once
+            foreach (var b in boxes)
+            {
+                float up = Mathf.Max(0f, b.position.y - b.extents.y - ground - 1f), reach = TcRange * TcRange - up * up;   // 1 m: what gets built has a height too
+                if (reach <= 0f) continue;
+                string at = b.position.x.ToString("F1") + "/" + b.position.z.ToString("F1") + "/" + b.forward.x.ToString("F1") + "/" + b.forward.z.ToString("F1") + "/" + b.extents.x.ToString("F1") + "/" + b.extents.z.ToString("F1");
+                KeyValuePair<OBB, float> known;
+                if (!parts.TryGetValue(at, out known) || known.Value < Mathf.Sqrt(reach)) parts[at] = new KeyValuePair<OBB, float>(b, Mathf.Sqrt(reach));
+            }
+            // outer parts first: they cover most pieces, so the search below ends early
+            var centre = new Vector3(boxes.Average(b => b.position.x), 0f, boxes.Average(b => b.position.z));
+            var all = parts.Values.OrderByDescending(p => Dist2D(p.Key.position, centre)).ToList();
+            var flat = all.Select(p => new[] { p.Key.position.x, p.Key.position.z, p.Key.right.x, p.Key.right.z, p.Key.extents.x, p.Key.forward.x, p.Key.forward.z, p.Key.extents.z, (p.Value - 0.15f) * (p.Value - 0.15f) }).ToArray();
+            const int arc = 8;
+            int cover = 0;                                                    // the part that covered the last piece mostly covers the next one too
+            for (int k = 0; k < all.Count; k++)
+            {
+                var box = all[k].Key;
+                var ring = new List<Vector3>();
+                for (int corner = 0; corner < 4; corner++)
+                {
+                    Vector3 c = box.position + box.right * (corner == 0 || corner == 3 ? box.extents.x : -box.extents.x) + box.forward * (corner < 2 ? box.extents.z : -box.extents.z);
+                    for (int i = 0; i <= arc; i++)
+                    {
+                        float a = (corner + (float)i / arc) * Mathf.PI / 2f;
+                        ring.Add(c + (box.right * Mathf.Cos(a) + box.forward * Mathf.Sin(a)) * all[k].Value);
+                    }
+                }
+                for (int i = 0; i < ring.Count; i++)
+                {
+                    Vector3 a = ring[i], z = ring[(i + 1) % ring.Count], mid = (a + z) / 2f;
+                    bool inside = cover != k && Covers(flat[cover], mid.x, mid.z);
+                    for (int o = 0; o < flat.Length && !inside; o++)
+                        if (o != k && Covers(flat[o], mid.x, mid.z)) { inside = true; cover = o; }
+                    a.y = z.y = ground;
+                    if (!inside) lines.Add(new KeyValuePair<Vector3, Vector3>(a, z));
+                }
+            }
+            return lines;
+        }
+
+        // FlatDistance in plain numbers: position, right and half width, forward and half depth, reach squared
+        private static bool Covers(float[] f, float x, float z)
+        {
+            x -= f[0];
+            z -= f[1];
+            float a = Math.Abs(x * f[2] + z * f[3]) - f[4], b = Math.Abs(x * f[5] + z * f[6]) - f[7];
+            if (a < 0f) a = 0f;
+            if (b < 0f) b = 0f;
+            return a * a + b * b < f[8];
+        }
+
+        private static float FlatDistance(OBB box, Vector3 p)
+        {
+            Vector3 d = p - box.position;
+            d.y = 0f;
+            float x = Mathf.Max(0f, Mathf.Abs(Vector3.Dot(d, box.right)) - box.extents.x), z = Mathf.Max(0f, Mathf.Abs(Vector3.Dot(d, box.forward)) - box.extents.z);
+            return Mathf.Sqrt(x * x + z * z);
+        }
+
+        // RCON: asks the game on both sides of every line whether that spot is blocked, before and after the base grows
+        [ConsoleCommand("base.zonetest")]
+        private void CcZoneTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null || _testing) return;
+            _testing = _quiet = true;
+            ClearTest();
+            var problems = new List<string>();
+            string info = "";
+            try
+            {
+                var at = new Vector3(0f, 700f, 400f);
+                var bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", at + Vector3.up * 5f) as BasePlayer;
+                bot.enableSaving = false;
+                bot.userID = TestId;
+                bot.UserIDString = TestId.ToString();
+                bot.Spawn();
+                BuildingBlock root = null;
+                Action<string, float, float, float, float> build = (name, x, y, z, yaw) =>
+                {
+                    var e = (BuildingBlock)GameManager.server.CreateEntity("assets/prefabs/building core/" + name + ".prefab", at + new Vector3(x, y, z), YawQ(yaw));
+                    e.OwnerID = TestId;
+                    e.grounded = true;
+                    e.Spawn();
+                    if (root == null) { root = e; e.AttachToBuilding(BuildingManager.server.NewBuildingID()); } else e.AttachToBuilding(root);
+                };
+                Func<Vector3, bool> blocked = p => bot.GetBuildingPrivilege(new OBB(p, Quaternion.identity, new Bounds(Vector3.zero, Vector3.one * 0.02f)), false, 0f, null, false) != null;
+                Action<string> compare = name =>
+                {
+                    Physics.SyncTransforms();
+                    var lines = Outline(root.GetBuilding().buildingBlocks);
+                    var boxes = root.GetBuilding().buildingBlocks.Select(b => b.WorldSpaceBounds()).ToList();
+                    int wrong = 0;
+                    foreach (var line in lines)
+                    {
+                        Vector3 mid = (line.Key + line.Value) / 2f + Vector3.up * 0.5f;
+                        var near = boxes.OrderBy(b => FlatDistance(b, mid)).First();
+                        Vector3 outward = mid - near.ClosestPoint(mid);
+                        outward.y = 0f;
+                        outward.Normalize();
+                        Vector3 beyond = mid + outward * 0.5f;   // in an inner corner the next part may reach there
+                        if (!blocked(mid - outward * 0.5f) || blocked(beyond) != boxes.Any(b => FlatDistance(b, beyond) <= TcRange)) wrong++;
+                    }
+                    if (wrong > 0 || lines.Count == 0) problems.Add(name + ": " + wrong + " of " + lines.Count + " lines are not where the game blocks");
+                    info += (info == "" ? "" : ", ") + name + " " + lines.Count + " lines, " + lines.Sum(l => Vector3.Distance(l.Key, l.Value)).ToString("F0") + " m, " + lines.Max(l => l.Key.x - at.x).ToString("F1") + " m to the side";
+                };
+                build("foundation/foundation", 0f, 0f, 0f, 0f);
+                var tc = (BuildingPrivlidge)GameManager.server.CreateEntity(DeployPrefab("cupboard.tool"), at, Quaternion.identity);
+                tc.OwnerID = TestId;
+                tc.Spawn();
+                tc.AttachToBuilding(root);
+                compare("one foundation");
+                for (int i = 1; i <= 6; i++) build("foundation/foundation", 3f * i, 0f, 0f, 0f);
+                compare("arm of 7");
+                for (int i = 1; i <= 8; i++) build("foundation/foundation", 18f, 0f, 3f * i, 0f);
+                build("wall/wall", 18f, 0f, 25.5f, 270f);
+                build("foundation/foundation", -4f, 0f, 1f, 30f);
+                compare("corner, wall and a turned one");
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                for (int x = 0; x < 20; x++) for (int z = 0; z < 20; z++) build("foundation/foundation", 40f + 3f * x, 0f, 3f * z, 0f);
+                watch.Restart();
+                int n = Outline(root.GetBuilding().buildingBlocks).Count;
+                info += ", " + root.GetBuilding().buildingBlocks.Count + " parts: " + n + " lines in " + watch.ElapsedMilliseconds + " ms";
+            }
+            catch (Exception e) { problems.Add(e.ToString()); }
+            finally { ClearTest(); _testing = _quiet = false; }
+            Puts("zonetest: " + (problems.Count == 0 ? "PASS, " : "FAIL\n  " + string.Join("\n  ", problems) + "\n  ") + info);
         }
 
         // ---------- self-check of the phases: RCON "base.phasetest" ----------

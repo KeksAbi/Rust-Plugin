@@ -305,6 +305,7 @@ namespace Oxide.Plugins
             new[] { "build", "Build",
                 "/menu", "build menu (middle-click with hammer/plan if switched on there)",
                 "/bgrade all 1-4|skin [force]", "your parts within 100 m to this grade, force = better ones too",
+                "/showtc", "outline of the building blocked zone of every tool cupboard, on/off",
                 "Hammer + R", "remove the piece in front of you",
                 "/color", "container pieces in one color",
                 "/merge", "join your own pieces (40 m) into one building",
