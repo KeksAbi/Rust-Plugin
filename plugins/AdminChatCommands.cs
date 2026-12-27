@@ -1138,9 +1138,25 @@ namespace Oxide.Plugins
                 SendReply(player, "Ctrl+E: look at a foundation or a floor.");
                 return;
             }
-            bool roof;
-            int walls = HoneycombAt(block, floorPrefab, player.userID, out roof);
-            SendReply(player, "Honeycomb: placed " + walls + (walls == 1 ? " wall" : " walls") + (roof ? " and a ceiling." : "."));
+            int roofs, twins;
+            int walls = HoneycombAll(block, floorPrefab, player.userID, StateOf(player), out roofs, out twins);
+            SendReply(player, "Honeycomb: placed " + walls + (walls == 1 ? " wall" : " walls") + (roofs == 0 ? "" : roofs == 1 ? " and a ceiling" : " and " + roofs + " ceilings") + (twins > 0 ? " (with " + twins + " symmetric)." : "."));
+        }
+
+        // the cell and, with symmetry on, its twins: each one is filled up for itself
+        private int HoneycombAll(BuildingBlock block, string floorPrefab, ulong ownerId, BuildState state, out int roofs, out int twins)
+        {
+            var cells = SymmetricTwins(block, state);
+            twins = cells.Count;
+            cells.Insert(0, block);
+            int walls = roofs = 0;
+            foreach (var cell in cells)
+            {
+                bool roof;
+                walls += HoneycombAt(cell, floorPrefab, ownerId, out roof);
+                if (roof) roofs++;
+            }
+            return walls;
         }
 
         private static int HoneycombAt(BuildingBlock block, string floorPrefab, ulong ownerId, out bool roof)
@@ -1204,7 +1220,7 @@ namespace Oxide.Plugins
             if (block == null) return null;
             block.OwnerID = ownerId;
             block.Spawn();
-            block.AttachToBuilding(source);
+            if (!JoinBuilding(block)) { block.Kill(); return null; }
             ChangeGrade(block, source.grade, source.skinID, colour > 0 ? (uint?)colour : null);
             block.SetHealthToMax();
             block.SendNetworkUpdate();
@@ -2431,6 +2447,13 @@ namespace Oxide.Plugins
                 var source = found(15f);
                 for (int k = 1; k < 3; k++) SpawnCopy(source, at, 120f * k, id, 0, new List<Vector3>());
                 if (all().Count != 3 || all().Select(b => b.buildingID).Distinct().Count() != 3) problems.Add("3 arms: " + all().Count + " parts in " + all().Select(b => b.buildingID).Distinct().Count() + " buildings");
+                var state = new BuildState { HasCenter = true, Center = at, Enabled = true };
+                state.Orders.Add(3);
+                int roofs, twins;
+                int walls = HoneycombAll(source, FloorAbove["foundation"], id, state, out roofs, out twins);
+                if (walls != 12 || roofs != 3 || twins != 2 || all().GroupBy(b => b.buildingID).Count() != 3 || all().GroupBy(b => b.buildingID).Any(g => g.Count() != 6))
+                    problems.Add("honeycomb: " + walls + " walls, " + roofs + " ceilings, " + twins + " twins, buildings " + string.Join(" ", all().GroupBy(b => b.buildingID).Select(g => g.Count())));
+                foreach (var b in all()) if (!IsFoundation(b)) b.Kill();
                 var next = found(18f);
                 for (int k = 1; k < 3; k++) SpawnCopy(next, at, 120f * k, id, 0, new List<Vector3>());
                 if (all().Count != 6 || all().GroupBy(b => b.buildingID).Any(g => g.Count() != 2) || next.buildingID != source.buildingID) problems.Add("grown arms: " + string.Join(" ", all().GroupBy(b => b.buildingID).Select(g => g.Count())) + " instead of 2 2 2");
