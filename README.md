@@ -156,6 +156,7 @@ copy (`<mapname>_<hash>.map`).
   download (`tools/MapHost.ps1` behind a free Cloudflare quick tunnel) and tells the server the map link through
   `plugins/PublicMap.cs` (RCON `public.map <link>|off`). Nobody has to install anything: the game downloads the map while
   joining. The join command is in the clipboard. `tools/GoPublic.ps1 -Off` closes it again; so does a server restart.
+  While it is closed only the owner from `users.cfg` gets in, also over Tailscale or the home network (RCON `public.test`).
 - Never tunnel the RCON port 28016.
 
 Menu choices are stored in `carbon/data/AdminChatCommands_Build.json` and survive reloads and restarts.
