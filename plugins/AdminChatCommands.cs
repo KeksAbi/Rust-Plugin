@@ -314,6 +314,7 @@ namespace Oxide.Plugins
                 "/color", "container pieces in one color",
                 "/merge", "sort the parts within 40 m into buildings by what really touches",
                 "/clear inventory", "empty your inventory",
+                "/clearground", "remove everything that lies on the ground",
                 "/clear buildings [type] [radius]", "delete buildings around you, then /confirm",
                 "/clear except", "pick foundations to keep, then /clear buildings" },
             new[] { "base", "Save and load bases (Base Manager)",
@@ -486,6 +487,55 @@ namespace Oxide.Plugins
             "Type: walls, floors, foundations, doors, deployables (no type = everything)\n" +
             "/clear except = pick foundations to keep, then /clear buildings [radius] and /confirm; /clear cancel drops the pick";
 
+        // what lies on the ground: the whole build island, elsewhere (raid preparation, admins) 100 m around the player
+        [ChatCommand("clearground")]
+        private void CmdClearGround(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            var plot = Lobby?.Call("BuildPlot", player);
+            int n = plot is Vector4 ? ClearGround((Vector4)plot, IslandReach) : ClearGround(player.transform.position, 100f);
+            SendReply(player, n == 0 ? "Nothing lies on the ground." : n + (n == 1 ? " item" : " items") + " removed from the ground.");
+        }
+
+        private static int ClearGround(Vector3 center, float half)
+        {
+            var lying = BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => (e is DroppedItem || e is DroppedItemContainer) && !e.IsDestroyed &&
+                Mathf.Abs(e.transform.position.x - center.x) <= half && Mathf.Abs(e.transform.position.z - center.z) <= half).ToList();
+            foreach (var e in lying)
+            {
+                (e as DroppedItemContainer)?.inventory?.Clear();        // a bag would drop its content
+                e.Kill();
+            }
+            return lying.Count;
+        }
+
+        // RCON: things on the ground go, a box and what lies further away stay
+        [ConsoleCommand("ground.test")]
+        private void CcGroundTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var at = new Vector3(0f, 720f, -900f);
+            System.Func<float, BaseEntity> drop = x => ItemManager.CreateByName("wood", 5).Drop(at + Vector3.right * x, Vector3.zero);
+            BaseEntity near = drop(0f), far = drop(60f);
+            var bag = GameManager.server.CreateEntity("assets/prefabs/misc/item drop/item_drop_backpack.prefab", at + Vector3.right * 3f) as DroppedItemContainer;
+            bag.inventory = new ItemContainer();
+            bag.inventory.ServerInitialize(null, 6);
+            bag.inventory.GiveUID();
+            bag.Spawn();
+            ItemManager.CreateByName("stones", 5).MoveToContainer(bag.inventory);
+            var box = GameManager.server.CreateEntity("assets/prefabs/deployable/large wood storage/box.wooden.large.prefab", at + Vector3.right * 6f);
+            box.enableSaving = false;
+            box.Spawn();
+            int n = ClearGround(at, 30f);
+            NextTick(() =>
+            {
+                bool ok = n == 2 && (near == null || near.IsDestroyed) && (bag == null || bag.IsDestroyed) && far != null && !far.IsDestroyed && box != null && !box.IsDestroyed && ClearGround(at, 30f) == 0;
+                Puts("ground.test: " + (ok ? "PASS" : "FAIL, removed " + n));
+                if (far != null && !far.IsDestroyed) far.Kill();
+                if (box != null && !box.IsDestroyed) box.Kill();
+            });
+        }
+
         // /clear inventory at once; /clear buildings only counts, /confirm removes: building blocks plus everything attached (doors, TCs, boxes ...)
         [ChatCommand("clear")]
         private void CmdClear(BasePlayer player, string command, string[] args)
@@ -499,6 +549,7 @@ namespace Oxide.Plugins
                 SendReply(player, "Inventory emptied.");
                 return;
             }
+            if (sub == "ground") { CmdClearGround(player, command, args); return; }
             if (sub == "except")
             {
                 _keep[player.userID] = new HashSet<BuildingBlock>();

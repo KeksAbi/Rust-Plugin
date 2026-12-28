@@ -118,6 +118,7 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - Map marker teleports you onto the highest point at that spot
 - `/merge` sorts the parts within 40 m into buildings by what really touches (console `base.regroup SteamId`, `symmetry.test`), `/color` unifies container skin colours
 - `/clear inventory` empties your inventory.
+- `/clearground` removes every item and bag on the ground of your build island (elsewhere 100 m around you). RCON `ground.test`
 - `/clear buildings [radius]` counts every building (blocks plus attached doors, TCs, boxes) within the radius in
   foundations (default 80 = 240 m); `/confirm` within 30 s removes them. `/clear buildings <kind> [radius]` only one kind: `walls` (with doorways, windows, half and
   low walls), `floors`, `foundations`, `doors` or `deployables` (everything that is neither a building block nor a door)
