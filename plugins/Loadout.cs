@@ -225,7 +225,7 @@ namespace Oxide.Plugins
 
         // ---------- easy locker, easy box: a named hammer fills what it hits ----------
 
-        private const string LockerTool = "Easy Locker: ", BoxTool = "Easy Box: ", BoxSaveTool = "Save Easy Box: ";
+        private const string LockerTool = "Easy Locker: ", BoxTool = "Easy Box: ", BoxSaveTool = "Save Easy Box: ", BoxFillTool = "Fill Easy Box: ";      // the last one with slot and stacks: "2 x 1000"
         private const int LockerRow = 14, LockerWear = 8;   // Locker.setSize and attireSize: per row 8 wear slots (last = backpack), then 6 belt slots
 
         private readonly Dictionary<ulong, int> _nextRow = new Dictionary<ulong, int>();     // /easylocker nextrow: row (from 0) that the next hit replaces
@@ -258,13 +258,27 @@ namespace Oxide.Plugins
                 SendReply(player, "The next locker you hit gets the kit in row " + row + ", what is in that row is deleted. After that the hammer fills empty rows again.");
                 return;
             }
+            if (!locker && sub == "fill")
+            {
+                int slot, stacks;
+                if (args.Length != 3 || !int.TryParse(args[1], out slot) || !int.TryParse(args[2], out stacks) || slot < 1 || slot > 6 || stacks < 1)
+                {
+                    SendReply(player, "/easybox fill <slot 1-6> <stacks>  hammer: every box you hit gets that many full stacks of the item in this hotbar slot. 1000 = until the box is full.");
+                    return;
+                }
+                string tool = BoxFillTool + slot + " x " + stacks;
+                var old = player.inventory.containerBelt.itemList.Concat(player.inventory.containerMain.itemList).FirstOrDefault(i => i.name != null && i.name.StartsWith(BoxFillTool));
+                if (old != null) { old.name = tool; old.MarkDirty(); }       // one hammer, new numbers
+                GiveTool(player, tool, "Hit a box: up to " + stacks + " full stacks of what is in hotbar slot " + slot + " at that moment.");
+                return;
+            }
             bool known = locker ? mine.Lockers.ContainsKey(name) : mine.Boxes.ContainsKey(name);
             if (name == "" || sub != "save" && sub != "get" && sub != "delete")
             {
                 var names = locker ? mine.Lockers.Keys.ToList() : mine.Boxes.Keys.ToList();
                 SendReply(player, "<color=#ffcc00>" + (locker ? "Your locker kits: " : "Your boxes: ") + "</color>" + (names.Count > 0 ? string.Join(", ", names.OrderBy(n => n)) : "(none)") +
                     "\n" + cmd + " save <name>  " + (locker ? "your hotbar and armor as a kit" : "hammer: hit the box to save") +
-                    "\n" + cmd + " get <name>  hammer: hit a " + (locker ? "locker, each hit fills one empty row, or a box" : "box to fill it") + (locker ? "\n" + cmd + " nextrow <1-3>  the next hit replaces this row" : "") + "\n" + cmd + " delete <name>");
+                    "\n" + cmd + " get <name>  hammer: hit a " + (locker ? "locker, each hit fills one empty row, or a box" : "box to fill it") + (locker ? "\n" + cmd + " nextrow <1-3>  the next hit replaces this row" : "\n" + cmd + " fill <slot 1-6> <stacks>  hammer: full stacks of the item in this hotbar slot, 1000 = full box") + "\n" + cmd + " delete <name>");
                 return;
             }
             if (sub == "save" && !known && (name.Length > 30 || mine.Lockers.Count + mine.Boxes.Count >= 100)) { SendReply(player, "<color=#ff5555>Name too long, or already 100 saved.</color>"); return; }
@@ -295,7 +309,7 @@ namespace Oxide.Plugins
         }
 
         private static bool IsTool(ItemData d) => IsTool(d.Name);
-        private static bool IsTool(string name) => name != null && (name.StartsWith(LockerTool) || name.StartsWith(BoxTool) || name.StartsWith(BoxSaveTool));
+        private static bool IsTool(string name) => name != null && (name.StartsWith(LockerTool) || name.StartsWith(BoxTool) || name.StartsWith(BoxSaveTool) || name.StartsWith(BoxFillTool));
 
         private void GiveTool(BasePlayer player, string name, string text)
         {
@@ -342,6 +356,7 @@ namespace Oxide.Plugins
             bool locker = tool.name.StartsWith(LockerTool), save = tool.name.StartsWith(BoxSaveTool);
             string name = tool.name.Substring((locker ? LockerTool : save ? BoxSaveTool : BoxTool).Length);
             if (hit == null || hit.inventory == null || (locker ? !(hit is Locker || hit is BoxStorage) : hit is Locker)) return locker ? "Hit a locker or a box with this hammer." : "Hit a box with this hammer.";
+            if (tool.name.StartsWith(BoxFillTool)) return FillStacks(player, tool.name.Substring(BoxFillTool.Length), hit.inventory);
             PlayerLoadouts mine;
             if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
             if (save)
@@ -401,6 +416,22 @@ namespace Oxide.Plugins
             }
             if (put == 0) return "<color=#ff5555>" + (Free(box, box.capacity) < 0 ? "Box is full." : "This container does not take these items.") + "</color>";
             return "\"" + name + "\": " + put + " stacks put in." + (put < items.Count ? " <color=#ff5555>" + (items.Count - put) + " did not fit.</color>" : "");
+        }
+
+        private string FillStacks(BasePlayer player, string numbers, ItemContainer box)
+        {
+            var parts = numbers.Split('x');
+            int slot, stacks;
+            if (parts.Length != 2 || !int.TryParse(parts[0], out slot) || !int.TryParse(parts[1], out stacks)) return "/easybox fill <slot 1-6> <stacks>";
+            var item = player.inventory.containerBelt.GetSlot(slot - 1);
+            if (item == null || IsTool(item.name)) return "<color=#ff5555>Put the item into hotbar slot " + slot + " first.</color>";
+            var one = Capture(item);
+            one.Amount = Math.Max(1, box.maxStackSize > 0 ? Math.Min(item.info.stackable, box.maxStackSize) : item.info.stackable);
+            int put = 0, free;
+            while (put < stacks && (free = Free(box, box.capacity)) >= 0 && PutInto(box, one, free)) put++;
+            bool full = Free(box, box.capacity) < 0;
+            if (put == 0) return "<color=#ff5555>" + (full ? "Box is full." : "This container does not take this item.") + "</color>";
+            return put + " x " + one.Amount + " " + item.info.displayName.english + " put in." + (full ? " Box is full." : "");
         }
 
         private bool PutInto(ItemContainer container, ItemData d, int slot)
@@ -569,6 +600,28 @@ namespace Oxide.Plugins
                 check(small.inventory.itemList.Count == 2, "the small box has " + small.inventory.itemList.Count + " stacks");
                 for (int i = 0; i < 20; i++) UseTool(bot, tool(BoxTool + "rockets"), small);
                 check(UseTool(bot, tool(BoxTool + "rockets"), small).Contains("full"), "a full box is not refused");
+
+                // fill: full stacks of a hotbar item, a given number or until the box is full
+                inv.Strip();
+                give("wood", 3, inv.containerBelt, 1);
+                give("rifle.ak", 1, inv.containerBelt, 2);
+                foreach (var bad in new[] { new[] { "fill", "7", "1" }, new[] { "fill", "0", "1" }, new[] { "fill", "2", "0" }, new[] { "fill", "2" } }) Easy(bot, false, bad);
+                check(!inv.containerBelt.itemList.Any(i => IsTool(i.name)), "fill accepts wrong numbers");
+                var store = (StorageContainer)spawn("box.wooden.large", 35);
+                give("stones", 5, store.inventory, 0);
+                int wood = ItemManager.FindItemDefinition("wood").stackable, room = store.inventory.capacity;
+                Easy(bot, false, new[] { "fill", "2", "3" });
+                UseTool(bot, tool(BoxFillTool + "2 x 3"), store);
+                check(store.inventory.itemList.Count == 4 && store.inventory.itemList.Count(i => i.info.shortname == "wood" && i.amount == wood) == 3, "fill 3: " + store.inventory.itemList.Count + " stacks in the box");
+                Easy(bot, false, new[] { "fill", "3", "1000" });
+                check(inv.containerBelt.itemList.Count(i => IsTool(i.name)) == 1, "more than one fill hammer");
+                UseTool(bot, tool(BoxFillTool + "3 x 1000"), store);
+                check(store.inventory.itemList.Count == room && store.inventory.itemList.Count(i => i.info.shortname == "rifle.ak") == room - 4 && store.inventory.GetSlot(0).amount == 5, "fill 1000 does not fill the box");
+                check(UseTool(bot, tool(BoxFillTool + "3 x 1000"), store).Contains("full") && inv.containerBelt.GetSlot(1)?.amount == 3, "a full box is not refused, or the hotbar changed");
+                inv.containerBelt.GetSlot(2).Remove();
+                inv.containerBelt.GetSlot(2)?.RemoveFromContainer();
+                ItemManager.DoRemoves();
+                check(UseTool(bot, tool(BoxFillTool + "3 x 1000"), big).Contains("Put the item"), "an empty hotbar slot is not reported");
 
                 var twin = (StorageContainer)spawn("box.wooden.large", 25);
                 give("stones", 5, twin.inventory, 2);

@@ -327,6 +327,7 @@ namespace Oxide.Plugins
                 "/easylocker save | get name", "hotbar and armor as a kit, hammer fills a locker row per hit, or rows of a box",
                 "/easylocker nextrow 1-3", "the next hit replaces this row",
                 "/easybox save | get name", "hammer saves a box, hammer fills others with it",
+                "/easybox fill 1-6 stacks", "hammer puts full stacks of this hotbar slot into boxes, 1000 = full",
                 "/base start name", "record: build, upgrade, demolish",
                 "/base save [name]", "save current phase, next one starts",
                 "/base save finish", "save last phase, base done",

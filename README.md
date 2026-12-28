@@ -283,7 +283,8 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
   `/easylocker nextrow <1-3>`: the next hit replaces this row (what is in it is deleted), then empty rows again; `nextrow off` cancels.
 - `/easybox save <name>` gives a hammer, the box you hit is saved. `/easybox get <name>` gives a hammer that puts the same
   items into every box you hit; what is in there stays. Both: `delete <name>`, without arguments the list.
-- With symmetry on (build menu) both hammers also fill the symmetric boxes and lockers. What you change in a box or locker by hand
+- `/easybox fill <slot 1-6> <stacks>` gives a hammer: each box you hit gets that many full stacks of the item in this hotbar slot, 1000 = until it is full.
+- With symmetry on (build menu) these hammers also fill the symmetric boxes and lockers. What you change in a box or locker by hand
   goes into its symmetric copies when you close it; slots where a copy holds something else are left alone.
   Console `loadout.easytest` checks all of this.
 
