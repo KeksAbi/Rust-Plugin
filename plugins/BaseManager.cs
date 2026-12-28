@@ -465,6 +465,12 @@ namespace Oxide.Plugins
             return name != null && System.Text.RegularExpressions.Regex.IsMatch(name, @"^[A-Za-z0-9_-]{1,24}$");
         }
 
+        // the text of an input field. Args are StringViews: string.Join(" ", arg.Args, 2, n) gives "Facepunch.StringView[] 2 1"
+        private static string Typed(ConsoleSystem.Arg arg, int from)
+        {
+            return arg.Args == null ? "" : string.Join(" ", Enumerable.Range(from, Mathf.Max(0, arg.Args.Length - from)).Select(i => arg.GetString(i, "")).ToArray()).Trim();
+        }
+
         // what somebody typed as a name: umlauts written out, everything else that does not fit becomes _
         private static string CleanName(string name)
         {
@@ -4449,7 +4455,7 @@ namespace Oxide.Plugins
             var ui = UiOf(player);
             var s = SessionOf(player);
             var b = s?.Base;
-            string text = arg.Args != null && arg.Args.Length > 2 ? string.Join(" ", arg.Args, 2, arg.Args.Length - 2).Trim() : "";
+            string text = Typed(arg, 2);
             int k = arg.GetInt(2, -1);
             if (action != "delyes") ui.PhaseDelete = 0;
             switch (action)
@@ -4965,7 +4971,7 @@ namespace Oxide.Plugins
                 case "ask": Answer(player, action == "yes"); break;
                 case "build": BuildAction(player, action); break;
                 case "desc":
-                    SetDesc(player, arg.Args != null && arg.Args.Length > 1 ? string.Join(" ", arg.Args, 1, arg.Args.Length - 1) : "");
+                    SetDesc(player, Typed(arg, 1));
                     DrawMain(player);
                     break;
                 case "main": MainAction(player, action, arg); break;
@@ -5099,8 +5105,7 @@ namespace Oxide.Plugins
                     SavePhotos();
                     break;
                 case "name":
-                    string wanted = arg.Args != null && arg.Args.Length > 2 ? string.Join(" ", arg.Args, 2, arg.Args.Length - 2) : "";
-                    if (!ValidName(wanted)) Puts("name field sent: " + string.Join(" ", wanted.Take(60).Select(x => x > 32 && x < 127 ? x.ToString() : "U+" + ((int)x).ToString("X4")).ToArray()));
+                    string wanted = Typed(arg, 2);
                     if (b == null || CleanName(wanted) == "" || CleanName(wanted) == b.Name) return;    // nothing typed: no redraw, the click may be on a button
                     Rename(player, b, wanted);
                     break;
@@ -6958,6 +6963,8 @@ namespace Oxide.Plugins
             _bases[TestId] = new List<BaseSave>();
             var problems = new List<string>();
             Action<bool, string> check = (ok, text) => { if (!ok) problems.Add(text); };
+            // base.edittest my big base
+            if (arg.HasArgs(1)) check(Typed(arg, 0) == "my big base" && Typed(arg, 1) == "big base" && Typed(arg, 5) == "", "typed text arrives as '" + Typed(arg, 0) + "'");
             var at = new Vector3(0f, 700f, 700f);
             BasePlayer bot = null;
             try
