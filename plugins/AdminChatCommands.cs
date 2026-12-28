@@ -1255,8 +1255,10 @@ namespace Oxide.Plugins
             if (!_rambo.TryGetValue(id, out type)) return;
             if (type.StartsWith("c4"))
             {
-                var first = projectiles?.projectiles?.FirstOrDefault();     // buckshot: one C4 per shot, not per pellet
-                ShootC4(player, first != null && first.startVel.sqrMagnitude > 0.01f ? first.startVel : player.eyes.HeadForward() * 300f, mod, type.Length > 3 ? int.Parse(type.Substring(3)) : 0);
+                int freq = type.Length > 3 ? int.Parse(type.Substring(3)) : 0;
+                if (projectiles?.projectiles == null || projectiles.projectiles.Count == 0) { ShootC4(player, player.eyes.HeadForward() * 300f, mod, freq); return; }
+                // buckshot: one C4 per pellet, each along its own spread
+                foreach (var p in projectiles.projectiles) ShootC4(player, p.startVel.sqrMagnitude > 0.01f ? p.startVel : player.eyes.HeadForward() * 300f, mod, freq);
                 return;
             }
             string prefab = RocketPrefab(type);
@@ -1380,7 +1382,7 @@ namespace Oxide.Plugins
                 _rambo[id] = type;
                 int before = _c4.Count(x => x != null && !x.IsDestroyed);
                 var pellet = new ProtoBuf.ProjectileShoot.Projectile { startVel = (aim - bot.eyes.position).normalized * 375f };
-                OnWeaponFired(null, bot, mod, new ProtoBuf.ProjectileShoot { projectiles = new List<ProtoBuf.ProjectileShoot.Projectile> { pellet, pellet } });
+                OnWeaponFired(null, bot, mod, new ProtoBuf.ProjectileShoot { projectiles = new List<ProtoBuf.ProjectileShoot.Projectile> { pellet } });
                 var bombs = _c4.Where(x => x != null && !x.IsDestroyed && x.creatorEntity == bot).ToList();
                 if (_c4.Count(x => x != null && !x.IsDestroyed) != before + 1) { problems.Add(type + " from " + stand + ": no C4, or more than one"); return null; }
                 var bomb = bombs.Last();
@@ -1401,6 +1403,15 @@ namespace Oxide.Plugins
             land.y = TerrainMeta.HeightMap.GetHeight(land);
             var ground = shoot("c4", land + Vector3.up * 20f, land);
             if (normal == null || rf == null || ground == null) { finish(); return; }
+            // buckshot: every pellet its own C4, spread over the wall
+            bot.transform.position = walls[1].transform.position + side;
+            var shells = new List<ProtoBuf.ProjectileShoot.Projectile>();
+            for (int i = -2; i <= 2; i++) shells.Add(new ProtoBuf.ProjectileShoot.Projectile { startVel = (walls[1].transform.position + new Vector3(0f, 1.5f, i * 0.5f) - bot.eyes.position).normalized * 225f });
+            var had = _c4.ToList();
+            OnWeaponFired(null, bot, ItemManager.FindItemDefinition("ammo.shotgun").GetComponent<ItemModProjectile>(), new ProtoBuf.ProjectileShoot { projectiles = shells });
+            var spread = _c4.Except(had).ToList();
+            if (spread.Count != 5 || spread.Any(x => spread.Any(y => y != x && Vector3.Distance(x.transform.position, y.transform.position) < 0.3f))) problems.Add("buckshot: " + spread.Count + " C4 for 5 pellets, or not spread");
+            foreach (var x in spread) x.Kill();
             if (normal.GetParentEntity() != walls[0] || rf.GetParentEntity() != walls[1]) problems.Add("not stuck to the wall");
             if (!normal.IsInvoking(normal.Explode) || rf.IsInvoking(rf.Explode)) problems.Add("the countdown is wrong");
             var lies = ground.transform.position;
