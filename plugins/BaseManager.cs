@@ -854,10 +854,28 @@ namespace Oxide.Plugins
                 ent.SoftX = soft.x;
                 ent.SoftZ = soft.z;
             }
-            if (s.Only != null) ReadContent(ent, e);
             s.Base.Ents.Add(ent);
             s.Map[e.net.ID.Value] = ent.Id;
             return ent;
+        }
+
+        // what is in the standing containers (and how switches stand) into the save; true = something is new.
+        // missing: only what the save has no contents for, a finished base keeps what it was finished with
+        private static bool ReadContents(Session s, bool missing = false)
+        {
+            var byEnt = s.Base.Ents.ToDictionary(x => x.Id);
+            bool changed = false;
+            foreach (var pair in s.Map)
+            {
+                Ent ent;
+                if (!byEnt.TryGetValue(pair.Value, out ent) || missing && ent.Items != null && ent.Items.Count > 0) continue;
+                var e = BaseNetworkable.serverEntities.Find(new NetworkableId(pair.Key)) as BaseEntity;
+                if (e == null || e.IsDestroyed || !(e is ElectricSwitch || e is SmartSwitch || e is ElectricalBranch) && InventoryOf(e) == null) continue;
+                string before = JsonConvert.SerializeObject(ent.Items) + ent.On + ent.Num;
+                ReadContent(ent, e);
+                changed |= before != JsonConvert.SerializeObject(ent.Items) + ent.On + ent.Num;
+            }
+            return changed;
         }
 
         private static void ReadContent(Ent ent, BaseEntity e)
@@ -1069,7 +1087,7 @@ namespace Oxide.Plugins
             {
                 var s = SessionOf(player);
                 // right after tearing something down it is probably about to be replaced: wait, then both count as one change
-                if (s == null || !s.Tracking || _noAutosave.Contains(player.userID) || Time.realtimeSinceStartup - s.Removed < 100f) continue;
+                if (s == null || !s.Tracking && !s.Base.Finished || _noAutosave.Contains(player.userID) || Time.realtimeSinceStartup - s.Removed < 100f) continue;
                 if (SaveRunning(player, s)) UiKit.Toast(player, "Autosaved: phase " + Running(s.Base) + " of '" + s.Base.Name + "'", "circle-check", UiKit.Success);
             }
         }
@@ -1077,7 +1095,13 @@ namespace Oxide.Plugins
         // the running phase into the file without ending it: an open phase, which the next save takes back and replaces
         private bool SaveRunning(BasePlayer player, Session s)
         {
-            if (player == null || s == null || s.Pending.Count == 0 || s.Selecting || s.Ask != null || s.Base.Finished || Partial(player, s) || !Standing(s)) return false;
+            if (player == null || s == null || s.Selecting || s.Held || s.Ask != null || Partial(player, s) || !Standing(s)) return false;
+            if (s.Pending.Count == 0 || s.Base.Finished)
+            {
+                var job = JobOf(player);
+                if ((job == null || !job.Restore) && ReadContents(s, s.Base.Finished)) SaveData();   // only boxes were filled
+                return false;
+            }
             try { return SavePhase(player, s, null, false, true, true) == Saved.Done; }
             catch (Exception e) { PrintWarning("Autosave failed: " + e); return false; }
         }
@@ -1791,6 +1815,12 @@ namespace Oxide.Plugins
         {
             var b = s.Base;
             if (s.Ask != null) { SendReply(player, "Answer the open question first: /base yes or /base no."); return Saved.Asked; }
+            if (b.Finished && !auto && Standing(s) && JobOf(player)?.Restore != true && ReadContents(s))
+            {
+                SaveData();
+                SendReply(player, "<color=#40ff40>Contents of '" + b.Name + "' saved</color>" + StoredText(b) + ".");
+                return Saved.NoChanges;
+            }
             if (b.Finished) { SendReply(player, "'" + b.Name + "' is already saved as finished (finish), no more phases can be added."); return Saved.Failed; }
             var preview = JobOf(player);
             if (preview != null && preview.Restore && preview.Base == b) { SendReply(player, "End the preview first: use \"Back: base as before\" in the build menu."); return Saved.Failed; }
@@ -1903,7 +1933,9 @@ namespace Oxide.Plugins
 
             if (events.Count == 0 && !finish)
             {
-                if (!quiet) SendReply(player, "No changes since the last phase (phase " + b.Phases.Count + " still running).");
+                bool filled = ReadContents(s);
+                if (filled) SaveData();
+                if (!quiet) SendReply(player, filled ? "<color=#40ff40>Contents saved</color>" + StoredText(b) + ". No parts changed since the last phase." : "No changes since the last phase (phase " + b.Phases.Count + " still running).");
                 return Saved.NoChanges;
             }
             if (string.IsNullOrEmpty(label)) label = finish ? "Final" : "";
@@ -2077,17 +2109,10 @@ namespace Oxide.Plugins
             var b = s.Base;
             if (b.Before != null && !auto)
             {
-                // the changes are in the last phase now; a finished base is finished again, a quick save keeps what is in its boxes
+                // the changes are in the last phase now; a finished base is finished again
                 finish |= b.Before.Finished;
                 b.Quick = b.Before.Quick;
                 b.Before = null;
-                if (b.Quick)
-                    foreach (var ent in b.Ents)
-                        foreach (var nid in s.Map.Where(p => p.Value == ent.Id).Select(p => p.Key).ToList())
-                        {
-                            var e = BaseNetworkable.serverEntities.Find(new NetworkableId(nid)) as BaseEntity;
-                            if (e != null && !e.IsDestroyed) ReadContent(ent, e);
-                        }
             }
             if (!s.Backup && !BasesOf(player).Contains(b))
             {
@@ -2119,6 +2144,7 @@ namespace Oxide.Plugins
             b.Events.AddRange(events);
             var used = new HashSet<int>(b.Events.Select(ev => ev.E));
             b.Ents.RemoveAll(e => !used.Contains(e.Id));
+            ReadContents(s);
             var phase = new Phase { Name = label, End = b.Events.Count, Saved = DateTime.Now.ToString("yyyy-MM-dd HH:mm"), Open = auto };
             b.Phases.Add(phase);
             s.Label = auto ? s.Label : null;
@@ -3101,6 +3127,7 @@ namespace Oxide.Plugins
                 if (saved == Saved.Asked) { SendReply(player, "Answer the question first, then load the phase again."); return; }
                 if (saved == Saved.Failed) return;
             }
+            else if (ReadContents(s, true)) SaveData();
             if (b.Phases.Count == 0) { SendReply(player, "Nothing is saved yet."); return; }
             var live = new Dictionary<int, BaseEntity>();
             foreach (var pair in s.Map)
@@ -6882,6 +6909,18 @@ namespace Oxide.Plugins
                 var again = BaseNetworkable.serverEntities.OfType<BoxStorage>().FirstOrDefault(e => e.OwnerID == TestId && !e.IsDestroyed);
                 check(again != null && again.inventory.GetAmount(ItemManager.FindItemDefinition("wood").itemid) == 777, "the box is empty after the preview");
                 check(SavePhase(bot, s, null, false) == Saved.Done, "the box was not saved");
+                Func<Ent> kept = () => b.Ents.First(e => e.Items != null);
+                check(kept().Items.Count == 1 && kept().Items[0].A == 777, "the phase was saved without what is in the box");
+                Put(ItemManager.CreateByName("stones", 333), InventoryOf(again), 4);
+                check(SavePhase(bot, s, null, false) == Saved.NoChanges && kept().Items.Count == 2, "a box filled after the save is not saved");
+                Put(ItemManager.CreateByName("cloth", 55), InventoryOf(again), 5);
+                SaveRunning(bot, s);
+                check(kept().Items.Count == 3, "the autosave does not take what is in the box");
+                PreviewInPlace(bot, s, b.Phases.Count);
+                FinishJob(JobOf(bot));
+                var ghost = BaseNetworkable.serverEntities.OfType<BoxStorage>().FirstOrDefault(e => e.OwnerID == TestId && !e.IsDestroyed);
+                check(ghost != null && ghost.inventory.itemList.Count == 3, "the preview shows an empty box");
+                if (JobOf(bot) != null) RestoreBase(bot, JobOf(bot));
                 _sessions.Remove(TestId + 1);
 
                 // found again after a restart, and saving then changes nothing
