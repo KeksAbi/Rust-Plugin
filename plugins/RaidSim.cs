@@ -896,7 +896,7 @@ namespace Oxide.Plugins
             {
                 var b = io as ElectricBattery;
                 if (b != null) b.SetCharge(b.maxCapactiySeconds + b.maxOutput * (ChargeEvery + 2f));
-                else if (r.Power && Fed(io) && !io.IsPowered()) io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, 0);
+                else if (r.Power && Fed(io) && !io.IsPowered()) io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, io is Elevator ? 2 : 0);
             }
         }
 
@@ -908,8 +908,9 @@ namespace Oxide.Plugins
             foreach (var io in On<IOEntity>(r))
             {
                 if (!Fed(io) || !io.IsPowered()) continue;
-                var source = io.inputs[0].connectedTo.Get(true);
-                io.UpdateFromInput(0, 0);
+                int slot = io is Elevator ? 2 : 0;    // the first two inputs of a lift call it
+                var source = io.inputs[slot].connectedTo.Get(true);
+                io.UpdateFromInput(0, slot);
                 if (source != null) source.MarkDirtyForceUpdateOutputs();
             }
         }

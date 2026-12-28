@@ -22,6 +22,8 @@ and a **main** server with a PvP and build lobby.
 | `plugins/LobbyTargets.cs` | Main only: aim training in the lobby, 18 immortal armoured targets and 20 camouflaged runners, bots that peek from behind covers, panel with shots, accuracy and headshots of the last 5 minutes; console `lobbytargets.check`, `lobbytargets.test` |
 | `plugins/AimTrainer.cs` | Main only, shown only in the lobby (needs `Lobby`): once you shoot at a body (target, bot or player), a panel at the bottom right shows where your shots of the last 5 minutes landed on a body (dots, a heatmap from 61 shots), hit zones, the weapon's recoil path and your mouse path against the ideal pull-down; resets when you select another weapon. `/aim on\|off\|reset\|calib` (`calib`: spray 3x without moving the mouse to measure the weapon's real recoil); console `aimtrainer.test` (`aimtrainer.test png` also writes the pictures to the data folder) |
 | `plugins/ReactionTrainer.cs` | Main only: reaction range in its own floating room, works on every map. `/reaction` or the button on the Play page; shoot EASY (3 s), MEDIUM (1.5 s) or HARD (0.8 s), then 20 bots appear one by one in random compartments; panel with latest, average, hits, headshots, record and top 3 (data file `ReactionTrainer_Stats`); console `reaction.test` |
+| `plugins/PublicMap.cs` | Main only: changes the map link of the running server, so it can be opened to friends without a restart |
+| `tools/GoPublic.ps1` | Opens the running server to friends and closes it again (`-Off`), without port forwarding |
 | `tools/MapHost.ps1` | Serves `maps_public/*.map` read-only on `127.0.0.1:8099` so players can download the custom map through a tunnel |
 | `tools/ui/` | Icon generator and offline previews of every menu, see "Menus" |
 | `tools/` | Compile check and level-logic test, no server needed |
@@ -118,6 +120,9 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - Map marker teleports you onto the highest point at that spot
 - `/merge` sorts the parts within 40 m into buildings by what really touches (console `base.regroup SteamId`, `symmetry.test`), `/color` unifies container skin colours
 - `/clear inventory` empties your inventory.
+- Lifts: with auto power on, a placed elevator has power at once and every floor gets a button on one side (where you stand; floors above use the same side), wired to the call input of its floor. A wall placed in front later pushes the button out of it. RCON `lift.test`
+- `/autoturretgun` gives every auto turret of your island (elsewhere your own within 60 m), and all later ones, the gun in your hand with its attachments, and fills it with the ammo loaded in it. `/autoturretgun reset` goes back to the Python
+- No limit on sleeping bags and beds
 - `/clearground` removes every item and bag on the ground of your build island (elsewhere 100 m around you). RCON `ground.test`
 - `/clear buildings [radius]` counts every building (blocks plus attached doors, TCs, boxes) within the radius in
   foundations (default 80 = 240 m); `/confirm` within 30 s removes them. `/clear buildings <kind> [radius]` only one kind: `walls` (with doorways, windows, half and
@@ -140,10 +145,11 @@ copy (`<mapname>_<hash>.map`).
 
 - Game: a free [playit.gg](https://playit.gg) agent (Windows service `playitd`) with one UDP tunnel to
   `127.0.0.1:28015`. Players connect to the tunnel's public address. TCP tunnels are premium on playit.
-- Map download: the start bat runs `tools/PublicMapUrl.ps1`, which starts `tools/MapHost.ps1` and a free Cloudflare
-  quick tunnel (`cloudflared`, no account) and passes the resulting `https://….trycloudflare.com/lobby_v3.map` as
-  `server.levelurl`. The address changes on every start; that is fine because the save file is named after the map
-  file (`lobby_v3.291.sav`), not the URL. If the tunnel does not come up, the bat falls back to the local `file:///` map.
+- Once: `playit setup`, open its link, create a UDP tunnel to `127.0.0.1:28015`; put `cloudflared.exe` in `C:\RustServer\cloudflared`.
+- Open the running server: `tools/GoPublic.ps1 -Address <address:port>` (the address is remembered). It starts playit, a map
+  download (`tools/MapHost.ps1` behind a free Cloudflare quick tunnel) and tells the server the map link through
+  `plugins/PublicMap.cs` (RCON `public.map <link>|off`). Nobody has to install anything: the game downloads the map while
+  joining. The join command is in the clipboard. `tools/GoPublic.ps1 -Off` closes it again; so does a server restart.
 - Never tunnel the RCON port 28016.
 
 Menu choices are stored in `carbon/data/AdminChatCommands_Build.json` and survive reloads and restarts.

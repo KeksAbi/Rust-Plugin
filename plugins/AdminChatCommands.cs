@@ -150,6 +150,8 @@ namespace Oxide.Plugins
                 if (e.OwnerID != 0 && _build.TryGetValue(e.OwnerID, out s) && s.AutoPower) _powered.Add(e.net.ID.Value);
             }
             timer.Every(PowerInterval, PowerTick);
+            ConVar.Server.max_sleeping_bags = -1000;    // below 0 = no limit; the game mode sets 15 on every start, and the game adds 1 in places
+            foreach (var e in BaseNetworkable.serverEntities.OfType<Elevator>()) if (!e.IsStatic && ButtonOf(e) != null) _elevators.Add(e);
             timer.Every(60f, () => { foreach (var v in SpawnedVehicles()) if (!HasIsland(v.OwnerID)) v.Kill(); });
         }
 
@@ -315,6 +317,7 @@ namespace Oxide.Plugins
                 "/color", "container pieces in one color",
                 "/merge", "sort the parts within 40 m into buildings by what really touches",
                 "/clear inventory", "empty your inventory",
+                "/autoturretgun", "auto turrets get the gun in your hand, with its ammo and attachments (reset = Python)",
                 "/clearground", "remove everything that lies on the ground",
                 "/clear buildings [type] [radius]", "delete buildings around you, then /confirm",
                 "/clear except", "pick foundations to keep, then /clear buildings" },
@@ -1726,6 +1729,7 @@ namespace Oxide.Plugins
             public bool BgradeOn = true;    // BGRADE switch in the menu; keeps the chosen grade while off
             public bool AutoLock = true;    // every door you place gets a code lock with your code
             public bool AutoPower = true;   // placed electrics get power; turrets a gun and ammo, SAM sites and shotgun traps ammo
+            public GunKind TurretGun;       // /autoturretgun: what auto turrets get, null = Python
             public bool MiddleMenu;         // middle mouse with hammer or plan opens this menu (off: middle click splits stacks in peace)
             public string LockCode = "";    // your code, made once; you and your team are on every lock
 
@@ -1742,6 +1746,8 @@ namespace Oxide.Plugins
             [Newtonsoft.Json.JsonIgnore]
             public int ActiveOrder => HasCenter && Enabled && Order >= 0 && Order < Orders.Count ? Orders[Order] : 0;
         }
+
+        private class GunKind { public string Name, Ammo; public ulong Skin; public List<string> Mods = new List<string>(); }
 
         private const string BuildDataFile = "AdminChatCommands_Build";
 
@@ -2008,7 +2014,7 @@ namespace Oxide.Plugins
             DrawGradeCard(ui, ui.Card(ui.Root, 28, 76, 464, 356), state);
             DrawSymmetryCard(ui, ui.Card(ui.Root, 508, 76, 464, 356), state);
             AutoCard(ui, 28, "lock", "Auto lock", state.LockCode.Length > 0 ? "Doors lock with code " + state.LockCode : "Doors get a code lock", state.AutoLock, "menu.autolock");
-            AutoCard(ui, 348, "zap", "Auto power", "No wires, turrets, traps loaded", state.AutoPower, "menu.autopower");
+            AutoCard(ui, 348, "zap", "Auto power", "No wires, turrets loaded, lift buttons", state.AutoPower, "menu.autopower");
             AutoCard(ui, 668, "mouse", "Middle click", "Hammer or plan opens this", state.MiddleMenu, "menu.middle");
         }
 
@@ -2363,12 +2369,7 @@ namespace Oxide.Plugins
             if (turret != null)
             {
                 turret.authorizedPlayers.Clear();
-                if (turret.inventory.GetSlot(0) == null)
-                {
-                    var gun = ItemManager.CreateByName(TurretGun, 1);
-                    if (gun != null && !gun.MoveToContainer(turret.inventory, 0)) gun.Remove();
-                    turret.UpdateAttachedWeapon();
-                }
+                if (turret.inventory.GetSlot(0) == null) GiveGun(turret, player != null ? StateOf(player).TurretGun : null);
             }
             if (turret != null || io is SamSite) _powered.Add(io.net.ID.Value);
             Refill(io);
@@ -2382,6 +2383,202 @@ namespace Oxide.Plugins
         {
             if (!HasBuffs(player) || !StateOf(player).AutoPower) return;
             foreach (var e in parts) if (!(e is DoorManipulator) && e.net != null && !_powered.Contains(e.net.ID.Value)) AutoPower(player, e);
+        }
+
+        private static void GiveGun(AutoTurret turret, GunKind kind)
+        {
+            var gun = ItemManager.CreateByName(kind?.Name ?? TurretGun, 1, kind?.Skin ?? 0);
+            if (gun == null) return;
+            if (kind != null)
+                foreach (var name in kind.Mods)
+                {
+                    var mod = ItemManager.CreateByName(name, 1);
+                    if (mod != null && (gun.contents == null || !mod.MoveToContainer(gun.contents))) mod.Remove();
+                }
+            var weapon = gun.GetHeldEntity() as BaseProjectile;
+            var ammo = kind?.Ammo != null ? ItemManager.FindItemDefinition(kind.Ammo) : null;
+            if (weapon != null && ammo != null) weapon.primaryMagazine.ammoType = ammo;
+            if (!gun.MoveToContainer(turret.inventory, 0)) { gun.Remove(); return; }
+            turret.UpdateAttachedWeapon();
+        }
+
+        // the gun in the hand, with its attachments and the ammo in it, into every auto turret of the island and into later ones
+        [ChatCommand("autoturretgun")]
+        private void CmdAutoTurretGun(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            var state = StateOf(player);
+            GunKind kind = null;
+            if (args.Length == 0)
+            {
+                var item = player.GetActiveItem();
+                kind = KindOf(item);
+                if (kind == null) { SendReply(player, "Hold a gun that works in an auto turret.  <color=#ffd966>/autoturretgun reset</color>  Python again"); return; }
+            }
+            else if (args[0].ToLowerInvariant() != "reset") { SendReply(player, "<color=#ffd966>/autoturretgun</color>  every auto turret gets the gun in your hand and its ammo  ·  <color=#ffd966>/autoturretgun reset</color>  Python again"); return; }
+            state.TurretGun = kind;
+            SaveBuildStates();
+            var plot = Lobby?.Call("BuildPlot", player);
+            Vector3 at = plot is Vector4 ? (Vector3)(Vector4)plot : player.transform.position;
+            float reach = plot is Vector4 ? IslandReach : 60f;
+            int n = 0;
+            foreach (var turret in BaseNetworkable.serverEntities.OfType<AutoTurret>().Where(t => t.OwnerID != 0 && !t.IsDestroyed && Dist2D(t.transform.position, at) <= reach && (plot is Vector4 || t.OwnerID == player.userID)).ToList()) { SwapGun(turret, kind); n++; }
+            string name = ItemManager.FindItemDefinition(kind?.Name ?? TurretGun).displayName.english;
+            SendReply(player, "Auto turrets now get: <color=#ffd966>" + name + "</color>" + (kind?.Ammo != null ? " with " + ItemManager.FindItemDefinition(kind.Ammo).displayName.english : "") + ". " + n + (n == 1 ? " turret" : " turrets") + " here changed.");
+        }
+
+        private static GunKind KindOf(Item item)
+        {
+            var weapon = item?.GetHeldEntity() as BaseProjectile;
+            if (weapon == null || !weapon.usableByTurret) return null;
+            return new GunKind { Name = item.info.shortname, Skin = item.skin, Ammo = weapon.primaryMagazine.ammoType?.shortname, Mods = item.contents != null ? item.contents.itemList.Select(x => x.info.shortname).ToList() : new List<string>() };
+        }
+
+        private void SwapGun(AutoTurret turret, GunKind kind)
+        {
+            turret.inventory.Clear();
+            ItemManager.DoRemoves();
+            turret.UpdateAttachedWeapon();
+            GiveGun(turret, kind);
+            Refill(turret);
+            timer.Once(2f, () => { if (turret != null && !turret.IsDestroyed) Refill(turret); });
+        }
+
+        // ---------- lift shafts: a call button on every floor, wired to its call input ----------
+
+        private readonly HashSet<Elevator> _elevators = new HashSet<Elevator>();   // with a call button
+
+        private static PressButton ButtonOf(Elevator e) => e.children.OfType<PressButton>().FirstOrDefault(b => !b.IsDestroyed);
+
+        // the side of the shaft its button is on
+        private static Vector3 ButtonSide(Elevator e) => NearestAxis(e, ButtonOf(e).transform.forward);
+
+        private static Vector3 NearestAxis(Elevator e, Vector3 to)
+        {
+            var t = e.transform;
+            return new[] { t.forward, -t.forward, t.right, -t.right }.OrderByDescending(a => Vector3.Dot(a, to)).First();
+        }
+
+        // side: given for symmetric copies; else like the floor below, else where the player stands
+        private void CallButton(BasePlayer player, Elevator e, Vector3 side = default(Vector3))
+        {
+            if (e == null || e.IsDestroyed || e.IsStatic || ButtonOf(e) != null) return;
+            if (side == Vector3.zero)
+            {
+                var below = _elevators.FirstOrDefault(x => x != null && !x.IsDestroyed && (x.transform.position + Vector3.up * x.FloorHeight - e.transform.position).sqrMagnitude < 0.1f);
+                if (below != null && ButtonOf(below) != null) side = ButtonSide(below);
+                else
+                {
+                    Vector3 away = player.transform.position - e.transform.position;
+                    away.y = 0f;
+                    side = NearestAxis(e, away.magnitude > 1.2f ? away : -player.eyes.HeadForward());
+                }
+            }
+            var button = GameManager.server.CreateEntity(ItemManager.FindItemDefinition("electric.button").GetComponent<ItemModDeployable>().entityPrefab.resourcePath, ButtonSpot(e, side), Quaternion.LookRotation(side)) as PressButton;
+            if (button == null) return;
+            button.OwnerID = e.OwnerID;
+            button.enableSaving = e.enableSaving;
+            button.SetParent(e, true);
+            button.Spawn();
+            // it hangs on the shaft, not on the wall behind it
+            UnityEngine.Object.Destroy(button.GetComponent<DestroyOnGroundMissing>());
+            UnityEngine.Object.Destroy(button.GetComponent<GroundWatch>());
+            button.ConnectTo(e, 0, 0);
+            PowerUp(button);
+            _elevators.Add(e);
+        }
+
+        // at hand height beside the opening, on whatever is there: the shaft itself or the wall in front of it
+        private static Vector3 ButtonSpot(Elevator e, Vector3 side)
+        {
+            Vector3 across = Vector3.Cross(Vector3.up, side), from = e.transform.position + Vector3.up * 1.2f + side * 2.3f;
+            int mask = LayerMask.GetMask("Construction", "Deployed", "Transparent");
+            foreach (float x in new[] { 1.25f, -1.25f, 1.35f, -1.35f })
+                foreach (var hit in Physics.RaycastAll(from + across * x, -side, 1.2f, mask, QueryTriggerInteraction.Ignore).OrderBy(h => h.distance))
+                {
+                    var on = hit.GetEntity();
+                    if (Vector3.Dot(hit.normal, side) > 0.8f && (on == e || on is BuildingBlock)) return hit.point;
+                }
+            return e.transform.position + Vector3.up * 1.2f + side * 1.5f + across * 1.25f;
+        }
+
+        private void MoveButton(Elevator e)
+        {
+            var button = e != null && !e.IsDestroyed ? ButtonOf(e) : null;
+            if (button == null) { _elevators.Remove(e); return; }
+            var spot = ButtonSpot(e, ButtonSide(e));
+            if (Vector3.Distance(spot, button.transform.position) < 0.03f) return;
+            button.transform.position = spot;
+            button.SendNetworkUpdateImmediate();
+        }
+
+        // the lift is no child of the shaft
+        private static float LiftHeight(Elevator top) => BaseNetworkable.serverEntities.OfType<ElevatorLift>().Where(l => Dist2D(l.transform.position, top.transform.position) < 0.5f).Select(l => l.transform.position.y).DefaultIfEmpty(-1f).First();
+
+        // RCON: a shaft with three floors has power and a button per floor that brings the lift; a turret takes over a gun
+        [ConsoleCommand("lift.test")]
+        private void CcLiftTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            var at = new Vector3(0f, 760f, -1300f);
+            var made = new List<BaseEntity>();
+            System.Func<string, Vector3, float, BaseEntity> put = (path, p, yaw) =>
+            {
+                var e = GameManager.server.CreateEntity(path, p, Quaternion.Euler(0f, yaw, 0f));
+                e.enableSaving = false;
+                if (e is StabilityEntity) ((StabilityEntity)e).grounded = true;
+                e.Spawn();
+                made.Add(e);
+                return e;
+            };
+            System.Func<string, string> item = n => ItemManager.FindItemDefinition(n).GetComponent<ItemModDeployable>().entityPrefab.resourcePath;
+            ((DecayEntity)put(FoundationPrefab, at, 0f)).AttachToBuilding(BuildingManager.server.NewBuildingID());
+            var shaft = new List<Elevator>();
+            for (int i = 0; i < 3; i++)
+            {
+                var e = (Elevator)put(item("elevator"), at + Vector3.up * (3f * i), 0f);
+                e.OnDeployed(null, null, null);
+                AutoPower(null, e);
+                Physics.SyncTransforms();
+                CallButton(null, e, i == 0 ? Vector3.forward : Vector3.zero);
+                shaft.Add(e);
+            }
+            var top = shaft[2];
+            if (!top.IsTop || top.Floor != 2) problems.Add("floors " + string.Join(",", shaft.Select(x => x.Floor + (x.IsTop ? "t" : ""))));
+            if (!shaft.All(x => x.IsPowered() && ButtonOf(x) != null)) problems.Add("power or buttons missing");
+            float z = ButtonOf(shaft[0]).transform.position.z - at.z;
+            var wall = put("assets/prefabs/building core/wall.doorway/wall.doorway.prefab", at + new Vector3(0f, 0f, 1.5f), 90f);
+            Physics.SyncTransforms();
+            foreach (var x in shaft) MoveButton(x);
+            float z2 = ButtonOf(shaft[0]).transform.position.z - at.z;
+            if (z2 < z + 0.02f) problems.Add("the button stays inside the wall: " + z + " then " + z2);
+            var gun = ItemManager.CreateByName("rifle.ak", 1);
+            ItemManager.CreateByName("weapon.mod.holosight", 1).MoveToContainer(gun.contents);
+            ((BaseProjectile)gun.GetHeldEntity()).primaryMagazine.ammoType = ItemManager.FindItemDefinition("ammo.rifle.hv");
+            var turret = (AutoTurret)put(item("autoturret"), at + Vector3.right * 20f, 0f);
+            AutoPower(null, turret);
+            SwapGun(turret, KindOf(gun));
+            gun.Remove();
+            timer.Once(1f, () => ButtonOf(shaft[0]).Press());
+            timer.Once(9f, () =>
+            {
+                float down = LiftHeight(top) - at.y;
+                if (Mathf.Abs(down - 1f) > 0.3f) problems.Add("called to floor 0 the lift is at " + down);
+                ButtonOf(shaft[1]).Press();
+                var weapon = turret.GetAttachedWeapon();
+                string has = string.Join(", ", turret.inventory.itemList.Select(x => x.amount + " " + x.info.shortname));
+                if (weapon == null || weapon.ShortPrefabName != "ak47u.entity" || weapon.primaryMagazine.contents != weapon.primaryMagazine.capacity || weapon.primaryMagazine.ammoType.shortname != "ammo.rifle.hv" || turret.inventory.itemList.Any(x => x.info.shortname != "rifle.ak" && x.info.shortname != "ammo.rifle.hv") || turret.inventory.itemList.Count != turret.inventory.capacity || turret.inventory.GetSlot(0).contents.itemList.Count != 1)
+                    problems.Add("turret " + (weapon == null ? "without gun" : weapon.ShortPrefabName + " " + weapon.primaryMagazine.contents + "/" + weapon.primaryMagazine.capacity) + ": " + has);
+            });
+            timer.Once(15f, () =>
+            {
+                float up = LiftHeight(top) - at.y;
+                if (Mathf.Abs(up - 4f) > 0.3f) problems.Add("called to floor 1 the lift is at " + up);
+                foreach (var e in made) if (e != null && !e.IsDestroyed) e.Kill();
+                if (LiftHeight(top) != -1f || BaseNetworkable.serverEntities.OfType<PressButton>().Any(b => Vector3.Distance(b.transform.position, at) < 15f)) problems.Add("lift or buttons left behind");
+                Puts("lift.test: " + (problems.Count == 0 ? "PASS, button " + z.ToString("0.00") + " then " + z2.ToString("0.00") + " m from the middle" : "FAIL " + string.Join("; ", problems)));
+            });
         }
 
         // full magazine and every free slot full of the right ammo
@@ -2459,6 +2656,12 @@ namespace Oxide.Plugins
         private static void PowerUp(IOEntity io)
         {
             if (io.inputs == null || io.inputs.Length == 0 || io.IsPowered()) return;
+            if (io is Elevator)
+            {
+                // inputs 0 and 1 call the lift, 2 is the power
+                if (io.inputs[2].connectedTo.Get(true) == null && Interface.CallHook("OnAutoPower", io) == null) io.UpdateFromInput(10, 2);
+                return;
+            }
             foreach (var slot in io.inputs) if (slot.connectedTo.Get(true) != null) return;
             if (Interface.CallHook("OnAutoPower", io) != null) return;      // a raid room with realistic electricity
             io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, 0);
@@ -2738,9 +2941,12 @@ namespace Oxide.Plugins
                 var st = StateOf(player);
                 if (built is Workbench) NextTick(() => FillWorkbench(built as Workbench));
                 if (built != null && st.AutoPower) NextTick(() => AutoPower(player, built));
+                if (built is Elevator && st.AutoPower) NextTick(() => CallButton(player, (Elevator)built));
                 if (built != null && st.ActiveOrder > 1) NextTick(() => CopyDeployable(player, built, st));
                 return;
             }
+            // a wall in front of a lift shaft: the call button comes out of it again (after the symmetric copies)
+            if (_elevators.Count > 0) timer.Once(0.2f, () => { foreach (var e in _elevators.ToList()) MoveButton(e); });
             ulong ownerId = player.userID;
             var state = StateOf(player);
             var chosen = ChosenGrade(state);
@@ -3058,7 +3264,9 @@ namespace Oxide.Plugins
                 }
                 FillWorkbench(copy as Workbench);
                 if (copy is Door && state.AutoLock) AutoLockDoor(player, copy);
+                if (copy is Elevator) ((Elevator)copy).OnDeployed(null, null, null);    // finds the floor below and gets the lift
                 if (state.AutoPower) AutoPower(player, copy);
+                if (copy is Elevator && ButtonOf((Elevator)source) != null) CallButton(player, (Elevator)copy, spot.Value * Quaternion.Inverse(source.transform.rotation) * ButtonSide((Elevator)source));
                 if (player != null) BaseManager?.Call("TrackCopy", player, copy);
             }
         }

@@ -3289,6 +3289,12 @@ namespace Oxide.Plugins
             }
             // doors and other deployables without a saved group join the nearest building
             if (decay != null && decay.buildingID == 0) decay.AttachToBuilding(null);
+            if (e is Elevator) ((Elevator)e).OnDeployed(null, null, null);      // finds the floor below and gets the lift
+            if (parent is Elevator)
+            {
+                UnityEngine.Object.Destroy(e.GetComponent<DestroyOnGroundMissing>());
+                UnityEngine.Object.Destroy(e.GetComponent<GroundWatch>());
+            }
             if (decay != null && decay.buildingID != 0 && ent.Group >= 0) job.S.Groups[(ulong)decay.buildingID] = ent.Group;
             if (block != null) Paint(job, block, ent.Id);
             var crop = e as GrowableEntity;
@@ -3652,6 +3658,7 @@ namespace Oxide.Plugins
             if (battery != null) { battery.rustWattSeconds = battery.maxCapactiySeconds; return; }
             var io = e as IOEntity;
             if (io == null || io.inputs == null || io.inputs.Length == 0 || io is DoorManipulator || io.IsPowered()) return;
+            if (io is Elevator) { if (io.inputs[2].connectedTo.Get(true) == null) io.UpdateFromInput(10, 2); return; }     // 0 and 1 call the lift
             foreach (var slot in io.inputs) if (slot.connectedTo.Get(true) != null) return;
             io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, 0);   // UpdateHasPower only sets the light: turrets stay off
         }
@@ -6137,7 +6144,7 @@ namespace Oxide.Plugins
                     if (saved == null) throw new Exception("quick save refused");
                     check(saved.Finished && saved.Quick && saved.Phases.Count == 1, "the quick save is not a finished one-phase base");
                     check(saved.Ents.Count == old.Count, "saved " + saved.Ents.Count + " of " + old.Count + " parts");
-                    check(saved.Phases[0].Wires.Count == 1, "saved " + saved.Phases[0].Wires.Count + " wires instead of 1");
+                    check(saved.Phases[0].Wires.Count == 2, "saved " + saved.Phases[0].Wires.Count + " wires instead of 2");
                     // the file has to give back the same
                     var copy = JsonConvert.DeserializeObject<BaseSave>(JsonConvert.SerializeObject(saved));
                     BasesOf(bot)[0] = copy;
@@ -6167,6 +6174,8 @@ namespace Oxide.Plugins
                             check(turret.GetAttachedWeapon() != null, "the turret has no gun");
                             check(turret.inputs[0].connectedTo.Get(true) is ElectricBattery, "the turret has no wire to the battery");
                         }
+                        if (e is PressButton) check(e.GetParentEntity() is Elevator && ((PressButton)e).outputs[0].connectedTo.Get(true) == e.GetParentEntity(), "the lift button hangs or leads elsewhere");
+                        if (e is Elevator) check(e.children.OfType<PressButton>().Count() == 1 && ((Elevator)e).IsTop && BaseNetworkable.serverEntities.OfType<ElevatorLift>().Any(l => Dist2D(l.transform.position, e.transform.position) < 0.5f), "the lift came without button or cabin");
                         if (e is CodeLock) check(e.IsLocked() && ((CodeLock)e).whitelistPlayers.Contains(TestId), "the code lock is open or does not know its owner");
                         if (InventoryOf(e) != null) Clear(InventoryOf(e));
                     }
@@ -7098,6 +7107,10 @@ namespace Oxide.Plugins
             var turret = place("autoturret", 0f, 3f, 0f);
             add(InventoryOf(turret), "smg.mp5", 1, 0);
             add(InventoryOf(turret), "ammo.pistol", 200, 1);
+            SpawnPart(bot, core + "foundation/foundation.prefab", at + new Vector3(6f, 0f, 0f), Quaternion.identity, stone, ref building);
+            var lift = (Elevator)place("elevator", 6f, 0f, 0f);
+            lift.OnDeployed(null, null, null);
+            AdminChatCommands?.Call("CallButton", null, lift, Vector3.right);
             var wires = new Job();
             wires.Live[0] = battery;
             wires.Live[1] = turret;

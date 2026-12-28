@@ -4,10 +4,11 @@
 param(
     [string]$Map = "lobby_v3.map",
     [int]$Port = 8099,
+    [string]$Dir = (Join-Path $PSScriptRoot "..\..\RustServer\maps_public"),
     [string]$Cloudflared = "${env:ProgramFiles(x86)}\cloudflared\cloudflared.exe"
 )
 $ErrorActionPreference = "SilentlyContinue"
-$mapsDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..\RustServer\maps_public")).Path
+$mapsDir = (Resolve-Path $Dir).Path
 $fallback = "file:///" + (Join-Path $mapsDir $Map).Replace('\', '/')
 $log = Join-Path $env:TEMP "rust_maptunnel.log"
 
@@ -15,7 +16,7 @@ $log = Join-Path $env:TEMP "rust_maptunnel.log"
 function Start-Detached($cmd) { [void](Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }) }
 
 if (-not (Get-NetTCPConnection -LocalPort $Port -State Listen)) {
-    Start-Detached "powershell -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSScriptRoot\MapHost.ps1`" -Port $Port"
+    Start-Detached "powershell -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSScriptRoot\MapHost.ps1`" -Dir `"$mapsDir`" -Port $Port"
 }
 if (-not (Get-Process cloudflared)) {
     Remove-Item $log
