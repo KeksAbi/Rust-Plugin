@@ -465,6 +465,14 @@ namespace Oxide.Plugins
             return name != null && System.Text.RegularExpressions.Regex.IsMatch(name, @"^[A-Za-z0-9_-]{1,24}$");
         }
 
+        // what somebody typed as a name: umlauts written out, everything else that does not fit becomes _
+        private static string CleanName(string name)
+        {
+            name = (name ?? "").Replace("ä", "ae").Replace("ö", "oe").Replace("ü", "ue").Replace("Ä", "Ae").Replace("Ö", "Oe").Replace("Ü", "Ue").Replace("ß", "ss");
+            name = System.Text.RegularExpressions.Regex.Replace(name, "[^A-Za-z0-9-]+", "_").Trim('_');
+            return name.Length > 24 ? name.Substring(0, 24).TrimEnd('_') : name;
+        }
+
         private Session SessionOf(BasePlayer player)
         {
             Session s;
@@ -504,7 +512,7 @@ namespace Oxide.Plugins
                 case "phases": OpenPhases(player); break;
                 case "checklist": OpenChecklist(player); break;
                 case "new": NewDraft(player); break;
-                case "name": Rename(player, SessionOf(player)?.Base, a1); break;
+                case "name": Rename(player, SessionOf(player)?.Base, rest); break;
                 case "auto": ToggleAutosave(player); break;
                 case "scan": ScanIsland(player); break;
                 case "backup": case "backups": BackupCommand(player, a1); break;
@@ -1024,10 +1032,10 @@ namespace Oxide.Plugins
         private void Rename(BasePlayer player, BaseSave b, string name)
         {
             if (b == null) { SendReply(player, "No base is being built here."); return; }
-            name = (name ?? "").Trim().Replace(' ', '_');
+            name = CleanName(name);
             if (b.Name == name) return;
             // a toast: the chat is behind the menu
-            if (!ValidName(name)) { UiKit.Toast(player, "Name: 1-24 letters, numbers, _ and - only", "triangle-alert", UiKit.Warn); return; }
+            if (!ValidName(name)) { UiKit.Toast(player, "Type a name with letters or numbers", "triangle-alert", UiKit.Warn); return; }
             var other = FindBase(player, name);
             if (other != null && other != b) { UiKit.Toast(player, "You already have a base '" + other.Name + "'", "triangle-alert", UiKit.Warn); return; }
             InvalidateCaches(b);
@@ -1276,7 +1284,8 @@ namespace Oxide.Plugins
 
         private BaseSave NewBase(BasePlayer player, string name)
         {
-            if (!ValidName(name)) { SendReply(player, "Name: 1-24 characters, letters, numbers, _ and - only."); return null; }
+            name = CleanName(name);
+            if (!ValidName(name)) { SendReply(player, "Type a name with letters or numbers."); return null; }
             var list = BasesOf(player);
             var b = new BaseSave { Name = name };
             list.Add(b);
@@ -1661,7 +1670,7 @@ namespace Oxide.Plugins
             BaseSave b = null;
             if (words.Count > 0) b = FindBase(player, words[0]);
             // first save by hand of a new base: the first word is its name. The autosave may have stored it as "build5" already
-            if (b == null && s != null && words.Count > 0 && ValidName(words[0]) &&
+            if (b == null && s != null && words.Count > 0 && ValidName(CleanName(words[0])) &&
                 (!BasesOf(player).Contains(s.Base) || System.Text.RegularExpressions.Regex.IsMatch(s.Base.Name, "^build[0-9]+$") && s.Base.Phases.All(p => p.Open)))
             {
                 Rename(player, s.Base, words[0]);
@@ -4073,7 +4082,8 @@ namespace Oxide.Plugins
                 while (FindBase(player, "quick" + n) != null) n++;
                 name = "quick" + n;
             }
-            if (!ValidName(name)) { SendReply(player, "Name: 1-24 characters, letters, numbers, _ and - only."); return; }
+            name = CleanName(name);
+            if (!ValidName(name)) { SendReply(player, "Type a name with letters or numbers."); return; }
             var old = FindBase(player, name);
             if (old != null && !old.Quick) { SendReply(player, "'" + old.Name + "' is a base saved in phases and stays as it is. Pick another name."); return; }
             var b = QuickSave(player, tc, name);
@@ -4418,7 +4428,7 @@ namespace Oxide.Plugins
             switch (action)
             {
                 // no redraw: the click that ended the typing may be on a button
-                case "name": if (b != null && text != "") Rename(player, b, text); return;
+                case "name": if (b != null && CleanName(text) != "") Rename(player, b, text); return;
                 case "label": if (s != null) s.Label = text; return;
                 case "record":
                     if (s == null) NewDraft(player);
@@ -5063,7 +5073,8 @@ namespace Oxide.Plugins
                     break;
                 case "name":
                     string wanted = arg.Args != null && arg.Args.Length > 2 ? string.Join(" ", arg.Args, 2, arg.Args.Length - 2) : "";
-                    if (b == null || wanted == b.Name) return;    // nothing typed: no redraw, the click may be on a button
+                    if (!ValidName(wanted)) Puts("name field sent: " + string.Join(" ", wanted.Take(60).Select(x => x > 32 && x < 127 ? x.ToString() : "U+" + ((int)x).ToString("X4")).ToArray()));
+                    if (b == null || CleanName(wanted) == "" || CleanName(wanted) == b.Name) return;    // nothing typed: no redraw, the click may be on a button
                     Rename(player, b, wanted);
                     break;
                 case "edit": StartEdit(player, b); return;
@@ -6994,6 +7005,10 @@ namespace Oxide.Plugins
                 // name and photo
                 _photos[TestId + "|edittest|1"] = "eA==";
                 _photoFor[TestId] = TestId + "|edittest|1";
+                Rename(bot, b, " \"m\u00fcde Base!\" + Turm 2.0 \u2013 viel zu lang");
+                check(b.Name == "muede_Base_Turm_2_0_viel", "a name with special characters became '" + b.Name + "'");
+                Rename(bot, b, "megasupafob\u200B");
+                check(b.Name == "megasupafob", "an invisible character spoiled the name: '" + b.Name + "'");
                 Rename(bot, b, "my base");
                 check(b.Name == "my_base" && PhotoKey(bot, b) == TestId + "|my_base|1" && _photoFor[TestId] == TestId + "|my_base|1", "the photo did not follow the new name");
 
