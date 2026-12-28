@@ -1117,6 +1117,17 @@ namespace Oxide.Plugins
         {
             var s = SessionOf(player);
             if (s != null) s.Paused = false;
+            string[] wish;
+            if (_onArrival.TryGetValue(player.userID, out wish))
+            {
+                _onArrival.Remove(player.userID);
+                timer.Once(1.5f, () =>                // his inventory comes back first
+                {
+                    if (player == null || !player.IsConnected || !CanUse(player)) return;
+                    if (wish[0] == "edit") StartEdit(player, FindBase(player, wish[1]));
+                    else Load(player, wish[1], null, null);
+                });
+            }
             if (!_greeted.Add(player.userID)) return;
             SendReply(player, "<color=#ffb400>Build island</color>  Everything you build is recorded, starting with phase 0.\n" +
                 "<color=#ffd966>Middle mouse</color>  tools, phases and bases  ·  <color=#ffd966>/phase</color>  phases: save, preview\n" +
@@ -2314,12 +2325,14 @@ namespace Oxide.Plugins
                 SendReply(player, "Mode 1, 2 or 3 (1 = ignores terrain, 2 = adjusts height, 3 = flat only).");
                 return;
             }
-            // at the base (the one being recorded, or any built copy near the player): swap the phase in place;
-            // away from it: the placement tool
+            // the whole base: always the placement tool. One phase of a base that stands here (the one being recorded, or any
+            // built copy near the player): swapped in place
             // raid room: always the tool, a second copy of a base (or the same base of a teammate) must never be replaced
             var s = SessionOf(player);
-            if (!raid && s != null && s.Base == b && s.HasAnchor && Standing(s) && Dist2D(player.transform.position, s.O) <= CopyRange) { PreviewInPlace(player, s, phase); return; }
-            var copy = raid ? null : FindCopy(player, b);
+            bool place = raid || phaseText == null;
+            if (place && s != null && s.Base == b) SaveRunning(player, s);      // the new copy is recorded from then on
+            if (!place && s != null && s.Base == b && s.HasAnchor && Standing(s) && Dist2D(player.transform.position, s.O) <= CopyRange) { PreviewInPlace(player, s, phase); return; }
+            var copy = place ? null : FindCopy(player, b);
             if (copy != null)
             {
                 s = OpenSession(player, b);
@@ -2336,7 +2349,8 @@ namespace Oxide.Plugins
             if (item == null) { SendReply(player, "Tool item '" + ToolItem + "' is missing in the game."); return; }
             item.name = ToolPrefix + b.Name + PhaseTag + (phase - 1) + ModeTag + mode;
             item.MarkDirty();
-            player.GiveItem(item);
+            foreach (var old in player.inventory.containerMain.itemList.Concat(player.inventory.containerBelt.itemList).Where(IsTool).ToList()) { old.RemoveFromContainer(); old.Remove(); }
+            if (!item.MoveToContainer(player.inventory.containerBelt)) player.GiveItem(item);
             Unlock(PreviewOf(player));                // an old locked hologram would hide the new footprint
             CloseMain(player);
             SendReply(player, "Tool '" + b.Name + "' phase " + (phase - 1) + " in your inventory. In hand: preview, left click = build, middle click = menu.");
@@ -2345,8 +2359,10 @@ namespace Oxide.Plugins
         private static bool HoldsTool(BasePlayer player)
         {
             var item = player != null ? player.GetActiveItem() : null;
-            return item != null && item.info.shortname == ToolItem && item.name != null && item.name.StartsWith(ToolPrefix);
+            return item != null && IsTool(item);
         }
+
+        private static bool IsTool(Item item) => item.info.shortname == ToolItem && item.name != null && item.name.StartsWith(ToolPrefix);
 
         // the tool's name: "Base: Name | Phase 2 | Modus 3"
         private Footprint HeldFootprint(BasePlayer player, out int mode)
@@ -4688,7 +4704,7 @@ namespace Oxide.Plugins
         private void DrawBases(UiKit.Ui ui, BasePlayer player, List<BaseSave> list, UiState state)
         {
             ui.Header("Saved bases", (list.Count == 1 ? "1 base" : list.Count + " bases") + ", costs and raid calculator", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            Tabs(ui, 468, "bases");
+            if (CanUse(player)) Tabs(ui, 468, "bases");
             var sel = list.FirstOrDefault(b => b.Name == state.Base);
             if (sel == null)
             {
@@ -4699,7 +4715,7 @@ namespace Oxide.Plugins
                 return;
             }
             int k = sel.Phases.Count - 1;             // the base as it is now: its last saved phase
-            if (k >= 0) ui.Primary(ui.Root, 832, 18, 140, 36, "Load base", "base.ui main load", UiKit.Build, "download", 13);
+            if (k >= 0) ui.Primary(ui.Root, 832, 18, 140, 36, "Place base", "base.ui main load", UiKit.Build, "download", 13);
 
             // left: the bases
             // no card behind it: the scroll list lies beside the page and a redraw would cover it
@@ -4949,13 +4965,33 @@ namespace Oxide.Plugins
             foreach (var key in _images.Keys.Where(key => key.StartsWith(player.userID + "|" + b.Name + "|" + k + "|")).ToList()) _images.Remove(key);
         }
 
+        private static readonly HashSet<string> NeedsIsland = new HashSet<string> { "load", "edit", "area", "track", "photo", "editsave", "editdrop" };
+        private readonly Dictionary<ulong, string[]> _onArrival = new Dictionary<ulong, string[]>();    // player -> action, base
+
+        // from the main menu: to a build island first, there he gets the tool or the base to edit
+        private void GoBuild(BasePlayer player, string action)
+        {
+            var b = FindBase(player, UiOf(player).Base);
+            if (b == null || b.Phases.Count == 0) return;
+            if (action == "load" || action == "edit") _onArrival[player.userID] = new[] { action, b.Name };
+            if (_onArrival.ContainsKey(player.userID) && Lobby?.Call("BuildFromMenu", player) is bool went && went) { UiKit.Close(player); return; }
+            _onArrival.Remove(player.userID);
+            UiKit.Toast(player, "Go to a build island first", "triangle-alert", UiKit.Warn);
+        }
+
         [ConsoleCommand("base.ui")]
         private void CcUi(ConsoleSystem.Arg arg)
         {
             var player = arg.Player();
-            if (player == null || !CanUse(player)) return;
+            if (player == null) return;
             string group = arg.GetString(0, "").ToLowerInvariant();
             string action = arg.GetString(1, "").ToLowerInvariant();
+            // the list of bases opens everywhere, from the main menu too; the rest needs a place to build
+            if (!CanUse(player))
+            {
+                if (group != "open" && group != "main" && group != "desc") return;
+                if (group == "main" && NeedsIsland.Contains(action)) { GoBuild(player, action); return; }
+            }
             switch (group)
             {
                 case "open": OpenMain(player, null); break;
@@ -7003,6 +7039,12 @@ namespace Oxide.Plugins
                 var turret = build("autoturret", 0f, 0f);
                 build("electric.battery.rechargable.small", 3f, 0f);
                 check(SavePhase(bot, s, "b", true) == Saved.Done && b.Finished && parts(b) == 6, "phase 1 not saved");
+                // "Place base" gives the stone, also where the base stands, and only one
+                int stood = standing();
+                Load(bot, "edittest", null, null);
+                Load(bot, "edittest", null, null);
+                check(JobOf(bot) == null && standing() == stood, "placing the base touched the one that stands here");
+                check(bot.inventory.containerMain.itemList.Concat(bot.inventory.containerBelt.itemList).Count(IsTool) == 1, "not exactly one stone in the inventory");
                 string was = JsonConvert.SerializeObject(b);
 
                 // changed, autosaved, thrown away: file and world as before

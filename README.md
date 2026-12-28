@@ -199,7 +199,7 @@ On any other server with this plugin `/base get` lists the bases on GitHub and `
 (`/base get <name> replace` overwrites a different one of yours). The repository is public, so shared bases are too;
 the file holds no player ids. Photos are not shared.
 
-Loading: `/load <name>` or `/base load <name> [phase|final] [1|2|3]` gives you the placement tool with the foundation preview (modes,
+Loading: "Place base" in the menu, `/load <name>` or `/base load <name> [phase|final] [1|2|3]` always gives you the placement tool, a stone with the foundation preview (modes,
 snap, lock, middle-mouse menu as before). Left click builds the chosen phase animated, `/base speed` sets parts per
 second (default 8). A menu on the right offers pause, faster/slower, next or previous phase, "Reload phase"
 (`/base redo`: rebuild the current phase from its start), build everything, power always on, crops grown, and real or
