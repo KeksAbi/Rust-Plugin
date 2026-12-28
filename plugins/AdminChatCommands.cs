@@ -325,6 +325,7 @@ namespace Oxide.Plugins
                 "/raise 0.1 | -0.1 | max", "your whole base on the build island up or down, as it stands",
                 "/base backup [1 | now]", "copies of your island made by themselves, bring one back",
                 "/easylocker save | get name", "hotbar and armor as a kit, hammer fills a locker row per hit",
+                "/easylocker nextrow 1-3", "the next hit replaces this row",
                 "/easybox save | get name", "hammer saves a box, hammer fills others with it",
                 "/base start name", "record: build, upgrade, demolish",
                 "/base save [name]", "save current phase, next one starts",

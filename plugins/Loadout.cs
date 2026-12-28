@@ -228,6 +228,8 @@ namespace Oxide.Plugins
         private const string LockerTool = "Easy Locker: ", BoxTool = "Easy Box: ", BoxSaveTool = "Save Easy Box: ";
         private const int LockerRow = 14, LockerWear = 8;   // Locker.setSize and attireSize: per row 8 wear slots (last = backpack), then 6 belt slots
 
+        private readonly Dictionary<ulong, int> _nextRow = new Dictionary<ulong, int>();     // /easylocker nextrow: row (from 0) that the next hit replaces
+
         [ChatCommand("easylocker")] private void CmdEasyLocker(BasePlayer player, string command, string[] args) => Easy(player, true, args);
         [ChatCommand("easybox")] private void CmdEasyBox(BasePlayer player, string command, string[] args) => Easy(player, false, args);
 
@@ -236,7 +238,7 @@ namespace Oxide.Plugins
         {
             string what = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             if (what == "locker" || what == "box") Easy(player, what == "locker", args.Skip(1).ToArray());
-            else SendReply(player, "/easylocker save <name> | get <name>  -  /easybox save <name> | get <name>");
+            else SendReply(player, "/easylocker save <name> | get <name> | nextrow <1-3>  -  /easybox save <name> | get <name>");
         }
 
         private void Easy(BasePlayer player, bool locker, string[] args)
@@ -247,13 +249,22 @@ namespace Oxide.Plugins
             if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
             string cmd = locker ? "/easylocker" : "/easybox", sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             string name = string.Join(" ", args.Skip(1)).ToLowerInvariant();
+            if (locker && sub == "nextrow")
+            {
+                int row;
+                if (name == "off") { _nextRow.Remove(player.userID); SendReply(player, "The hammer fills empty rows again."); return; }
+                if (!int.TryParse(name, out row) || row < 1 || row > 3) { SendReply(player, "/easylocker nextrow <1-3>  the next hammer hit replaces this row (1 = first), what is in it is deleted. /easylocker nextrow off"); return; }
+                _nextRow[player.userID] = row - 1;
+                SendReply(player, "The next locker you hit gets the kit in row " + row + ", what is in that row is deleted. After that the hammer fills empty rows again.");
+                return;
+            }
             bool known = locker ? mine.Lockers.ContainsKey(name) : mine.Boxes.ContainsKey(name);
             if (name == "" || sub != "save" && sub != "get" && sub != "delete")
             {
                 var names = locker ? mine.Lockers.Keys.ToList() : mine.Boxes.Keys.ToList();
                 SendReply(player, "<color=#ffcc00>" + (locker ? "Your locker kits: " : "Your boxes: ") + "</color>" + (names.Count > 0 ? string.Join(", ", names.OrderBy(n => n)) : "(none)") +
                     "\n" + cmd + " save <name>  " + (locker ? "your hotbar and armor as a kit" : "hammer: hit the box to save") +
-                    "\n" + cmd + " get <name>  hammer: hit a " + (locker ? "locker, each hit fills one empty row" : "box to fill it") + "\n" + cmd + " delete <name>");
+                    "\n" + cmd + " get <name>  hammer: hit a " + (locker ? "locker, each hit fills one empty row" : "box to fill it") + (locker ? "\n" + cmd + " nextrow <1-3>  the next hit replaces this row" : "") + "\n" + cmd + " delete <name>");
                 return;
             }
             if (sub == "save" && !known && (name.Length > 30 || mine.Lockers.Count + mine.Boxes.Count >= 100)) { SendReply(player, "<color=#ff5555>Name too long, or already 100 saved.</color>"); return; }
@@ -313,17 +324,20 @@ namespace Oxide.Plugins
             var hit = info.HitEntity as StorageContainer;
             bool save = tool.name.StartsWith(BoxSaveTool);
             var twins = save || hit == null ? null : AdminChatCommands?.Call("TwinsOf", player, hit) as List<BaseEntity>;
-            string message = UseTool(player, tool, hit);
+            int row;
+            if (!(hit is Locker) || !tool.name.StartsWith(LockerTool) || !_nextRow.TryGetValue(player.userID, out row)) row = -1;
+            else _nextRow.Remove(player.userID);
+            string message = UseTool(player, tool, hit, row);
             if (twins != null && twins.Count > 0)
             {
-                foreach (var twin in twins) UseTool(player, tool, twin as StorageContainer);
+                foreach (var twin in twins) UseTool(player, tool, twin as StorageContainer, row);
                 message += " Same in " + twins.Count + " symmetric.";
             }
             SendReply(player, message);
             return true;
         }
 
-        private string UseTool(BasePlayer player, Item tool, StorageContainer hit)
+        private string UseTool(BasePlayer player, Item tool, StorageContainer hit, int row = -1)
         {
             bool locker = tool.name.StartsWith(LockerTool), save = tool.name.StartsWith(BoxSaveTool);
             string name = tool.name.Substring((locker ? LockerTool : save ? BoxSaveTool : BoxTool).Length);
@@ -342,15 +356,19 @@ namespace Oxide.Plugins
             }
             Container3 kit;
             List<ItemData> box;
-            if (locker) return mine.Lockers.TryGetValue(name, out kit) ? FillRow(hit.inventory, kit, name) : "<color=#ff5555>You have no locker kit \"" + name + "\".</color>";
+            if (locker) return mine.Lockers.TryGetValue(name, out kit) ? FillRow(hit.inventory, kit, name, row) : "<color=#ff5555>You have no locker kit \"" + name + "\".</color>";
             return mine.Boxes.TryGetValue(name, out box) ? FillBox(hit.inventory, box, name) : "<color=#ff5555>You have no box \"" + name + "\".</color>";
         }
 
-        private string FillRow(ItemContainer locker, Container3 kit, string name)
+        // into the first empty row, or into the given one instead of what is there
+        private string FillRow(ItemContainer locker, Container3 kit, string name, int replace)
         {
             int rows = locker.capacity / LockerRow, row = 0;
             while (row < rows && Enumerable.Range(row * LockerRow, LockerRow).Any(i => locker.GetSlot(i) != null)) row++;
+            if (replace >= 0) row = replace;
             if (row >= rows) return "<color=#ff5555>Locker is full.</color>";
+            if (replace >= 0)
+                foreach (var old in locker.itemList.Where(i => i.position / LockerRow == row).ToList()) { old.RemoveFromContainer(); old.Remove(); }
             int failed = 0;
             foreach (var d in kit.Wear) if (!PutInto(locker, d, row * LockerRow + d.Slot)) failed++;
             foreach (var d in kit.Belt) if (!PutInto(locker, d, row * LockerRow + LockerWear + d.Slot)) failed++;
@@ -497,6 +515,19 @@ namespace Oxide.Plugins
                 check(locker.inventory.itemList.Count(i => i.info.shortname == "rifle.ak" && i.position % LockerRow == LockerWear) == rows - 1, "AK is not in the first hotbar slot");
                 check(locker.inventory.itemList.Count(i => i.info.shortname == "syringe.medical" && i.amount == 2 && i.position % LockerRow == LockerWear + 3) == rows - 1, "syringes are not in slot 4");
                 check(locker.inventory.itemList.Count(i => i.info.shortname == "largebackpack" && i.position % LockerRow == 7 && i.contents.GetSlot(1)?.amount == 50) == rows - 1, "backpack or its content is missing");
+
+                // nextrow: one hit replaces exactly this row, the hit after that fills empty rows again
+                Easy(bot, true, new[] { "nextrow", "4" });
+                check(!_nextRow.ContainsKey(id), "row 4 is accepted");
+                Easy(bot, true, new[] { "nextrow", "2" });
+                give("wood", 77, locker.inventory, LockerRow + LockerWear + 5);
+                var others = locker.inventory.itemList.Where(i => i.position / LockerRow != 1).ToList();
+                bot.UpdateActiveItem(hammer.uid);
+                OnHammerHit(bot, new HitInfo { HitEntity = locker });
+                check(locker.inventory.GetSlot(LockerRow + LockerWear)?.info.shortname == "rifle.ak" && locker.inventory.GetSlot(LockerRow + LockerWear + 5) == null, "nextrow does not replace row 2");
+                check(others.All(i => i.parent == locker.inventory) && locker.inventory.itemList.Count(i => i.position / LockerRow != 1) == others.Count, "nextrow touches the other rows");
+                check(!_nextRow.ContainsKey(id), "nextrow stays after the hit");
+                check(UseTool(bot, hammer, locker).Contains("full"), "after nextrow a full locker is not refused");
 
                 var from = (StorageContainer)spawn("box.wooden.large", 10);
                 give("ammo.rocket.basic", 3, from.inventory, 0);
