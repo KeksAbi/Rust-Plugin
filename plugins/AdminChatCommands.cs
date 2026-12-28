@@ -2377,6 +2377,13 @@ namespace Oxide.Plugins
             if (turret != null) timer.Once(2f, () => { if (turret != null && !turret.IsDestroyed) Refill(turret); });
         }
 
+        // called by BaseManager: the electrics of a loaded base count as placed by the one who loads it
+        private void PowerLoaded(BasePlayer player, List<BaseEntity> parts)
+        {
+            if (!HasBuffs(player) || !StateOf(player).AutoPower) return;
+            foreach (var e in parts) if (!(e is DoorManipulator) && e.net != null && !_powered.Contains(e.net.ID.Value)) AutoPower(player, e);
+        }
+
         // full magazine and every free slot full of the right ammo
         private static void Refill(BaseEntity e)
         {

@@ -221,7 +221,17 @@ raid route is found in 3D: through walls, doors or windows on any floor, or down
 cheapest. The plan picture shows the foundation footprint with that route drawn on it (steps labelled E1, E2, ... by
 floor). "Load base" at the bottom right swaps the phase in place when you stand at the base (the one being recorded
 or any built copy within 150 m); away from it you get the placement tool. "Delete a phase" picks a phase with < >
-and deletes it after a yes/no question; parts first built in that phase leave the base, later phases move up. While a base is being built the menu also offers tracking, photo (instant camera) and area.
+and deletes it after a yes/no question; parts first built in that phase leave the base, later phases move up. While a base is being built the menu also offers tracking and area.
+
+Saved bases can be changed right in the menu: type a new name (a space becomes `_`), take a new photo or delete the one
+shown (instant camera), and "Edit design" (`/base edit Name`). Editing goes on at the copy that stands near you, or gives
+you the tool to place the whole base first. What you build, upgrade and tear down goes into the last phase; "Save changes"
+(`/base save`) keeps it, "Discard" (`/base discard`) brings the saved and the standing base back as they were. "Record" adds
+a new phase instead. RCON `base.edittest` checks all of it.
+
+A loaded base goes as low as the ground allows, but never so low that something standing on the ground in a gap of the base
+(an oil refinery, for example) would end up in it. Electrics of a loaded base without wires get power like placed ones when
+auto power is on; "Power on" in the build menu does it for that base in any case, turrets included.
 
 AdminChatCommands'
 `/clear` cancels a running `/base start` recording (a base with no saved phase is discarded).

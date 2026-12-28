@@ -158,6 +158,7 @@ namespace Oxide.Plugins
             public List<Ent> Ents = new List<Ent>();
             public List<Ev> Events = new List<Ev>();
             public List<Phase> Phases = new List<Phase>();
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public BaseSave Before; // the design is being edited: the base as it was
         }
 
         // ---------- runtime ----------
@@ -532,6 +533,8 @@ namespace Oxide.Plugins
                 case "tol": SetTolerance(player, a1); break;
                 case "lock": ToggleLock(player); break;
                 case "desc": SetDesc(player, rest); break;
+                case "edit": StartEdit(player, a1 != null ? FindBase(player, a1) : SessionOf(player)?.Base); break;
+                case "discard": DiscardEdit(player, SessionOf(player)?.Base); break;
                 case "quicksave": case "qs": QuickSaveCommand(player, a1); break;
                 case "register": RegisterCommand(player); break;
                 case "share": Share(player, a1); break;
@@ -572,7 +575,7 @@ namespace Oxide.Plugins
                 "<color=#ffb400>Base Manager</color>  (/base = menu)\n" +
                 "A base is made of phases. " + PhaseHelp + "\n" +
                 "<color=#ffd966>/phase</color>  menu of the phases (also a tab of the middle mouse menu)  ·  <color=#ffd966>/phase save [Name]</color>  ·  <color=#ffd966>/phase 0</color>  preview phase 0  ·  <color=#ffd966>/phase back</color>  your base again\n" +
-                "<color=#ffd966>/base new</color>  start another base  ·  <color=#ffd966>/base name Name</color>  rename  ·  <color=#ffd966>/base auto</color>  autosave on/off  ·  <color=#ffd966>/base scan</color>  everything on this island into the running phase\n" +
+                "<color=#ffd966>/base new</color>  start another base  ·  <color=#ffd966>/base name Name</color>  rename  ·  <color=#ffd966>/base edit Name</color>  change a saved base (/base save or /base discard)  ·  <color=#ffd966>/base auto</color>  autosave on/off  ·  <color=#ffd966>/base scan</color>  everything on this island into the running phase\n" +
                 "<color=#ffd966>/base quicksave [Name]</color>  save the whole base of this tool cupboard at once, with everything in its boxes\n" +
                 "<color=#ffd966>/base register</color>  remember what is in every container here  ·  <color=#ffd966>/refill</color>  fill them again\n" +
                 "<color=#ffd966>/base start Name</color>  from now on, record what you build, upgrade and tear down\n" +
@@ -618,10 +621,13 @@ namespace Oxide.Plugins
         private class SharedFile { public string name, git_url; }
         private class SharedBlob { public string content; }
 
+        private static BaseSave Clone(BaseSave b) => JsonConvert.DeserializeObject<BaseSave>(JsonConvert.SerializeObject(b));
+
         // a copy without its place in this world
         private static BaseSave Portable(BaseSave b)
         {
-            var copy = JsonConvert.DeserializeObject<BaseSave>(JsonConvert.SerializeObject(b));
+            var copy = Clone(b);
+            copy.Before = null;
             copy.HasAnchor = false;
             copy.AX = copy.AY = copy.AZ = copy.AYaw = 0f;
             return copy;
@@ -840,16 +846,18 @@ namespace Oxide.Plugins
                 ent.SoftX = soft.x;
                 ent.SoftZ = soft.z;
             }
-            if (s.Only != null)
-            {
-                ent.Items = ReadAll(e);
-                ent.On = (e is ElectricSwitch || e is SmartSwitch) && e.IsOn();
-                var branch = e as ElectricalBranch;
-                if (branch != null) ent.Num = branch.branchAmount;
-            }
+            if (s.Only != null) ReadContent(ent, e);
             s.Base.Ents.Add(ent);
             s.Map[e.net.ID.Value] = ent.Id;
             return ent;
+        }
+
+        private static void ReadContent(Ent ent, BaseEntity e)
+        {
+            ent.Items = ReadAll(e);
+            ent.On = (e is ElectricSwitch || e is SmartSwitch) && e.IsOn();
+            var branch = e as ElectricalBranch;
+            if (branch != null) ent.Num = branch.branchAmount;
         }
 
         // ---------- tracking: /base start ----------
@@ -1016,10 +1024,12 @@ namespace Oxide.Plugins
         private void Rename(BasePlayer player, BaseSave b, string name)
         {
             if (b == null) { SendReply(player, "No base is being built here."); return; }
+            name = (name ?? "").Trim().Replace(' ', '_');
             if (b.Name == name) return;
-            if (!ValidName(name)) { SendReply(player, "Name: 1-24 characters, letters, numbers, _ and - only."); return; }
+            // a toast: the chat is behind the menu
+            if (!ValidName(name)) { UiKit.Toast(player, "Name: 1-24 letters, numbers, _ and - only", "triangle-alert", UiKit.Warn); return; }
             var other = FindBase(player, name);
-            if (other != null && other != b) { SendReply(player, "You already have a base '" + other.Name + "'."); return; }
+            if (other != null && other != b) { UiKit.Toast(player, "You already have a base '" + other.Name + "'", "triangle-alert", UiKit.Warn); return; }
             InvalidateCaches(b);
             string old = player.userID + "|" + b.Name + "|";
             foreach (var key in _photos.Keys.Where(k => k.StartsWith(old)).ToList())
@@ -1027,6 +1037,8 @@ namespace Oxide.Plugins
                 _photos[player.userID + "|" + name + "|" + key.Substring(old.Length)] = _photos[key];
                 _photos.Remove(key);
             }
+            string waiting;
+            if (_photoFor.TryGetValue(player.userID, out waiting) && waiting.StartsWith(old)) _photoFor[player.userID] = player.userID + "|" + name + "|" + waiting.Substring(old.Length);
             var ui = UiOf(player);
             if (ui.Base == b.Name) ui.Base = name;
             b.Name = name;
@@ -1163,6 +1175,101 @@ namespace Oxide.Plugins
                 if (dist < bestDist) { best = copy; bestDist = dist; }
             }
             return best;
+        }
+
+        // ---------- change the design of a saved base ----------
+
+        private readonly Dictionary<ulong, BaseSave> _editNext = new Dictionary<ulong, BaseSave>();   // player -> base to edit once it is placed
+
+        // The last phase is opened again, as if only the autosave had written it: what is built and torn down goes into it, and
+        // the next save closes it. Before keeps the base as it was, for "discard".
+        private void StartEdit(BasePlayer player, BaseSave b)
+        {
+            if (b == null || b.Phases.Count == 0) { SendReply(player, "Usage: /base edit Name, for a base with a saved phase."); return; }
+            if (RoomOf(player.userID) != 0) { SendReply(player, "Not in a raid room. Edit bases on your build island."); return; }
+            var job = JobOf(player);
+            var s = SessionOf(player);
+            CloseMain(player);
+            if (job != null && job.Restore || s != null && s.Held) { SendReply(player, "End the preview first: /phase back."); return; }
+            bool here = s != null && s.Base == b && s.HasAnchor && Standing(s) && Dist2D(player.transform.position, s.O) <= CopyRange;
+            if (here && Partial(player, s)) CompleteBuild(player);
+            if (here) SaveRunning(player, s);
+            var before = b.Before ?? Clone(b);
+            if (!here && Continue(player, b) == null)
+            {
+                Load(player, b.Name, "final", null);
+                _editNext[player.userID] = b;
+                SendReply(player, "'" + b.Name + "' does not stand here. Place it with the tool, then you can change it.");
+                return;
+            }
+            Edit(player, SessionOf(player), before);
+        }
+
+        private void Edit(BasePlayer player, Session s, BaseSave before)
+        {
+            var b = s.Base;
+            var job = JobOf(player);
+            if (job != null && job.S == s)
+            {
+                job.XRay = false;
+                XRay(job);
+                if (job.Fake) { job.Fake = false; RepaintAll(job); }
+                job.Closed = true;
+                UiKit.Hide(player, BuildUi);
+            }
+            b.Before = before;
+            b.Finished = b.Quick = false;
+            b.Phases[b.Phases.Count - 1].Open = true;
+            s.Tracking = true;
+            s.Paused = false;
+            SaveData();
+            UiKit.Toast(player, "Editing '" + b.Name + "'", "circle-check", UiKit.Success);
+            SendReply(player, "<color=#ffb400>Editing '" + b.Name + "'</color>  Build, upgrade and tear down.\n<color=#ffd966>/base save</color>  keeps the changes  ·  <color=#ffd966>/base discard</color>  the base as it was. Both are in the menu too (/base).");
+        }
+
+        private void SaveEdit(BasePlayer player, BaseSave b)
+        {
+            if (b == null || b.Before == null) return;
+            CloseMain(player);                        // the answer is in the chat
+            var s = SessionOf(player);
+            if ((s == null || s.Base != b || !Standing(s)) && Continue(player, b) == null) { SendReply(player, "'" + b.Name + "' does not stand here. Go to it, or discard the changes."); return; }
+            SavePhase(player, SessionOf(player), null, false);
+        }
+
+        // the saved base as it was before the edit; the one that stands here is built like that again
+        private void DiscardEdit(BasePlayer player, BaseSave b)
+        {
+            var old = b?.Before;
+            if (old == null) { SendReply(player, "No base is being edited."); return; }
+            var s = SessionOf(player);
+            var job = JobOf(player);
+            if (RoomOf(player.userID) != 0 || job != null && job.Restore || s != null && (s.Held || s.Base == b && Partial(player, s))) { SendReply(player, "Not now: end the preview, the build or the raid first."); return; }
+            if (s == null || s.Base != b || !Standing(s)) s = Continue(player, b) != null ? SessionOf(player) : null;
+            old.Name = b.Name;
+            old.Desc = b.Desc;
+            var list = BasesOf(player);
+            int at = list.IndexOf(b);
+            if (at < 0) return;
+            if (s != null) BackupIsland(player, "before discarding changes");
+            if (s != null && s.Ask != null) { s.Ask.Timeout?.Destroy(); UiKit.Hide(player, AskUi); }
+            list[at] = old;
+            if (SessionOf(player)?.Base == b) _sessions.Remove(player.userID);
+            InvalidateCaches(b);
+            if (s != null)
+            {
+                _quiet = true;
+                try { foreach (var e in Snapshot(player, s, null)) if (!e.IsDestroyed) e.Kill(); }
+                finally { _quiet = false; }
+                job = BeginJob(player, old, s.O, s.Yaw, old.Phases.Count - 1);
+                job.XRay = false;
+                job.Target = old.Phases[old.Phases.Count - 1].End;
+                while (job.Cursor < job.Target) Step(job, true);
+                RegroupJob(job);
+                job.Closed = true;
+                job.S.Tracking = !old.Finished;
+            }
+            SaveData();
+            UiKit.Toast(player, "'" + old.Name + "' is as it was before", "circle-check", UiKit.Success);
         }
 
         private const string PhaseHelp = "<color=#ffd966>/base save</color> finishes the running phase and starts the next one; <color=#ffd966>/base save finish</color> = last phase, base done.";
@@ -1957,6 +2064,20 @@ namespace Oxide.Plugins
         private void Commit(BasePlayer player, Session s, List<Ev> events, string label, bool finish, HashSet<int> purge, List<BaseEntity> world, bool auto = false)
         {
             var b = s.Base;
+            if (b.Before != null && !auto)
+            {
+                // the changes are in the last phase now; a finished base is finished again, a quick save keeps what is in its boxes
+                finish |= b.Before.Finished;
+                b.Quick = b.Before.Quick;
+                b.Before = null;
+                if (b.Quick)
+                    foreach (var ent in b.Ents)
+                        foreach (var nid in s.Map.Where(p => p.Value == ent.Id).Select(p => p.Key).ToList())
+                        {
+                            var e = BaseNetworkable.serverEntities.Find(new NetworkableId(nid)) as BaseEntity;
+                            if (e != null && !e.IsDestroyed) ReadContent(ent, e);
+                        }
+            }
             if (!s.Backup && !BasesOf(player).Contains(b))
             {
                 string name = b.Name;
@@ -2127,6 +2248,7 @@ namespace Oxide.Plugins
         private void Load(BasePlayer player, string name, string phaseText, string modeText)
         {
             if (string.IsNullOrEmpty(name)) { ListBases(player); return; }
+            _editNext.Remove(player.userID);
             var b = FindBase(player, name);
             if (b == null) { SendReply(player, "No base '" + name + "'. /base list"); return; }
             if (b.Phases.Count == 0) { SendReply(player, "'" + b.Name + "' has no saved phase yet."); return; }
@@ -2258,7 +2380,8 @@ namespace Oxide.Plugins
             foreach (var e in parts)
             {
                 Bounds box;
-                if (!BlockBounds(e.Prefab, out box)) continue;
+                bool block = BlockBounds(e.Prefab, out box);
+                if (!block && (e.Prefab.Contains("/building core/") || e.Prefab.Contains("external") || e.Prefab.Contains("barricade"))) continue;
                 int foot = 0;
                 float best = float.MaxValue;
                 for (int i = 0; i < fp.Foundations.Count; i++)
@@ -2268,11 +2391,18 @@ namespace Oxide.Plugins
                     if (d < best) { best = d; foot = i; }
                 }
                 var on = byEnt[fp.Foundations[foot].Ent];
+                if (!block)
+                {
+                    if (best < GapReach * GapReach && e.Y < on.Y + on.Top - 0.05f) fp.OnGround.Add(new KeyValuePair<int, Vector3>(foot, new Vector3(e.X - on.X, e.Y - on.Y, e.Z - on.Z)));
+                    continue;
+                }
                 var s = new Solid { Foot = foot, Off = new Vector3(e.X - on.X, e.Y - on.Y, e.Z - on.Z), Rot = Quaternion.Euler(e.RX, e.RY, e.RZ), Box = box, Tc = withTc.Contains(e.Group) };
                 fp.Solids.Add(s);
                 fp.Reach = Mathf.Max(fp.Reach, new Vector2(e.X - byEnt[fp.Foundations[0].Ent].X, e.Z - byEnt[fp.Foundations[0].Ent].Z).magnitude + box.extents.magnitude + box.center.magnitude);
             }
         }
+
+        private const float GapReach = 3.5f;          // metres from a foundation: still inside the base, not somewhere in front of it
 
         private static readonly Dictionary<string, Bounds?> BoundsOf = new Dictionary<string, Bounds?>();
 
@@ -2624,6 +2754,14 @@ namespace Oxide.Plugins
             job.Target = PhaseStart(b, job.PhaseIndex);
             while (job.Cursor < job.Target) Step(job, true);
             job.Target = b.Phases[job.PhaseIndex].End;
+            BaseSave edit;
+            if (!job.Restore && job.Room == 0 && _editNext.TryGetValue(player.userID, out edit) && edit == b)
+            {
+                _editNext.Remove(player.userID);
+                CompleteBuild(player);
+                Edit(player, job.S, b.Before ?? Clone(b));
+                return;
+            }
             ShowBuildUi(player, job);
             if (player.IsConnected) SendReply(player, "Building '" + b.Name + "', " + PhaseText(b, job.PhaseIndex) + " (last: " + (b.Phases.Count - 1) + "), " + F(job.Speed) + " parts/s." +
                 (b.Ents.Any(e => e.Prefab.Contains("/locks/")) ? " Code of all locks: " + job.Code + "." : "") +
@@ -3091,6 +3229,7 @@ namespace Oxide.Plugins
             }
             while (job.Wired < b.Phases.Count && job.Cursor >= b.Phases[job.Wired].End)
                 ApplyWires(job, b.Phases[job.Wired++]);
+            if (job.Cursor == job.Target) PowerJob(job);
         }
 
         private void Spawn(Job job, Ent ent, Ev ev)
@@ -3468,7 +3607,7 @@ namespace Oxide.Plugins
                 case "next": StepPhase(player, 1); return;
                 case "prev": StepPhase(player, -1); return;
                 case "redo": RedoPhase(player); return;
-                case "power": job.Base.PowerOn = !job.Base.PowerOn; SaveData(); break;
+                case "power": job.Base.PowerOn = !job.Base.PowerOn; PowerJob(job); SaveData(); break;
                 case "crops": job.Base.CropsGrown = !job.Base.CropsGrown; SaveData(); break;
                 case "all": CompleteBuild(player); return;
                 case "pause": job.Paused = !job.Paused; break;
@@ -3492,15 +3631,19 @@ namespace Oxide.Plugins
             foreach (var job in _jobs.Values)
             {
                 var b = job.Base;
-                bool power = b.PowerOn && job.Room == 0;  // a raid runs on real wires only
-                if (!power && !b.CropsGrown) continue;
-                foreach (var e in job.Live.Values)
-                {
-                    if (e == null || e.IsDestroyed) continue;
-                    if (power) Power(e);
-                    if (b.CropsGrown && e is GrowableEntity) Ripen((GrowableEntity)e);
-                }
+                PowerJob(job);
+                if (!b.CropsGrown) continue;
+                foreach (var e in job.Live.Values) if (e is GrowableEntity) Ripen((GrowableEntity)e);
             }
+        }
+
+        private void PowerJob(Job job)
+        {
+            if (job.Room != 0) return;                // a raid runs on real wires only
+            var parts = job.Live.Values.Where(e => (e is IOEntity || e is GunTrap) && !e.IsDestroyed).ToList();
+            if (parts.Count == 0) return;
+            if (job.Base.PowerOn) foreach (var e in parts) Power(e);
+            AdminChatCommands?.Call("PowerLoaded", job.Player, parts);
         }
 
         private static void Power(BaseEntity e)
@@ -3508,9 +3651,9 @@ namespace Oxide.Plugins
             var battery = e as ElectricBattery;
             if (battery != null) { battery.rustWattSeconds = battery.maxCapactiySeconds; return; }
             var io = e as IOEntity;
-            if (io == null || io.inputs == null || io.inputs.Length == 0 || io.ConsumptionAmount() <= 0) return;
+            if (io == null || io.inputs == null || io.inputs.Length == 0 || io is DoorManipulator || io.IsPowered()) return;
             foreach (var slot in io.inputs) if (slot.connectedTo.Get(true) != null) return;
-            if (!io.IsPowered()) io.UpdateHasPower(io.ConsumptionAmount() + 1, 0);
+            io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, 0);   // UpdateHasPower only sets the light: turrets stay off
         }
 
         private static void Ripen(GrowableEntity crop)
@@ -4514,7 +4657,7 @@ namespace Oxide.Plugins
                 bool on = b == sel;
                 string row = on ? ui.Panel(bases, 0, i * 48, 190, 42, UiKit.Build, 12) : ui.Tap(bases, 0, i * 48, 190, 42, "base.ui main select " + b.Name, ui.T.Card, ui.T.FillHover, ui.T.FillPressed, 12);
                 ui.Text(row, 12, 4, 170, 19, b.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-                string about = (b.Quick ? "Quick save" : b.Finished ? "Finished" : "In progress") + (b.Phases.Count > 0 ? ", " + b.Phases[b.Phases.Count - 1].Blocks + " parts" : "");
+                string about = (b.Before != null ? "Being edited" : b.Quick ? "Quick save" : b.Finished ? "Finished" : "In progress") + (b.Phases.Count > 0 ? ", " + b.Phases[b.Phases.Count - 1].Blocks + " parts" : "");
                 ui.Text(row, 12, 21, 170, 16, about, 11, on ? ui.T.Text : ui.T.Muted);
             }
 
@@ -4522,15 +4665,22 @@ namespace Oxide.Plugins
             DrawRaidCard(ui, ui.Card(ui.Root, 614, 76, 358, 438), player, sel, state, k);
         }
 
-        // photo, description, cost, recording and deleting
+        // the newest photo of the base, the one the menu shows; null = none
+        private string PhotoKey(BasePlayer player, BaseSave b)
+        {
+            for (int i = b.Phases.Count - 1; i >= 0; i--)
+            {
+                string key = player.userID + "|" + b.Name + "|" + i;
+                if (_photos.ContainsKey(key)) return key;
+            }
+            return null;
+        }
+
+        // photo, name, description, cost, editing, recording and deleting
         private void DrawBaseCard(UiKit.Ui ui, string card, BasePlayer player, BaseSave sel, UiState state, int k)
         {
-            string photo = null, photoKey = null;
-            for (int i = k; i >= 0 && photo == null; i--)
-            {
-                photoKey = player.userID + "|" + sel.Name + "|" + i;
-                if (!_photos.TryGetValue(photoKey, out photo)) photo = null;
-            }
+            string photo = null, photoKey = PhotoKey(player, sel);
+            if (photoKey != null) photo = _photos[photoKey];
             uint photoCrc = photo != null ? ImageCrc("photo" + photoKey, () => Convert.FromBase64String(photo)) : 0;
             if (photoCrc != 0) ui.Photo(card, photoCrc, 12, 12, 342, 170, 12);
             else
@@ -4540,24 +4690,42 @@ namespace Oxide.Plugins
                 ui.Text(none, 0, 90, 342, 20, sel.Finished ? "No photo" : "No photo yet", 13, ui.T.Muted, TextAnchor.MiddleCenter);
             }
 
-            ui.Text(card, 18, 190, 250, 28, sel.Name, 19, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
-            ui.Text(card, 218, 192, 130, 24, sel.Phases.Count + (sel.Phases.Count == 1 ? " phase" : " phases"), 13, ui.T.Muted, TextAnchor.MiddleRight);
+            if (photo != null) ui.Danger(card, 216, 146, 30, 28, null, "base.ui main photodel", "trash-2", 12);
+            ui.Primary(card, 252, 146, 94, 28, photo != null ? "New photo" : "Take photo", k >= 0 ? "base.ui main photo" : null, UiKit.Build, null, 12);
+
+            ui.Field(card, 12, 188, 262, 30, sel.Name, "base.ui main name", 24);
+            ui.Text(card, 278, 191, 70, 24, sel.Phases.Count + (sel.Phases.Count == 1 ? " phase" : " phases"), 13, ui.T.Muted, TextAnchor.MiddleRight);
             ui.Field(card, 12, 222, 342, 30, sel.Desc ?? "", "base.ui desc", 200);
             if (string.IsNullOrEmpty(sel.Desc)) ui.Text(card, 24, 222, 300, 30, "Add a description, Enter saves", 13, ui.T.Faint);
 
             if (k >= 0)
             {
                 var p = sel.Phases[k];
-                Fact(ui, card, 260, "Build cost", Amounts(p.Cost, 6));
+                Fact(ui, card, 260, "Build cost", Amounts(p.Cost, 4));
                 Fact(ui, card, 294, "Upkeep per day", p.Upkeep.Count > 0 ? Amounts(p.Upkeep, 5) : "None");
                 Fact(ui, card, 328, "Contents", p.Blocks + " parts, " + p.Deployables + " deployables, " + p.Tcs + " TC" + StoredText(sel));
             }
             else ui.Text(card, 18, 264, 330, 60, "Nothing saved yet. Build, then type /base save in the chat.", 13, ui.T.Muted);
 
-            ui.Secondary(card, 12, 360, 82, 30, "Record", "base.ui main track", null, 12);
-            ui.Secondary(card, 99, 360, 82, 30, "Photo", k >= 0 ? "base.ui main photo" : null, null, 12);
-            ui.Secondary(card, 186, 360, 82, 30, "Area", "base.ui main area", null, 12);
-            ui.Secondary(card, 273, 360, 81, 30, "Share", k >= 0 ? "base.ui main share" : null, null, 12);
+            if (sel.Before != null && state.PhaseDelete == 3)
+            {
+                ui.Text(card, 18, 360, 170, 30, "Undo all changes of this edit?", 12, ui.T.Text);
+                ui.Primary(card, 190, 360, 88, 30, "Discard", "base.ui main editdrop", UiKit.Pvp, null, 12);
+                ui.Secondary(card, 284, 360, 70, 30, "No", "base.ui main phasedelno", null, 12);
+            }
+            else if (sel.Before != null)
+            {
+                ui.Primary(card, 12, 360, 118, 30, "Save changes", "base.ui main editsave", UiKit.Success, null, 12);
+                ui.Secondary(card, 136, 360, 118, 30, "Continue editing", "base.ui main edit", null, 12);
+                ui.Danger(card, 260, 360, 94, 30, "Discard", "base.ui main editask", null, 12);
+            }
+            else
+            {
+                ui.Primary(card, 12, 360, 118, 30, "Edit design", k >= 0 ? "base.ui main edit" : null, UiKit.Build, null, 12);
+                ui.Secondary(card, 136, 360, 78, 30, "Record", "base.ui main track", null, 12);
+                ui.Secondary(card, 220, 360, 64, 30, "Area", "base.ui main area", null, 12);
+                ui.Secondary(card, 290, 360, 64, 30, "Share", k >= 0 ? "base.ui main share" : null, null, 12);
+            }
 
             int dk = PhaseIndexOf(state, sel);
             if (state.PhaseDelete == 1 && dk >= 0)
@@ -4870,11 +5038,32 @@ namespace Oxide.Plugins
                 case "share": if (b != null) Share(player, b.Name); break;
                 case "photo":
                     if (b == null || b.Phases.Count == 0) break;
-                    _photoFor[player.userID] = player.userID + "|" + b.Name + "|" + PhaseIndexOf(ui, b);
+                    _photoFor[player.userID] = player.userID + "|" + b.Name + "|" + (b.Phases.Count - 1);
                     var camera = ItemManager.CreateByName("tool.instant_camera", 1);
                     if (camera != null) player.GiveItem(camera);
                     CloseMain(player);
-                    SendReply(player, "Camera in inventory: the next photo becomes the picture of '" + b.Name + "' phase " + PhaseIndexOf(ui, b) + ".");
+                    SendReply(player, "Camera in inventory: the next photo becomes the picture of '" + b.Name + "'.");
+                    return;
+                case "photodel":
+                    string shown = b != null ? PhotoKey(player, b) : null;
+                    if (shown == null) break;
+                    _photos.Remove(shown);
+                    _images.Remove("photo" + shown);
+                    SavePhotos();
+                    break;
+                case "name":
+                    string wanted = arg.Args != null && arg.Args.Length > 2 ? string.Join(" ", arg.Args, 2, arg.Args.Length - 2) : "";
+                    if (b == null || wanted == b.Name) return;    // nothing typed: no redraw, the click may be on a button
+                    Rename(player, b, wanted);
+                    break;
+                case "edit": StartEdit(player, b); return;
+                case "editsave": SaveEdit(player, b); return;
+                case "editask": ui.PhaseDelete = 3; break;
+                case "editdrop":
+                    if (ui.PhaseDelete != 3) break;
+                    ui.PhaseDelete = 0;
+                    CloseMain(player);
+                    DiscardEdit(player, b);
                     return;
                 case "deleteyes":
                     if (b != null) Delete(player, b.Name);
@@ -4940,6 +5129,7 @@ namespace Oxide.Plugins
             [Newtonsoft.Json.JsonIgnore] public int Phase;
             [Newtonsoft.Json.JsonIgnore] public bool Rigid;   // has parts on top: must not be split into levels
             [Newtonsoft.Json.JsonIgnore] public List<Solid> Solids = new List<Solid>();
+            [Newtonsoft.Json.JsonIgnore] public List<KeyValuePair<int, Vector3>> OnGround = new List<KeyValuePair<int, Vector3>>(); // things in a gap of the base that stand on the ground: nearest foundation, offset from it
             [Newtonsoft.Json.JsonIgnore] public float Reach;  // from the first foundation to the farthest part
         }
 
@@ -5194,6 +5384,13 @@ namespace Oxide.Plugins
                 plan.Status = FootLevels.Status.Flat;
             }
             else plan.Status = FootLevels.Pick(grounds, tops, mode, tolerance, levels, out height);
+            // a refinery that stood on the ground between the foundations must not end up in it
+            if (snap != null || mode != 1)
+                foreach (var thing in fp.OnGround)
+                {
+                    var at = PivotAt(aim, rotation, fp.Foundations[thing.Key], height, levels[thing.Key]) + rotation * thing.Value;
+                    height += Mathf.Max(0f, GroundAt(at) - at.y);
+                }
 
             Vector3 centre = Vector3.zero;
             for (int i = 0; i < count; i++)
@@ -5789,6 +5986,12 @@ namespace Oxide.Plugins
             state.ConfirmDelete = false;
             state.PhaseDelete = 1;
             bases("bases-phase");
+            state.PhaseDelete = 0;
+            big.Before = new BaseSave();
+            bases("bases-edit");
+            state.PhaseDelete = 3;
+            bases("bases-discard");
+            big.Before = null;
 
             var rec = new Session { Base = big, Tracking = true };
             UiKit.Show(bot, PhasesPage, "play", ui => DrawPhases(ui, rec, null, new UiState { PhaseDelete = 2, Phase = 1 }, true));
@@ -6681,6 +6884,150 @@ namespace Oxide.Plugins
             _ui.Remove(TestId);
             SaveData();
             Puts("phasetest: " + (problems.Count == 0 ? "PASS" : "FAIL\n  " + string.Join("\n  ", problems.ToArray())));
+        }
+
+        // RCON: change a saved base and keep or discard it, name and photo along with it, and power for what is loaded
+        [ConsoleCommand("base.edittest")]
+        private void CcEditTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null || _testing) return;
+            _testing = true;
+            ClearTest();
+            _bases[TestId] = new List<BaseSave>();
+            var problems = new List<string>();
+            Action<bool, string> check = (ok, text) => { if (!ok) problems.Add(text); };
+            var at = new Vector3(0f, 700f, 700f);
+            BasePlayer bot = null;
+            try
+            {
+                bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", at + Vector3.up * 5f) as BasePlayer;
+                bot.enableSaving = false;
+                bot.userID = TestId;
+                bot.UserIDString = TestId.ToString();
+                bot.Spawn();
+                BaseEntity root = null;
+                Func<string, float, float, BaseEntity> build = (name, x, z) =>
+                {
+                    var e = GameManager.server.CreateEntity(name.Contains("/") ? "assets/prefabs/building core/" + name + ".prefab" : DeployPrefab(name), at + new Vector3(x, name.Contains("/") ? 0f : 0.05f, z));
+                    e.OwnerID = TestId;
+                    if (e is StabilityEntity) ((StabilityEntity)e).grounded = true;
+                    e.Spawn();
+                    if (e is BuildingBlock) ((BuildingBlock)e).ChangeGradeAndSkin(BuildingGrade.Enum.Stone, 0, false, true);
+                    if (root == null) { root = e; ((DecayEntity)e).AttachToBuilding(BuildingManager.server.NewBuildingID()); } else ((DecayEntity)e).AttachToBuilding((DecayEntity)root);
+                    TrackBuilt(bot, e);
+                    return e;
+                };
+                Func<int> standing = () => BaseNetworkable.serverEntities.OfType<BaseEntity>().Count(e => e.OwnerID == TestId && !e.IsDestroyed && Savable(e));
+                Func<BaseSave, int> parts = x => Replay(x, x.Events.Count).Count(p => p.Value.Built);
+                const string foot = "foundation/foundation";
+                var b = new BaseSave { Name = "edittest" };
+                var s = OpenSession(bot, b);
+                s.Tracking = true;
+                build(foot, 0f, 0f);
+                build(foot, 3f, 0f);
+                var early = build(foot, 6f, 0f);
+                check(SavePhase(bot, s, "a", false) == Saved.Done, "phase 0 not saved");
+                build(foot, 0f, 3f);
+                var turret = build("autoturret", 0f, 0f);
+                build("electric.battery.rechargable.small", 3f, 0f);
+                check(SavePhase(bot, s, "b", true) == Saved.Done && b.Finished && parts(b) == 6, "phase 1 not saved");
+                string was = JsonConvert.SerializeObject(b);
+
+                // changed, autosaved, thrown away: file and world as before
+                StartEdit(bot, b);
+                check(b.Before != null && IsOpen(b) && s.Tracking, "the edit did not start");
+                build("wall/wall", 1.5f, 0f);
+                turret.Kill();
+                check(SaveRunning(bot, s), "no autosave during the edit");
+                DiscardEdit(bot, b);
+                b = BasesOf(bot).Single();
+                check(JsonConvert.SerializeObject(b) == was, "discard: the saved base is not as before");
+                check(standing() == 6, "discard: " + standing() + " parts stand instead of 6");
+
+                // changed and kept: same phases, finished again, a part of phase 0 gone there too
+                StartEdit(bot, b);
+                s = SessionOf(bot);
+                root = BaseNetworkable.serverEntities.OfType<BuildingBlock>().First(e => e.OwnerID == TestId && !e.IsDestroyed);
+                build("wall/wall", 1.5f, 0f);
+                BaseNetworkable.serverEntities.OfType<BuildingBlock>().First(e => e.OwnerID == TestId && !e.IsDestroyed && Vector3.Distance(e.transform.position, at + Vector3.right * 6f) < 0.1f).Kill();
+                SaveEdit(bot, b);
+                check(s.Ask != null, "no question about the part of phase 0");
+                Answer(bot, true);
+                check(b.Before == null && b.Finished && b.Phases.Count == 2 && !IsOpen(b) && b.Phases[1].Name == "b", "save: phases or state changed");
+                check(parts(b) == 6 && Replay(b, b.Phases[0].End).Count(p => p.Value.Built) == 2, "save: " + parts(b) + " parts in the base");
+
+                // a refinery on the ground in a gap lifts the base until it stands on the ground of the new place
+                var gap = Clone(b);
+                var first = gap.Ents.First(e => e.Corners != null);
+                gap.Ents.Add(new Ent { Id = gap.NextId, Prefab = DeployPrefab("small.oil.refinery"), X = first.X, Y = first.Y + first.Top - 0.94f, Z = first.Z - 3f });
+                gap.Events.Add(new Ev { E = gap.NextId, G = -1 });
+                gap.Name = "gap";
+                gap.Phases[1].End++;
+                var place = FootprintOf(bot, gap, 2);
+                check(place.OnGround.Count == 1, "the refinery on the ground is not recognised");
+                var spot = new Vector3(0f, 0f, 0f);
+                spot.y = GroundAt(spot);
+                foreach (float turn in new[] { 0f, 70f })
+                {
+                    var q = Quaternion.Euler(0f, turn, 0f);
+                    var plan = MakePlan(bot, place, 2, new PreviewState(), new Snap { Point = spot, Rotation = q, Height = -3f });
+                    var stands = plan.Positions[place.OnGround[0].Key] + q * place.OnGround[0].Value;
+                    check(Mathf.Abs(stands.y - GroundAt(stands)) < 0.02f, "the refinery stands " + (stands.y - GroundAt(stands)) + " m over the ground");
+                }
+                InvalidateCaches(gap);
+
+                // name and photo
+                _photos[TestId + "|edittest|1"] = "eA==";
+                _photoFor[TestId] = TestId + "|edittest|1";
+                Rename(bot, b, "my base");
+                check(b.Name == "my_base" && PhotoKey(bot, b) == TestId + "|my_base|1" && _photoFor[TestId] == TestId + "|my_base|1", "the photo did not follow the new name");
+
+                // built anew somewhere else for an edit; everything in it has power
+                ClearTestParts();
+                bot.transform.position += Vector3.forward * 200f;
+                b.PowerOn = true;
+                StartEdit(bot, b);
+                check(_editNext.ContainsKey(TestId) && b.Before == null, "a base that does not stand is not waiting for its place");
+                RunJob(bot, BeginJob(bot, b, at + Vector3.forward * 200f, 0f, 1));
+                check(b.Before != null && SessionOf(bot).Tracking && standing() == 6 && !_editNext.ContainsKey(TestId), "placing it did not start the edit");
+                var gun = BaseNetworkable.serverEntities.OfType<AutoTurret>().First(e => e.OwnerID == TestId && !e.IsDestroyed);
+                check(gun.IsPowered(), "power on: the loaded turret has no power");
+                AdminChatCommands?.Call("SetLobbyBuffs", TestId, true);
+                b.PowerOn = false;
+                PowerJob(JobOf(bot));
+                check(gun.inventory.GetSlot(0) != null, "auto power: the loaded turret has no gun");
+                timer.Once(3f, () =>
+                {
+                    if (gun == null || gun.IsDestroyed || !gun.IsOnline()) problems.Add("the loaded turret is not running");
+                    EndEditTest(bot, problems);
+                });
+            }
+            catch (Exception e) { problems.Add(e.ToString()); EndEditTest(bot, problems); }
+        }
+
+        private void ClearTestParts()
+        {
+            _quiet = true;
+            try { foreach (var e in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => e.OwnerID == TestId).ToList()) if (!e.IsDestroyed) e.Kill(); }
+            finally { _quiet = false; }
+        }
+
+        private void EndEditTest(BasePlayer bot, List<string> problems)
+        {
+            AdminChatCommands?.Call("SetLobbyBuffs", TestId, null);
+            _jobs.Remove(TestId);
+            ClearTestParts();
+            if (bot != null && !bot.IsDestroyed) bot.Kill();
+            foreach (var key in _photos.Keys.Where(k => k.StartsWith(TestId + "|")).ToList()) _photos.Remove(key);
+            _photoFor.Remove(TestId);
+            _editNext.Remove(TestId);
+            _bases.Remove(TestId);
+            _sessions.Remove(TestId);
+            _ui.Remove(TestId);
+            SaveData();
+            SavePhotos();
+            _testing = false;
+            Puts("edittest: " + (problems.Count == 0 ? "PASS" : "FAIL\n  " + string.Join("\n  ", problems)));
         }
 
         private static void ClearTest()
