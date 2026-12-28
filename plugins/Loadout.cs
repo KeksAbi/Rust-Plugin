@@ -300,7 +300,7 @@ namespace Oxide.Plugins
                 return;
             }
             if (!known) { SendReply(player, "<color=#ff5555>Nothing saved as \"" + name + "\".</color> " + cmd + " shows your list."); return; }
-            if (sub == "get") { GiveTool(player, (locker ? LockerTool : BoxTool) + name, locker ? "Hit a locker: each hit fills one empty row with \"" + name + "\". In a box the kit takes the next empty rows." : "Hit a box to put \"" + name + "\" into it."); return; }
+            if (sub == "get") { GiveTool(player, (locker ? LockerTool : BoxTool) + name, locker ? "Hit a locker: each hit fills one empty row with \"" + name + "\". In a box the kit takes the next free slots." : "Hit a box to put \"" + name + "\" into it."); return; }
             if (locker) mine.Lockers.Remove(name); else mine.Boxes.Remove(name);
             SaveData();
             SendReply(player, "\"" + name + "\" deleted.");
@@ -383,7 +383,7 @@ namespace Oxide.Plugins
             }
             Container3 kit;
             List<ItemData> box;
-            if (locker) return mine.Lockers.TryGetValue(name, out kit) ? (hit is Locker ? FillRow(hit.inventory, kit, name, row) : FillBoxRows(hit.inventory, kit, name)) : "<color=#ff5555>You have no locker kit \"" + name + "\".</color>";
+            if (locker) return mine.Lockers.TryGetValue(name, out kit) ? (hit is Locker ? FillRow(hit.inventory, kit, name, row) : FillBoxKit(hit.inventory, kit, name)) : "<color=#ff5555>You have no locker kit \"" + name + "\".</color>";
             return mine.Boxes.TryGetValue(name, out box) ? FillBox(hit.inventory, box, name) : "<color=#ff5555>You have no box \"" + name + "\".</color>";
         }
 
@@ -402,18 +402,14 @@ namespace Oxide.Plugins
             return "Kit \"" + name + "\" in row " + (row + 1) + " of " + rows + "." + (failed > 0 ? " <color=#ff5555>" + failed + " items did not fit.</color>" : "");
         }
 
-        // a locker kit in a box: the hotbar as one row, armor in the rows below, always in rows that are still empty
-        private string FillBoxRows(ItemContainer box, Container3 kit, string name)
+        // a locker kit in a box: one item after the other into the free slots, hotbar first, no gaps
+        private string FillBoxKit(ItemContainer box, Container3 kit, string name)
         {
-            const int wide = 6;
-            var items = kit.Belt.Select(d => new KeyValuePair<int, ItemData>(d.Slot, d)).ToList();
-            int below = kit.Belt.Count > 0 ? wide : 0;
-            items.AddRange(kit.Wear.OrderBy(d => d.Slot).Select((d, i) => new KeyValuePair<int, ItemData>(below + i, d)));
-            int need = items.Max(i => i.Key) / wide + 1, rows = box.capacity / wide, row = 0;
-            while (row + need <= rows && Enumerable.Range(row * wide, need * wide).Any(i => box.GetSlot(i) != null)) row++;
-            if (row + need > rows) return "<color=#ff5555>No room: the kit needs " + need + " empty rows on top of each other.</color>";
-            int failed = items.Count(i => !PutInto(box, i.Value, row * wide + i.Key));
-            return "Kit \"" + name + "\" in row " + (row + 1) + (need > 1 ? "-" + (row + need) : "") + " of " + rows + "." + (failed > 0 ? " <color=#ff5555>" + failed + " items did not fit.</color>" : "");
+            var items = kit.Belt.OrderBy(d => d.Slot).Concat(kit.Wear.OrderBy(d => d.Slot)).ToList();
+            int put = 0, free;
+            foreach (var d in items) if ((free = Free(box, box.capacity)) >= 0 && PutInto(box, d, free)) put++;
+            if (put == 0) return "<color=#ff5555>Box is full.</color>";
+            return "Kit \"" + name + "\" put in." + (put < items.Count ? " <color=#ff5555>" + (items.Count - put) + " of " + items.Count + " items did not fit.</color>" : "");
         }
 
         // what is in the box stays; the same slot as in the saved box if it is free, else the next free one
@@ -586,14 +582,15 @@ namespace Oxide.Plugins
                 check(!_nextRow.ContainsKey(id), "nextrow stays after the hit");
                 check(UseTool(bot, hammer, locker).Contains("full"), "after nextrow a full locker is not refused");
 
-                // the same hammer on a box: hotbar row, armor below, next to what is there
+                // the same hammer on a box: the free slots one after the other, around what is there, the last kit as far as it fits
                 var kitBox = (StorageContainer)spawn("box.wooden.large", 30);
                 give("wood", 10, kitBox.inventory, 2);
-                int fits = (kitBox.inventory.capacity / 6 - 1) / 2;
-                for (int i = 0; i < fits; i++) { string said = UseTool(bot, hammer, kitBox); check(said.Contains("in row") && !said.Contains("not fit"), "box: " + said); }
-                check(UseTool(bot, hammer, kitBox).Contains("No room"), "a full box takes another kit");
-                check(kitBox.inventory.GetSlot(2)?.amount == 10 && kitBox.inventory.itemList.Count == 1 + fits * 5, "box holds " + kitBox.inventory.itemList.Count + " items");
-                check(kitBox.inventory.GetSlot(6)?.info.shortname == "rifle.ak" && kitBox.inventory.GetSlot(9)?.amount == 2 && kitBox.inventory.GetSlot(12)?.info.shortname == "metal.facemask" && kitBox.inventory.GetSlot(14)?.contents?.GetSlot(1)?.amount == 50, "kit is not in rows in the box");
+                int space = kitBox.inventory.capacity - 1;
+                for (int i = 0; i < space / 5; i++) { string said = UseTool(bot, hammer, kitBox); check(said.Contains("put in") && !said.Contains("not fit"), "box: " + said); }
+                check(kitBox.inventory.itemList.Count == 1 + space / 5 * 5 && Free(kitBox.inventory, kitBox.inventory.capacity) == (space % 5 == 0 ? -1 : 1 + space / 5 * 5), "the kits leave gaps in the box");
+                if (space % 5 > 0) check(UseTool(bot, hammer, kitBox).Contains("not fit"), "a kit that does not fit is not reported");
+                check(UseTool(bot, hammer, kitBox).Contains("full") && kitBox.inventory.itemList.Count == space + 1, "the box is not filled up");
+                check(kitBox.inventory.GetSlot(0)?.info.shortname == "rifle.ak" && kitBox.inventory.GetSlot(1)?.amount == 2 && kitBox.inventory.GetSlot(2)?.amount == 10 && kitBox.inventory.GetSlot(5)?.contents?.GetSlot(1)?.amount == 50 && kitBox.inventory.GetSlot(6)?.info.shortname == "rifle.ak", "wrong order in the box");
 
                 var from = (StorageContainer)spawn("box.wooden.large", 10);
                 give("ammo.rocket.basic", 3, from.inventory, 0);
