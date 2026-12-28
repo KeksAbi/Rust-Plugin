@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("MlrsBattery", "Alex", "1.2.0")]
+    [Info("MlrsBattery", "Alex", "1.3.0")]
     [Description("/mlrs: a row of synced MLRS trucks. Rockets and target are copied to every truck, firing runs truck after truck, all at once or in groups")]
     public class MlrsBattery : RustPlugin
     {
@@ -76,6 +77,7 @@ namespace Oxide.Plugins
         {
             foreach (var b in _batteries.Values) Remove(b);
             _batteries.Clear();
+            foreach (var s in _strikes) if (s.Temp) Kill(s.Truck);
         }
 
         // the prefab path is looked up instead of hard-coded
@@ -112,6 +114,7 @@ namespace Oxide.Plugins
                 case "tppos": TpPos(player); break;
                 case "tptruck": TpTruck(player); break;
                 case "delete": Delete(player); break;
+                case "smoke": GiveSmoke(player); break;
                 default: Usage(player); break;
             }
         }
@@ -129,6 +132,7 @@ namespace Oxide.Plugins
                 "<color=#ffd966>/mlrs stop</color>  stop firing, rockets stay loaded\n" +
                 "<color=#ffd966>/mlrs tppos | tptruck</color>  teleport to the target or to the trucks\n" +
                 "<color=#ffd966>/mlrs delete</color>  delete all trucks\n" +
+                "<color=#ffd966>/mlrs smoke</color>  a supply signal that calls an MLRS strike instead of a plane\n" +
                 "Loading rockets or setting the target in one truck counts for all. Firing in a truck starts the row.");
         }
 
@@ -631,6 +635,231 @@ namespace Oxide.Plugins
             if (b.TargetMarker != null && !b.TargetMarker.IsDestroyed) b.TargetMarker.Kill();
             b.TargetMarker = null;
             b.Pinned.Clear();
+        }
+
+        // ---------- /mlrs smoke: a supply signal that calls the MLRS of the map ----------
+
+        private const ulong SmokeSkin = 1212;       // marks the item; the game copies it to the held and to the thrown signal
+        private const float SmokeSeconds = 60f;     // the signal is gone this long after the throw
+        private const float RestWait = 2.5f;        // at most this long until the signal has to lie still
+
+        private class Strike
+        {
+            public MLRS Truck;
+            public bool Temp;                       // spawned for this strike only
+            public Vector3 Target;
+            public readonly List<ServerProjectile> Rockets = new List<ServerProjectile>();
+        }
+
+        private readonly List<Strike> _strikes = new List<Strike>();
+
+        private static bool IsSmoke(BaseEntity signal) => signal.skinID == SmokeSkin;
+
+        private static Item SmokeItem()
+        {
+            var item = ItemManager.CreateByName("supply.signal", 1, SmokeSkin);
+            item.name = "MLRS smoke";
+            return item;
+        }
+
+        private void GiveSmoke(BasePlayer player)
+        {
+            player.GiveItem(SmokeItem());
+            SendReply(player, "MLRS smoke: throw it, the MLRS of the map fires " + MaxRockets + " rockets at it.");
+        }
+
+        private void OnEntitySpawned(SupplySignal signal)
+        {
+            if (signal == null || !IsSmoke(signal)) return;
+            signal.CancelInvoke(signal.Explode);            // this would call the plane
+            signal.EnableSaving(false);                     // loaded from a save it would get a new fuse
+            signal.Invoke(signal.FinishUp, SmokeSeconds);
+            var thrower = signal.creatorEntity as BasePlayer;
+            var last = signal.transform.position;
+            float until = Time.realtimeSinceStartup + RestWait;
+            Timer wait = null;
+            wait = timer.Every(0.25f, () =>
+            {
+                bool gone = signal == null || signal.IsDestroyed;
+                var now = gone ? last : signal.transform.position;
+                bool rest = gone || Vector3.Distance(now, last) < 0.05f;
+                last = now;
+                if (!rest && Time.realtimeSinceStartup < until) return;
+                wait.Destroy();
+                if (!gone) signal.SetFlag(BaseEntity.Flags.On, true);   // the smoke
+                var strike = Launch(now, thrower, false);
+                if (thrower == null) return;
+                SendReply(thrower, strike == null ? "No MLRS available." : "MLRS strike on " + MapHelper.PositionToString(strike.Target) +
+                    (strike.Temp ? " (no MLRS on the map in range, sent from elsewhere)." : "."));
+            });
+        }
+
+        // The rockets start at the truck the way MLRS.FireNextRocket does it, but past its rocket box, module and cooldown:
+        // the truck stays as it was, and any number of strikes can run at once.
+        // ponytail: the launcher does not turn to the target, set its target for the length of the strike if that matters
+        private Strike Launch(Vector3 at, BasePlayer owner, bool spawnTruck)
+        {
+            var s = new Strike();
+            float best = float.MaxValue;
+            if (!spawnTruck)
+                foreach (var t in MapTrucks())
+                {
+                    float d = Dist2D(t.transform.position, at);
+                    if (d < t.minRange || d >= best) continue;
+                    best = d;
+                    s.Truck = t;
+                }
+            if (s.Truck == null)
+            {
+                // no truck far enough away: one in the air, 500 m off towards the middle of the map, for the length of the strike
+                if (_prefab == null) return null;
+                var dir = TerrainMeta.Center - at;
+                dir.y = 0f;
+                dir = dir.sqrMagnitude < 1f ? Vector3.forward : dir.normalized;
+                var spot = at + dir * 500f;
+                spot.y = WaterLevel.GetWaterOrTerrainSurface(spot, false, false, null) + 100f;
+                s.Truck = GameManager.server.CreateEntity(_prefab, spot, Quaternion.LookRotation(-dir)) as MLRS;
+                if (s.Truck == null) return null;
+                s.Temp = true;
+                s.Truck.enableSaving = false;
+                s.Truck.Spawn();
+            }
+            // the game's own rule for a target (inside the map, on the surface, not in a safe zone); the truck keeps its own one
+            Vector3 user = s.Truck.UserTargetHitPos, real = s.Truck.trueTargetHitPos;
+            SetTarget.Invoke(s.Truck, new object[] { at });
+            s.Target = s.Truck.trueTargetHitPos;
+            s.Target.y = WaterLevel.GetWaterOrTerrainSurface(s.Target, false, false, null);     // the game leaves 0 here once the map has a safe zone
+            s.Truck.UserTargetHitPos = user;
+            s.Truck.trueTargetHitPos = real;
+
+            _strikes.Add(s);
+            FireOne(s, owner);
+            timer.Repeat(0.5f, MaxRockets, () =>
+            {
+                if (s.Rockets.Count < MaxRockets && s.Truck != null && !s.Truck.IsDestroyed) { FireOne(s, owner); return; }
+                if (_strikes.Remove(s) && s.Temp) Kill(s.Truck);
+            });
+            return s;
+        }
+
+        private static void FireOne(Strike s, BasePlayer owner)
+        {
+            var t = s.Truck;
+            int i = s.Rockets.Count;
+            var from = t.firingPoint.position;
+            var spread = UnityEngine.Random.insideUnitCircle * (t.targetAreaRadius - t.RocketDamageRadius) * (i < t.radiusMods.Length ? t.radiusMods[i] : 1f);
+            var goal = s.Target + new Vector3(spread.x, 0f, spread.y);
+            float gravity, x = Mathf.Max(1f, Dist2D(from, goal));
+            var dir = Ballistics.GetAimToTarget(from, goal, t.rocketSpeed, t.vRotMax, t.rocketBaseGravity, t.minRange, out gravity);
+            ServerProjectile rocket;
+            t.FireProjectile(t.mlrsRocket, from + t.firingPoint.rotation * t.rocketTubes[i % t.rocketTubes.Length].firingOffset, dir, owner, 0f, 0f, out rocket);
+            s.Rockets.Add(rocket);
+            if (rocket == null) return;
+            // the game's own gravity value is up to 15 m off for steep shots, so it is solved again for this direction
+            float flat = new Vector2(dir.x, dir.z).magnitude;
+            gravity = 2f * t.rocketSpeed * t.rocketSpeed * flat * (x * dir.y - (goal.y - from.y) * flat) / (x * x);
+            rocket.gravityModifier = gravity / -Physics.gravity.y;
+            // the 60 s fuse is too short for shots over about 4 km
+            var bomb = rocket.GetComponent<TimedExplosive>();
+            bomb.CancelInvoke(bomb.Explode);
+            bomb.SetFuse(Mathf.Max(bomb.timerAmountMin, x / (t.rocketSpeed * flat) + 15f));
+            rocket.ignoreEntity = t;                        // the tubes may point elsewhere
+        }
+
+        // every truck that is not part of a battery or spawned for a strike
+        private IEnumerable<MLRS> MapTrucks() => BaseNetworkable.serverEntities.OfType<MLRS>().Where(t => !t.IsDestroyed &&
+            !_batteries.Values.Any(b => b.Trucks.Contains(t)) && !_strikes.Any(s => s.Temp && s.Truck == t));
+
+        // RCON: two marked signals right after each other and one strike without a map truck, far from everything; rockets are removed in flight
+        [ConsoleCommand("mlrs.smoketest")]
+        private void CcSmokeTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var keep = BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => e.OwnerID != 0 || e is BasePlayer || e is MLRS).Select(e => e.transform.position).ToList();
+            Vector3 at = Vector3.zero;
+            float room = 0f;
+            for (int x = 1; x < 20; x++)
+                for (int z = 1; z < 20; z++)
+                {
+                    var p = TerrainMeta.Position + new Vector3(TerrainMeta.Size.x * x / 20f, 0f, TerrainMeta.Size.z * z / 20f);
+                    float d = keep.Count == 0 ? 9999f : keep.Min(k => Dist2D(k, p));
+                    if (d > room) { room = d; at = p; }
+                }
+            at.y = WaterLevel.GetWaterOrTerrainSurface(at, false, false, null) + 1f;
+            var trucks = MapTrucks().ToList();
+            string info = trucks.Count + " map trucks" + string.Concat(trucks.Select(t => " " + t.transform.position)) + ", target " + at + ", nearest player thing " + room.ToString("0") + " m";
+            if (room < 400f || arg.GetString(0) == "dry") { Puts("mlrs.smoketest: " + (room < 400f ? "FAIL no free place, " : "DRY ") + info); return; }
+
+            var bad = new List<string>();
+            var item = SmokeItem();
+            var plain = ItemManager.CreateByName("supply.signal", 1);
+            if (!IsSmoke(item.GetHeldEntity() as BaseEntity)) bad.Add("mark does not reach the held signal");
+            if (IsSmoke(plain.GetHeldEntity() as BaseEntity)) bad.Add("ordinary signal taken for a marked one");
+            string thrown = (item.GetHeldEntity() as ThrownWeapon).prefabToThrow.resourcePath;
+            item.Remove();
+            plain.Remove();
+
+            Func<string> state = () => string.Concat(trucks.Select(t => t.UserTargetHitPos + "" + t.trueTargetHitPos + t.flags + AmmoOf(t) + ";"));
+            string before = state();
+            Func<int> planes = () => BaseNetworkable.serverEntities.Count(e => e is CargoPlane || e is SupplyDrop);
+            int planesBefore = planes();
+            var signals = new List<SupplySignal>();
+            Action signal = () =>
+            {
+                var sig = GameManager.server.CreateEntity(thrown, at) as SupplySignal;
+                sig.skinID = SmokeSkin;
+                sig.Spawn();
+                if (sig.IsInvoking(sig.Explode)) bad.Add("plane still armed");
+                if (!sig.IsInvoking(sig.FinishUp)) bad.Add("signal stays forever");
+                signals.Add(sig);
+            };
+            signal();
+            timer.Once(0.5f, () => signal());
+            var strikes = new List<Strike> { Launch(at, null, true) };
+            var born = new Dictionary<ServerProjectile, float>();
+            var flown = 0;
+            float end = Time.realtimeSinceStartup + 10f, worst = 0f, spread = strikes[0].Truck.targetAreaRadius - strikes[0].Truck.RocketDamageRadius;
+            Timer watch = null;
+            watch = timer.Every(0.05f, () =>
+            {
+                float now = Time.realtimeSinceStartup;
+                foreach (var s in _strikes) if (!strikes.Contains(s) && Dist2D(s.Target, at) < 60f) strikes.Add(s);
+                foreach (var s in strikes)
+                    foreach (var rocket in s.Rockets)
+                    {
+                        if (ReferenceEquals(rocket, null)) continue;
+                        float since;
+                        if (!born.TryGetValue(rocket, out since))
+                        {
+                            born[rocket] = now;
+                            if (rocket == null) continue;
+                            // where it comes down
+                            var v = rocket.CurrentVelocity;
+                            float g = rocket.gravityModifier * -Physics.gravity.y, high = rocket.transform.position.y - s.Target.y;
+                            float air = (v.y + Mathf.Sqrt(Mathf.Max(0f, v.y * v.y + 2f * g * high))) / g;
+                            worst = Mathf.Max(worst, Dist2D(rocket.transform.position + v * air, s.Target));
+                        }
+                        else if (since > 0f && now - since > 0.7f)
+                        {
+                            born[rocket] = 0f;
+                            if (rocket == null || rocket.Impacted) continue;
+                            flown++;
+                            rocket.GetComponent<BaseEntity>().Kill();
+                        }
+                    }
+                if (now < end) return;
+                watch.Destroy();
+                foreach (var s in strikes) foreach (var rocket in s.Rockets) if (rocket != null) rocket.GetComponent<BaseEntity>().Kill();
+                foreach (var sig in signals) if (sig != null && !sig.IsDestroyed) sig.Kill();
+                if (strikes.Count != 3 || strikes.Any(s => s.Rockets.Count != MaxRockets)) bad.Add("rockets per strike: " + string.Join(" ", strikes.Select(s => s.Rockets.Count)));
+                if (flown != 3 * MaxRockets) bad.Add("only " + flown + " rockets in the air");
+                if (worst > spread + 2f) bad.Add("a rocket comes down " + worst.ToString("0") + " m off");
+                if (planes() != planesBefore) bad.Add("a plane or drop came");
+                if (state() != before) bad.Add("map truck changed: " + before + " -> " + state());
+                if (_strikes.Any(s => strikes.Contains(s)) || strikes.Any(s => s.Temp && s.Truck != null && !s.Truck.IsDestroyed)) bad.Add("spawned truck left over");
+                Puts("mlrs.smoketest: " + (bad.Count == 0 ? "PASS " : "FAIL " + string.Join(", ", bad) + "; ") + flown + " rockets, from map trucks: " +
+                    strikes.Count(s => !s.Temp) + " of 2 signals, widest " + worst.ToString("0") + " m; " + info);
+            });
         }
 
         private static float Dist2D(Vector3 a, Vector3 c)

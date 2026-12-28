@@ -280,6 +280,10 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - `/mlrs stop` stops all trucks. Every truck then holds the highest rocket count left, ready for the next start.
 - `/mlrs tppos` teleports you to the target, `/mlrs tptruck` behind the first truck.
 - `/mlrs delete` removes all your trucks.
+- `/mlrs smoke` gives you a supply signal named "MLRS smoke". Throw it and no plane comes: as soon as it lies still (2.5 s at
+  most) the nearest MLRS of the map that is at least 200 m away fires 12 rockets at it. There is no cooldown, strikes can overlap, and the
+  truck keeps its rockets, module, target and state. Without a usable truck one appears in the air for the strike.
+  Hits count for the thrower. Ordinary supply signals work as always. RCON self-check: `mlrs.smoketest` (`dry` only shows the target).
 - Whatever you do in one truck counts for all: rockets you put in or take out, the target you set from the seat.
   Firing from the seat starts the row (that truck first). Rockets belong to you, so they show on your map.
 - Targets closer than 200 m are out of the MLRS range; `/mlrs pos` warns about it.
