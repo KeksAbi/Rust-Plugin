@@ -65,6 +65,7 @@ namespace Oxide.Plugins
             public float Since, Ends;         // Ends 0 = no limit
             public int LastLeft = int.MaxValue, PrepMin = 15, RaidMin = 60, Salvos = 2;     // 0 minutes = no limit
             public bool Frozen;               // 3, 2, 1
+            public bool Sharing;              // cupboards are handed out on the next tick
             public bool Power;                // everything electric runs without a source; off: only what a battery or another source feeds
             public bool BedCd = true;         // beds have a cooldown, for each player and each bed on its own
             public readonly Dictionary<ulong, int> Beds = new Dictionary<ulong, int>();     // bed -> team that spawns there
@@ -218,7 +219,7 @@ namespace Oxide.Plugins
             _roomOf[p.userID] = r;
             r.Member[p.userID] = InfoOf(r).TeamOf(p.userID);
             if (r.Phase == "prep" && p.IsConnected) Commands(p);
-            if (r.Phase != "raid") return;
+            if (r.Phase != "raid") { Reshare(r); return; }
             RowOf(r, p);
             Authorize(r);
             if (!p.IsDead()) p.inventory.Strip();
@@ -676,7 +677,42 @@ namespace Oxide.Plugins
         private void OnEntitySpawned(BuildingPrivlidge tc)
         {
             Room r;
-            if (tc != null && tc.OwnerID != 0 && _roomOf.TryGetValue(tc.OwnerID, out r)) Claim(r, tc);
+            if (tc != null && tc.OwnerID != 0 && _roomOf.TryGetValue(tc.OwnerID, out r)) { Claim(r, tc); Reshare(r, false); }
+        }
+
+        // a new cupboard, or somebody came or changed sides: his whole team is on it, also on one put down by hand or during the raid
+        private void Reshare(Room r, bool all = true)
+        {
+            if (r.Sharing && !all) return;
+            r.Sharing = true;
+            NextTick(() =>
+            {
+                r.Sharing = false;
+                if (!_rooms.ContainsKey(r.Id) || r.Phase == "over") return;
+                Scan(r);
+                if (all && (r.Phase == "raid" || r.Side.Count > 0)) Authorize(r, r.Phase == "raid");      // a base still being placed brings its own locks
+                else ShareCupboards(r);
+            });
+        }
+
+        // BaseManager has given a base to the team of the one who placed it: the team chosen for it counts more
+        private void OnRaidTeamChanged(int id) { Room r; if (_rooms.TryGetValue(id, out r)) Reshare(r); }
+
+        private static void ShareCupboards(Room r)
+        {
+            foreach (var tc in On<BuildingPrivlidge>(r))
+            {
+                // nobody has said whose base it is: before the raid it is the builder's team
+                int side = r.Phase == "prep" && r.Side.Count == 0 ? OwnerTeam(r, tc.OwnerID) : SideOf(r, tc);
+                if (side < 0) continue;
+                var team = r.Member.Where(x => x.Value == side).Select(x => x.Key).ToList();
+                if (r.Phase == "prep" && r.Member.ContainsKey(tc.OwnerID) && !team.Contains(tc.OwnerID)) team.Add(tc.OwnerID);      // who builds for the others goes on building
+                if (tc.authorizedPlayers.SetEquals(team)) continue;
+                tc.authorizedPlayers.Clear();
+                tc.authorizedPlayers.UnionWith(team);
+                tc.UpdateMaxAuthCapacity();
+                tc.SendNetworkUpdate();
+            }
         }
 
         private static void Claim(Room r, BuildingPrivlidge tc)
@@ -689,9 +725,10 @@ namespace Oxide.Plugins
         private void OnRaidBaseBuilt(int id)
         {
             Room r;
-            if (!_rooms.TryGetValue(id, out r) || r.Phase != "prep" || r.Side.Count == 0) return;
+            if (!_rooms.TryGetValue(id, out r) || r.Phase != "prep") return;
             Scan(r);
-            Authorize(r);
+            if (r.Side.Count > 0) Authorize(r);
+            else ShareCupboards(r);
             Redraw(r);
         }
 
@@ -751,8 +788,7 @@ namespace Oxide.Plugins
             int old;
             bool moved = r.Member.TryGetValue(id, out old) && old != team;
             r.Member[id] = team;
-            if (moved && (r.Phase == "raid" || r.Phase == "prep" && r.Side.Count > 0))
-                NextTick(() => { if (!_rooms.ContainsKey(r.Id) || r.Phase == "over") return; Scan(r); Authorize(r); });
+            if (moved) Reshare(r);
         }
 
         private static string BaseText(Room r, int team)
@@ -765,15 +801,9 @@ namespace Oxide.Plugins
         }
 
         // a loaded base knows only the one who placed it: his team may open its doors and is no target for its turrets
-        private void Authorize(Room r)
+        private void Authorize(Room r, bool locks = true)
         {
-            foreach (var b in r.Bases)
-            {
-                var team = r.Member.Where(x => x.Value == b.Team).Select(x => x.Key).ToList();
-                b.Tc.authorizedPlayers.Clear();
-                b.Tc.authorizedPlayers.UnionWith(team);
-                b.Tc.SendNetworkUpdate();
-            }
+            ShareCupboards(r);
             // beds of a pasted base belong to whoever saved it: they go to the team, so its players find them on the death screen
             for (int side = 0; side < 2; side++)
             {
@@ -799,7 +829,7 @@ namespace Oxide.Plugins
                 var team = r.Member.Where(x => x.Value == side).Select(x => x.Key).ToList();
                 if (side < 0) continue;
                 var code = e.GetSlot(BaseEntity.Slot.Lock) as CodeLock;
-                if (code == null && e is Door && e.HasSlot(BaseEntity.Slot.Lock) && e.GetSlot(BaseEntity.Slot.Lock) == null)
+                if (locks && code == null && e is Door && e.HasSlot(BaseEntity.Slot.Lock) && e.GetSlot(BaseEntity.Slot.Lock) == null)
                 {
                     code = GameManager.server.CreateEntity("assets/prefabs/locks/keypad/lock.code.prefab", Vector3.zero, Quaternion.identity) as CodeLock;
                     if (code == null) continue;
@@ -981,9 +1011,10 @@ namespace Oxide.Plugins
             var r = RoomOf(player);
             if (r == null || r.Phase != "raid" || r.Frozen) { Refuse(player, "The MLRS fires in a running raid only."); return; }
             int team = r.Member[player.userID];
+            if (team != 0) { Refuse(player, "Only the Raiders have the MLRS."); return; }
             var target = r.Main(1 - team);
             if (target == null || !target.Stands) { Refuse(player, "The enemy has no main base."); return; }
-            if (r.Fired[team] >= r.Salvos) { Refuse(player, r.Salvos == 0 ? "MLRS is off in this room." : "Your team has fired all " + r.Salvos + " salvos."); return; }
+            if (r.Fired[team] >= r.Salvos) { Refuse(player, r.Salvos == 0 ? "MLRS is off in this room." : "The Raiders have fired all " + r.Salvos + " salvos."); return; }
             float wait = r.NextSalvo[team] - Now;
             if (wait > 0f) { Refuse(player, "The next salvo is ready in " + Mathf.CeilToInt(wait) + " s."); return; }
             var ammo = ItemManager.FindItemDefinition("ammo.rocket.mlrs")?.GetComponent<ItemModProjectile>();
@@ -1356,7 +1387,7 @@ namespace Oxide.Plugins
             else if (r.Phase == "raid")
             {
                 title = "Raid · " + you + " · " + (row?.Kills ?? 0) + (row != null && row.Kills == 1 ? " kill" : " kills");
-                detail = (r.Salvos > 0 ? "/mls (" + (r.Salvos - r.Fired[team]) + " left) · " : "") + "/raid" + (InfoOf(r).Owner == (ulong)player.userID ? " · /refill" : "");
+                detail = (team == 0 && r.Salvos > 0 ? "/mls (" + (r.Salvos - r.Fired[team]) + " left) · " : "") + "/raid" + (InfoOf(r).Owner == (ulong)player.userID ? " · /refill" : "");
             }
             else { title = r.Winner < 0 ? "Raid over" : Names[r.Winner] + " win"; detail = "/raid: result · /leave"; }
             string clock = Clock(r);
@@ -1391,7 +1422,7 @@ namespace Oxide.Plugins
         {
             new[] { "/load name", "place a saved base" }, new[] { "/base quicksave", "save your base now" },
             new[] { "/base register", "remember the boxes" }, new[] { "/refill", "fill boxes and lockers" },
-            new[] { "/raid raid | def", "look at a cupboard: whose base" }, new[] { "/mls", "MLRS on the enemy base" },
+            new[] { "/raid raid | def", "look at a cupboard: whose base" }, new[] { "/mls", "Raiders: MLRS on the enemy base" },
         };
 
         private void DrawRoom(UiKit.Ui ui, BasePlayer player, Room r, Info info)
@@ -1443,7 +1474,7 @@ namespace Oxide.Plugins
             ui.Text(set, 18, 10, 200, 26, "Settings", 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
             ui.Stepper(set, 18, 36, 284, "Preparation", Minutes(r.PrepMin), edit ? "raid.ui prep -1" : null, "raid.ui prep 1");
             ui.Stepper(set, 18, 63, 284, "Raid time", Minutes(r.RaidMin), edit ? "raid.ui time -1" : null, "raid.ui time 1");
-            ui.Stepper(set, 18, 90, 284, "MLRS salvos per team", r.Salvos == 0 ? "Off" : r.Salvos.ToString(), edit ? "raid.ui salvos -1" : null, "raid.ui salvos 1");
+            ui.Stepper(set, 18, 90, 284, "MLRS salvos, Raiders only", r.Salvos == 0 ? "Off" : r.Salvos.ToString(), edit ? "raid.ui salvos -1" : null, "raid.ui salvos 1");
             ui.Stepper(set, 18, 117, 284, "Players", info.Players.Count + " / " + info.Max, owner ? "lobby.ui max -1" : null, "lobby.ui max 1");
             ui.Text(set, 18, 144, 236, 28, "Bed cooldown, per player and bed", 13, ui.T.Text);
             ui.Toggle(set, 258, 145, r.BedCd, owner ? "raid.ui bedcd" : null);
@@ -1459,13 +1490,11 @@ namespace Oxide.Plugins
             }
             if (!prep)
             {
-                for (int team = 0; team < 2; team++)
-                {
-                    ui.Text(set, 18, 276 + team * 24, 180, 24, "MLRS left, " + Names[team], 13, UiKit.Ink(ColorOf(team)));
-                    ui.Text(set, 202, 276 + team * 24, 100, 24, (r.Salvos - r.Fired[team]).ToString(), 13, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
-                }
-                ui.Secondary(set, 18, 332, 138, 34, "Refill boxes", owner ? "raid.ui refill" : null, "box");
-                ui.Secondary(set, 164, 332, 138, 34, "Fire MLRS", r.Salvos > r.Fired[info.TeamOf(player.userID)] ? "raid.ui mls" : null, "crosshair");
+                bool raider = info.TeamOf(player.userID) == 0;
+                ui.Text(set, 18, 300, 180, 24, "MLRS left, " + Names[0], 13, UiKit.Ink(ColorOf(0)));
+                ui.Text(set, 202, 300, 100, 24, (r.Salvos - r.Fired[0]).ToString(), 13, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+                ui.Secondary(set, 18, 332, raider ? 138 : 284, 34, "Refill boxes", owner ? "raid.ui refill" : null, "box");
+                if (raider) ui.Secondary(set, 164, 332, 138, 34, "Fire MLRS", r.Salvos > r.Fired[0] ? "raid.ui mls" : null, "crosshair");
                 if (owner) ui.Danger(set, 18, 376, 284, 44, "End raid", "raid.ui end", "flag", 15);
                 return;
             }
@@ -1768,9 +1797,25 @@ namespace Oxide.Plugins
                     yield return null;
                     yield return null;
                     ulong now = i == 1 ? 990ul : 991ul;
-                    if (turret != null && !turret.authorizedPlayers.SetEquals(new[] { now }) || !main.authorizedPlayers.SetEquals(new[] { now }) || !ext2.authorizedPlayers.SetEquals(new[] { now })) problems.Add("after a change of teams turret or cupboards know the wrong player");
+                    var on = new HashSet<ulong> { now, 990 };      // the builder stays on his cupboards until the raid
+                    if (turret != null && !turret.authorizedPlayers.SetEquals(new[] { now }) || !main.authorizedPlayers.SetEquals(on) || !ext2.authorizedPlayers.SetEquals(on)) problems.Add("after a change of teams turret or cupboards know the wrong player");
                 }
+                // a third player comes during the preparation: on the cupboards of his team, also when BaseManager has just given them to the builder's
+                info.Team[992] = 1;
+                r.Member[992] = 1;
+                main.authorizedPlayers.Clear();
+                OnRaidTeamChanged(TestRoom);
+                yield return null;
+                yield return null;
+                if (!main.authorizedPlayers.SetEquals(new ulong[] { 990, 991, 992 }) || fob.authorizedPlayers.Contains(992)) problems.Add("who joins in the preparation is on the wrong cupboards: " + string.Join(",", main.authorizedPlayers));
                 r.Side.Clear();
+                r.Member[992] = 0;
+                Reshare(r, false);
+                yield return null;
+                yield return null;
+                if (!main.authorizedPlayers.SetEquals(new ulong[] { 990, 992 })) problems.Add("no team chosen: the builder's mate is not on the cupboard");
+                r.Member.Remove(992);
+                info.Team.Remove(992);
                 var ext2Root = ext2.GetBuilding().buildingBlocks.ToList();
                 ext2.Kill();
                 foreach (var x in ext2Root) x.Kill();
@@ -1802,6 +1847,8 @@ namespace Oxide.Plugins
                 var middle = Vector3.zero;
                 foreach (var f in feet) middle += f / feet.Count;
                 if (Flat(middle, r.Main(1).Center) > 0.5f) problems.Add("the MLRS aims " + Flat(middle, r.Main(1).Center).ToString("0.0") + " m beside the footprint");
+                Salvo(bots[1]);
+                if (r.Fired[1] != 0) problems.Add("the Defenders have an MLRS");
                 Salvo(bots[0]);
                 var seen = new HashSet<ulong>();
                 for (float end = Now + SalvoRockets * RocketGap + 2f; Now < end;)
@@ -1825,6 +1872,15 @@ namespace Oxide.Plugins
                 Salvo(bots[0]);
                 if (r.Fired[0] != 1) problems.Add("no pause between two salvos");
                 if (!(Sulfur(ItemManager.FindItemDefinition("explosive.timed")) > 1000f)) problems.Add("no sulfur value for C4");
+
+                // a cupboard put down during the raid is the whole team's
+                r.Member[992] = 0;
+                var late = TestBase(at + Vector3.left * 30f + Vector3.forward * 20f, 1, 990, new List<Vector3>());
+                OnEntitySpawned(late);
+                yield return null;
+                yield return null;
+                if (!late.authorizedPlayers.SetEquals(new ulong[] { 990, 992 }) || main.authorizedPlayers.Contains(990)) problems.Add("a cupboard of the raid knows " + string.Join(",", late.authorizedPlayers) + ", the enemy's " + string.Join(",", main.authorizedPlayers));
+                r.Member.Remove(992);
 
                 // rules and numbers
                 if (RaidDamage(TestRoom, bots[1], new HitInfo(bots[0], bots[1], Rust.DamageType.Bullet, 10f)) != null) problems.Add("the enemy cannot be hurt");

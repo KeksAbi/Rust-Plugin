@@ -3482,6 +3482,7 @@ namespace Oxide.Plugins
                     {
                         job.Team = team;              // someone joined or changed sides after the base was placed
                         foreach (var e in job.Live.Values) if (e != null && !e.IsDestroyed) Authorise(e, team, null);
+                        Interface.CallHook("OnRaidTeamChanged", job.Room);     // the team chosen for the base counts more
                     }
                 }
                 if (now >= job.NextXRay || job.Closed && job.Hidden.Count > 0) { job.NextXRay = now + XRayInterval; XRay(job); }
@@ -3999,10 +4000,11 @@ namespace Oxide.Plugins
             return people;
         }
 
-        // The whole base of a TC: its building; buildings with their own TC that touch its range (or the range of one
-        // already found) and share an authorised player or owner: the externals; and what these people placed within
-        // the range without a TC of its own: high walls, outside turrets, loose parts.
-        // ponytail: two bases of one owner closer than 16 m count as one; a pick list if that ever gets in the way
+        // The whole base of a TC: its building; buildings with their own TC whose range touches its range (or the range of one
+        // already found) and share an authorised player or owner: the externals, which have to stand outside the main range;
+        // buildings of these people without a TC just as far away; and what they placed within the range: high walls, outside
+        // turrets, loose parts.
+        // ponytail: two bases of one owner closer than 32 m count as one; a pick list if that ever gets in the way
         private HashSet<BaseEntity> WholeBase(BuildingPrivlidge tc)
         {
             var set = new HashSet<BaseEntity>();
@@ -4018,7 +4020,7 @@ namespace Oxide.Plugins
                 var mine = BoxesOf(linked[i], true);
                 boxes.AddRange(mine);
                 foreach (var pair in open.ToList())
-                    if (pair.Value.Any(x => mine.Any(y => InRange(x, y)))) { linked.Add(pair.Key); open.Remove(pair.Key); }
+                    if (pair.Value.Any(x => mine.Any(y => InRange(x, y, 2f * TcRange)))) { linked.Add(pair.Key); open.Remove(pair.Key); }
             }
             foreach (var building in linked)
             {
@@ -4033,7 +4035,8 @@ namespace Oxide.Plugins
                 var building = (e as DecayEntity)?.GetBuilding();
                 if (building != null && building.GetDominatingBuildingPrivilege() != null) continue;
                 Vector3 at = e.transform.position;
-                if (!boxes.Any(b => (b.At.position - at).sqrMagnitude <= TcRange * TcRange)) continue;
+                float reach = building != null && building.HasBuildingBlocks() ? 2f * TcRange : TcRange;
+                if (!boxes.Any(b => (b.At.position - at).sqrMagnitude <= reach * reach)) continue;
                 // a load stacks its own supports under the base again
                 if (IsFoundation(e as BuildingBlock) && feet.Any(f => f.y > at.y && Dist2D(f, at) < 0.3f)) continue;
                 set.Add(e);
@@ -4233,10 +4236,10 @@ namespace Oxide.Plugins
         }
 
         // the game's rule (BaseEntity.GetBuildingPrivilege): box to box, not centre to centre
-        private static bool InRange(Box a, Box b)
+        private static bool InRange(Box a, Box b, float range = TcRange)
         {
-            float d = (a.At.position - b.At.position).sqrMagnitude, far = TcRange + a.Size + b.Size;
-            return d <= TcRange * TcRange || d <= far * far && a.At.Distance(b.At) <= TcRange;
+            float d = (a.At.position - b.At.position).sqrMagnitude, far = range + a.Size + b.Size;
+            return d <= range * range || d <= far * far && a.At.Distance(b.At) <= range;
         }
 
         // every building part in the world within radius of a spot that could matter for a TC range there, and what
@@ -6320,7 +6323,25 @@ namespace Oxide.Plugins
                 {
                     want = old.Where(e => InventoryOf(e) != null).ToDictionary(e => e.ShortPrefabName, TestText);
                     check(want.Count == 4, "expected 4 containers with contents, got " + want.Count);
-                    saved = QuickSave(bot, old.OfType<BuildingPrivlidge>().First(), "contenttest");
+                    // externals 25 m away, with and without a cupboard, belong to the base; another base 45 m away does not
+                    var tc = old.OfType<BuildingPrivlidge>().First();
+                    var outside = new List<BaseEntity>();
+                    foreach (float x in new[] { -25f, 28f, -70f })
+                    {
+                        uint building = 0;
+                        var spot = at + new Vector3(x, 0f, 0f);
+                        SpawnPart(bot, "assets/prefabs/building core/foundation/foundation.prefab", spot, Quaternion.identity, new Piece { Grade = 2 }, ref building); BaseEntity foot = BuildingManager.server.GetBuilding(building).buildingBlocks[0];
+                        outside.Add(foot);
+                        if (x == 28f) { check(WholeBase(tc).Contains(foot), "an external without a cupboard is not saved"); continue; }
+                        var own = GameManager.server.CreateEntity(DeployPrefab("cupboard.tool"), spot) as BuildingPrivlidge;
+                        own.OwnerID = TestId;
+                        own.Spawn();
+                        own.AttachToBuilding(building);
+                        outside.Add(own);
+                        check(WholeBase(tc).Contains(own) == (x == -25f), "external cupboard at " + x + " m: wrong whether it is saved");
+                    }
+                    foreach (var e in outside) e.Kill();
+                    saved = QuickSave(bot, tc, "contenttest");
                     if (saved == null) throw new Exception("quick save refused");
                     check(saved.Finished && saved.Quick && saved.Phases.Count == 1, "the quick save is not a finished one-phase base");
                     check(saved.Ents.Count == old.Count, "saved " + saved.Ents.Count + " of " + old.Count + " parts");

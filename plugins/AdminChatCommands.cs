@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.19.0")]
+    [Info("Admin Chat Commands", "Alex", "1.20.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -326,6 +326,7 @@ namespace Oxide.Plugins
                 "/merge", "sort the parts within 40 m into buildings by what really touches",
                 "/clear inventory", "empty your inventory",
                 "/autoturretgun", "auto turrets get the gun in your hand, with its ammo and attachments (reset = Python)",
+                "/doors [close]", "open or close every door of the base you look at",
                 "/clearground", "remove everything that lies on the ground",
                 "/clear buildings [type] [radius]", "delete buildings around you, then /confirm",
                 "/clear except", "pick foundations to keep, then /clear buildings" },
@@ -498,6 +499,55 @@ namespace Oxide.Plugins
             "/clear buildings [type] [radius in foundations, 1-300, default 80], then /confirm\n" +
             "Type: walls, floors, foundations, doors, deployables (no type = everything)\n" +
             "/clear except = pick foundations to keep, then /clear buildings [radius] and /confirm; /clear cancel drops the pick";
+
+        // every door, garage door, hatch and shutter of the building the player looks at, else of the one he stands in
+        [ChatCommand("doors")]
+        private void CmdDoors(BasePlayer player, string command, string[] args)
+        {
+            if (!IsBuffAllowed(player)) return;
+            RaycastHit hit;
+            var looked = Physics.Raycast(player.eyes.HeadRay(), out hit, 60f, _removeMask, QueryTriggerInteraction.Ignore) ? (hit.GetEntity() as DecayEntity)?.GetBuilding() : null;
+            var building = looked ?? player.GetBuildingPrivilege()?.GetBuilding();
+            if (building == null) { SendReply(player, "Look at a base or stand in it. /doors opens all its doors, /doors close closes them."); return; }
+            bool open = args.Length == 0 || args[0].ToLowerInvariant() != "close";
+            int n = SetDoors(building, open);
+            SendReply(player, n == 0 ? "No door to " + (open ? "open." : "close.") : n + (n == 1 ? " door " : " doors ") + (open ? "opened. /doors close closes them again." : "closed."));
+        }
+
+        private static int SetDoors(BuildingManager.Building building, bool open)
+        {
+            var doors = building.decayEntities.OfType<Door>().Where(d => !d.IsDestroyed && d.IsOpen() != open).ToList();
+            foreach (var door in doors) door.SetOpen(open, true);
+            return doors.Count;
+        }
+
+        // RCON: a foundation high up with two doors, opened and closed
+        [ConsoleCommand("doors.test")]
+        private void ConDoorsTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var at = new Vector3(0f, 900f, 0f);
+            var parts = new List<DecayEntity>();
+            try
+            {
+                foreach (var path in new[] { "assets/prefabs/building core/foundation/foundation.prefab", "assets/prefabs/building/door.hinged/door.hinged.metal.prefab", "assets/prefabs/building/wall.frame.garagedoor/wall.frame.garagedoor.prefab" })
+                {
+                    var e = GameManager.server.CreateEntity(path, at + Vector3.right * 3f * parts.Count) as DecayEntity;
+                    if (e is BuildingBlock) ((BuildingBlock)e).grounded = true;
+                    e.enableSaving = false;
+                    e.Spawn();
+                    e.AttachToBuilding(parts.Count == 0 ? BuildingManager.server.NewBuildingID() : parts[0].buildingID);
+                    parts.Add(e);
+                }
+                var building = parts[0].GetBuilding();
+                int opened = SetDoors(building, true);
+                bool open = parts.OfType<Door>().All(d => d.IsOpen());
+                int closed = SetDoors(building, false);
+                bool shut = parts.OfType<Door>().All(d => !d.IsOpen());
+                Puts("doors.test: " + (opened == 2 && open && closed == 2 && shut ? "PASS" : "FAIL opened " + opened + " " + open + ", closed " + closed + " " + shut));
+            }
+            finally { foreach (var e in parts) if (!e.IsDestroyed) e.Kill(); }
+        }
 
         // what lies on the ground: the whole build island, elsewhere (raid preparation, admins) 100 m around the player
         [ChatCommand("clearground")]
