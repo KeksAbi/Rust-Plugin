@@ -2183,6 +2183,7 @@ namespace Oxide.Plugins
         {
             if (io.inputs == null || io.inputs.Length == 0 || io.IsPowered()) return;
             foreach (var slot in io.inputs) if (slot.connectedTo.Get(true) != null) return;
+            if (Interface.CallHook("OnAutoPower", io) != null) return;      // a raid room with realistic electricity
             io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, 0);
         }
 

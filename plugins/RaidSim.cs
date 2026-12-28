@@ -22,7 +22,7 @@ namespace Oxide.Plugins
         private const int SalvoRockets = 12;
         private const float RocketGap = 0.5f;        // seconds between two rockets, as in the game
         private const float RocketAngle = 60f, RocketHeight = 350f;      // impact angle, and how high above the target a rocket appears
-        private const float ChargeEvery = 10f;
+        private const float ChargeEvery = 5f;
         private const string HudUi = "Lobby.Hud", CountUi = "Lobby.Count";      // the lobby's capsule: one HUD at a time
         private const string HudClock = "raid.hudclock", PageClock = "raid.clock", PageRoot = "kit.page";
 
@@ -65,6 +65,9 @@ namespace Oxide.Plugins
             public float Since, Ends;         // Ends 0 = no limit
             public int LastLeft = int.MaxValue, PrepMin = 15, RaidMin = 60, Salvos = 2;     // 0 minutes = no limit
             public bool Frozen;               // 3, 2, 1
+            public bool Power;                // everything electric runs without a source; off: only what a battery or another source feeds
+            public bool BedCd = true;         // beds have a cooldown, for each player and each bed on its own
+            public readonly Dictionary<ulong, int> Beds = new Dictionary<ulong, int>();     // bed -> team that spawns there
             public HashSet<ulong> Before = new HashSet<ulong>();                            // stood on the plot before anybody came
             public readonly Dictionary<ulong, int> Side = new Dictionary<ulong, int>();     // cupboard -> team, set by /raid raid|def
             public readonly string[] Codes = { Random.Range(1000, 10000).ToString(), Random.Range(1000, 10000).ToString() };     // door locks per team
@@ -139,6 +142,7 @@ namespace Oxide.Plugins
         {
             nameof(OnWeaponFired), nameof(OnRocketLaunched), nameof(OnExplosiveThrown), nameof(OnExplosiveDropped), nameof(OnPlayerAttack), nameof(OnEntityKill),
             nameof(OnStructureUpgrade), nameof(OnStructureRepair), nameof(OnStructureRotate), nameof(OnStructureDemolish),
+            nameof(OnSleepingBagValidCheck), nameof(OnPlayerRespawn), nameof(OnPlayerRespawned),
         };
 
         private void Init()
@@ -146,7 +150,11 @@ namespace Oxide.Plugins
             foreach (var hook in RaidHooks) Unsubscribe(hook);
         }
 
-        private void OnServerInitialized() => timer.Every(1f, Tick);
+        private void OnServerInitialized()
+        {
+            timer.Every(1f, Tick);
+            timer.Every(1f, BedTick);
+        }
 
         private void Watch()
         {
@@ -163,6 +171,7 @@ namespace Oxide.Plugins
             {
                 foreach (var p in PlayersOf(r))
                 {
+                    Unshare(p.userID);
                     UiKit.Hide(p, CountUi);
                     if (UiKit.PageOf(p) == "room") UiKit.Close(p);
                     if (Lobby == null) UiKit.Hide(p, HudUi);
@@ -193,7 +202,7 @@ namespace Oxide.Plugins
             Room r;
             if (!_rooms.TryGetValue(room, out r)) return;
             _rooms.Remove(room);
-            foreach (var id in r.Member.Keys) { _roomOf.Remove(id); _hud.Remove(id); }
+            foreach (var id in r.Member.Keys) { _roomOf.Remove(id); _hud.Remove(id); Unshare(id); }
             r.Phase = "closed";
             Watch();
             Clean(r, true);
@@ -210,6 +219,7 @@ namespace Oxide.Plugins
             if (r.Phase == "prep" && p.IsConnected) Commands(p);
             if (r.Phase != "raid") return;
             RowOf(r, p);
+            Authorize(r);
             if (!p.IsDead()) p.inventory.Strip();
         }
 
@@ -219,6 +229,7 @@ namespace Oxide.Plugins
             if (p == null) return;
             _roomOf.Remove(p.userID);
             _hud.Remove(p.userID);
+            Unshare(p.userID);
             UiKit.Hide(p, CountUi);
             int team;
             if (!_rooms.TryGetValue(room, out r) || !r.Member.TryGetValue(p.userID, out team)) return;
@@ -231,15 +242,101 @@ namespace Oxide.Plugins
             Room r;
             if (p == null || !_rooms.TryGetValue(room, out r)) return null;
             if (r.Phase == "prep") Scan(r);
-            return SpawnAt(r, InfoOf(r).TeamOf(p.userID), p.userID);
+            // with a cooldown a bed is only used by picking it; "respawn" without one is outside the base
+            return SpawnAt(r, InfoOf(r).TeamOf(p.userID), p.userID, r.Phase != "raid" || !r.BedCd);
         }
 
-        // a dead raider with an own bed picks it on the death screen; Lobby then skips its quick respawn
+        // a dead raider whose team has a bed picks one on the death screen; Lobby then skips its quick respawn
         private bool RaidHasBag(int room, BasePlayer p)
         {
             Room r;
-            return p != null && _rooms.TryGetValue(room, out r) && r.Phase == "raid" &&
-                SleepingBag.sleepingBags.Any(b => b != null && !b.IsDestroyed && b.deployerUserID == p.userID && r.Covers(b.transform.position));
+            int team;
+            if (p == null || !_rooms.TryGetValue(room, out r) || r.Phase != "raid" || !r.Member.TryGetValue(p.userID, out team)) return false;
+            Share(r, p.userID);
+            return BedsOf(r, team).Count > 0;
+        }
+
+        // ---------- beds: every bed is for the whole team, the cooldown counts for each player and each bed on its own ----------
+
+        private List<SleepingBag> BedsOf(Room r, int team)
+        {
+            var beds = new List<SleepingBag>();
+            foreach (var bag in SleepingBag.sleepingBags)
+            {
+                if (bag == null || bag.IsDestroyed || bag.net == null || !r.Covers(bag.transform.position) || r.Before.Contains(bag.net.ID.Value)) continue;
+                int side;
+                if (!r.Beds.TryGetValue(bag.net.ID.Value, out side))
+                {
+                    r.Beds[bag.net.ID.Value] = side = SideOf(r, bag);
+                    bag.perPlayerRespawnCooldown = true;
+                }
+                if (!r.BedCd) bag.unlockTime = 0f;
+                if (side == team) beds.Add(bag);
+            }
+            return beds;
+        }
+
+        // The game only offers beds from a player's own list. The others are in it just while he is dead, so they never count for his bed limit.
+        private bool Share(Room r, ulong id)
+        {
+            int team;
+            if (!r.Member.TryGetValue(id, out team)) return false;
+            List<SleepingBag> list;
+            int before = SleepingBag.bagsPerPlayer.TryGetValue(id, out list) ? list.Count : 0;
+            foreach (var bag in BedsOf(r, team)) SleepingBag.AddBagForPlayer(bag, id, false);
+            return SleepingBag.bagsPerPlayer.TryGetValue(id, out list) && list.Count != before;
+        }
+
+        private static void Unshare(ulong id)
+        {
+            List<SleepingBag> list;
+            if (!SleepingBag.bagsPerPlayer.TryGetValue(id, out list)) return;
+            foreach (var bag in list.Where(b => b == null || b.IsDestroyed || b.deployerUserID != id).ToList()) SleepingBag.RemoveBagForPlayer(bag, id);
+        }
+
+        private static float ReadyAt(SleepingBag bag, ulong id) { float at; return bag.playerCooldowns.TryGetValue(id, out at) ? at : 0f; }
+
+        private object OnSleepingBagValidCheck(SleepingBag bag, ulong playerID, bool ignoreTimers)
+        {
+            Room r;
+            int side, team;
+            if (bag == null || bag.net == null || !_roomOf.TryGetValue(playerID, out r) || r.Phase != "raid" || !r.Beds.TryGetValue(bag.net.ID.Value, out side) || !r.Member.TryGetValue(playerID, out team)) return null;
+            return side == team && (ignoreTimers || !r.BedCd || ReadyAt(bag, playerID) < Now);
+        }
+
+        // the game now puts every bed nearby on cooldown: only the used one keeps it
+        private object OnPlayerRespawn(BasePlayer player, SleepingBag bag)
+        {
+            var r = bag == null ? null : RoomOf(player);
+            int team;
+            if (r == null || r.Phase != "raid" || !r.Member.TryGetValue(player.userID, out team)) return null;
+            ulong id = player.userID;
+            var ready = BedsOf(r, team).ToDictionary(b => b, b => ReadyAt(b, id));
+            NextTick(() =>
+            {
+                foreach (var bed in ready) if (bed.Key != null && !bed.Key.IsDestroyed) bed.Key.playerCooldowns[id] = !r.BedCd ? 0f : bed.Key == bag ? Now + bag.EvaluatedSecondsBetweenReuses() : bed.Value;
+                if (player != null) player.MarkRespawn(0f);      // or the next bed would be refused for 5 seconds
+            });
+            return null;
+        }
+
+        private void OnPlayerRespawned(BasePlayer player)
+        {
+            if (RoomOf(player) != null) NextTick(() => { if (player != null && !player.IsDead()) Unshare(player.userID); });
+        }
+
+        // the dead see beds that mates put down meanwhile
+        private void BedTick()
+        {
+            foreach (var r in _rooms.Values)
+                if (r.Phase == "raid")
+                    foreach (var p in PlayersOf(r)) if (p.IsDead() && Share(r, p.userID) && p.IsConnected) p.SendRespawnOptions();
+        }
+
+        private void ResetBeds(Room r)
+        {
+            foreach (var bag in BedsOf(r, 0).Concat(BedsOf(r, 1))) { bag.unlockTime = 0f; bag.playerCooldowns.Clear(); }
+            foreach (var p in PlayersOf(r)) if (p.IsDead() && p.IsConnected) p.SendRespawnOptions();
         }
 
         private object RaidDamage(int room, BaseCombatEntity victim, HitInfo info)
@@ -262,7 +359,7 @@ namespace Oxide.Plugins
             if (!(victim is DecayEntity)) return null;
             if (info.damageTypes.Has(Rust.DamageType.Decay) || r.Frozen || r.Phase == "over") return true;
             if (r.Phase == "prep") return member && OwnerTeam(r, victim.OwnerID) == side ? null : (object)true;     // everybody may break the own things, nobody the enemy's
-            if (member && SideAt(r, victim.transform.position) != side) Measure(victim, RowOf(r, attacker));
+            if (member && SideOf(r, (BaseEntity)victim) != side) Measure(victim, RowOf(r, attacker));
             return null;
         }
 
@@ -307,6 +404,7 @@ namespace Oxide.Plugins
             {
                 if (r.Phase == "over") continue;
                 if (charge) Charge(r);
+                if (charge && r.Phase == "raid") Turrets(r);
                 if (r.Ends > 0f && !r.Frozen)
                 {
                     int left = Left(r);
@@ -370,6 +468,8 @@ namespace Oxide.Plugins
             Watch();
             foreach (var e in NewOn(r)) if (e is DroppedItem || e is DroppedItemContainer || e is LootableCorpse) e.Kill();      // nothing hidden in the grass
             Authorize(r);
+            ResetBeds(r);
+            if (!r.Power) CutPower(r);
             Charge(r);
             var spots = new Dictionary<ulong, Vector3>();
             foreach (var p in PlayersOf(r))
@@ -435,6 +535,7 @@ namespace Oxide.Plugins
             r.Phase = "over";
             r.Frozen = false;
             Watch();
+            foreach (var p in PlayersOf(r)) { Unshare(p.userID); if (p.IsDead() && p.IsConnected) p.SendRespawnOptions(); }
             Lobby?.Call("RaidPhaseChanged", r.Id, "over");
             foreach (var p in PlayersOf(r)) { RaidHud(p); RaidPage(p); }
         }
@@ -519,8 +620,9 @@ namespace Oxide.Plugins
             foreach (var b in list.Except(set))
             {
                 if (!forced) break;
-                var near = set.OrderBy(x => Gap(x, b)).First();
-                b.Team = Gap(near, b) < GroupGap ? near.Team : 1 - near.Team;
+                var mates = set.Where(x => x.Group == b.Group).ToList();      // also an external of an external
+                var near = (mates.Count > 0 ? mates : set).OrderBy(x => Gap(x, b)).First();
+                b.Team = mates.Count > 0 || set.Any(x => x.Team != near.Team) ? near.Team : 1 - near.Team;
             }
             if (!forced && list.Count > 0 && list.Where(b => b.Team >= 0).Select(b => b.Team).Distinct().Count() < 2)
             {
@@ -545,24 +647,88 @@ namespace Oxide.Plugins
         {
             Base best = null;
             float least = float.MaxValue;
-            foreach (var b in r.Bases) { float d = Flat(b.Center, pos); if (d < least) { least = d; best = b; } }
+            foreach (var b in r.Bases)      // the nearest foundation, not the middle: an external may stand closer to the enemy's middle than to its own
+            {
+                float d = b.Feet.Count == 0 ? Flat(b.Center, pos) : b.Feet.Min(f => Flat(f, pos));
+                if (d < least) { least = d; best = b; }
+            }
             return best == null ? -1 : best.Team;
+        }
+
+        // the tool cupboard decides, main or external; the place counts only where none is in charge (any more)
+        private static int SideOf(Room r, BaseEntity e)
+        {
+            var part = e as DecayEntity;
+            var building = part?.GetBuilding();
+            var tc = part as BuildingPrivlidge ?? (building != null ? building.GetDominatingBuildingPrivilege() : e.GetBuildingPrivilege());
+            int team;
+            if (tc != null && tc.net != null)
+            {
+                foreach (var b in r.Bases) if (b.Id == tc.net.ID.Value) return b.Team;
+                if (r.Member.TryGetValue(tc.OwnerID, out team)) return team;       // put down during the raid
+            }
+            var bag = e as SleepingBag;
+            return bag != null && r.Member.TryGetValue(bag.deployerUserID, out team) ? team : SideAt(r, e.transform.position);
         }
 
         private void SetSide(Room r, BasePlayer player, int team)
         {
-            if (r.Phase != "prep") { Refuse(player, "The sides are fixed once the raid runs."); return; }
             Scan(r);
             RaycastHit hit;
             var looked = Physics.Raycast(player.eyes.HeadRay(), out hit, 60f, Rust.Layers.Mask.Construction | Rust.Layers.Mask.Deployed) ? hit.GetEntity() as DecayEntity : null;
             var tc = looked?.GetBuilding()?.GetDominatingBuildingPrivilege() ?? looked as BuildingPrivlidge ?? player.GetBuildingPrivilege();
             var b = tc == null ? null : r.Bases.FirstOrDefault(x => x.Id == tc.net.ID.Value);
-            if (b == null) { Refuse(player, "Stand in a base with a tool cupboard, or look at it."); return; }
+            if (b == null) { Refuse(player, "Stand in a base with a tool cupboard, or look at it. /raid tcs lists them all."); return; }
+            SetSide(r, player, b, team);
+        }
+
+        private void SetSide(Room r, BasePlayer player, Base b, int team)
+        {
+            if (r.Phase == "over") { Refuse(player, "The raid is over."); return; }
+            if (r.Phase == "raid")
+            {
+                // only this one, the rest stays: the emergency brake for a wrong guess
+                if (!IsOwner(r, player)) { Refuse(player, "During the raid only the owner of the room can do that."); return; }
+                if (b.Team != team && !r.Bases.Any(x => x != b && x.Stands && x.Team == b.Team)) { Refuse(player, "The " + Names[b.Team] + " would have no tool cupboard left."); return; }
+                b.Team = team;
+            }
             r.Side[b.Id] = team;
             Scan(r);
             Authorize(r);
-            Tell(r, "This cupboard now belongs to the " + Names[team] + ": " + BaseText(r, team) + ". Its team is on the cupboard and every door.", "flag", ColorOf(team));
+            Tell(r, "This cupboard now belongs to the " + Names[team] + ": " + BaseText(r, team) + ". Its team is on the cupboard, every door and turret, and spawns at its beds.", "flag", ColorOf(team));
             Redraw(r);
+        }
+
+        // /raid tcs, /raid tc 2 def
+        private void Cupboards(Room r, BasePlayer player, string number, string word)
+        {
+            Scan(r);
+            int n, team = SideWord(word);
+            if (number != "")
+            {
+                if (!int.TryParse(number, out n) || n < 1 || n > r.Bases.Count || team < 0) Refuse(player, "/raid tc number raid or /raid tc number def; /raid tcs shows the numbers.");
+                else SetSide(r, player, r.Bases[n - 1], team);
+                return;
+            }
+            var lines = new List<string> { "<color=#ffb400>Tool cupboards</color>  (/raid tc number raid | def changes one)" };
+            for (int i = 0; i < r.Bases.Count; i++)
+            {
+                var b = r.Bases[i];
+                var to = b.Center - player.transform.position;
+                string way = new[] { "north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west" }[Mathf.RoundToInt((Mathf.Atan2(to.x, to.z) * Mathf.Rad2Deg + 360f) / 45f) % 8];
+                lines.Add("<color=#ffd966>" + (i + 1) + "</color>  " + Names[b.Team] + (b == r.Main(b.Team) ? ", main" : ", external") + (b.Stands ? "" : ", destroyed") + "  ·  " + b.Parts + " parts, " + Mathf.RoundToInt(Flat(b.Center, player.transform.position)) + " m " + way + (r.Side.ContainsKey(b.Id) ? "  ·  set by hand" : ""));
+            }
+            SendReply(player, string.Join("\n", lines.ToArray()));
+        }
+
+        // a player in another team: cupboards set by hand keep their side, so locks, turrets and beds change for him
+        private void SetTeam(Room r, ulong id, int team)
+        {
+            int old;
+            bool moved = r.Member.TryGetValue(id, out old) && old != team;
+            r.Member[id] = team;
+            if (moved && (r.Phase == "raid" || r.Phase == "prep" && r.Side.Count > 0))
+                NextTick(() => { if (!_rooms.ContainsKey(r.Id) || r.Phase == "over") return; Scan(r); Authorize(r); });
         }
 
         private static string BaseText(Room r, int team)
@@ -590,24 +756,23 @@ namespace Oxide.Plugins
                 var team = r.Member.Where(x => x.Value == side).Select(x => x.Key).ToList();
                 if (team.Count == 0) continue;
                 int next = 0;
-                foreach (var bag in On<SleepingBag>(r).Where(x => SideAt(r, x.transform.position) == side && !team.Contains(x.deployerUserID)))
+                foreach (var bag in On<SleepingBag>(r).Where(x => SideOf(r, x) == side && !team.Contains(x.deployerUserID)))
                 {
+                    ulong old = bag.deployerUserID;
                     bag.deployerUserID = team[next++ % team.Count];
                     bag.OwnerID = bag.deployerUserID;
+                    SleepingBag.OnBagChangedOwnership(bag, old);
                     bag.SendNetworkUpdate();
                 }
             }
+            Turrets(r);
+            r.Beds.Clear();
+            foreach (var p in PlayersOf(r))
+                if (r.Phase == "raid" && p.IsDead()) { Unshare(p.userID); Share(r, p.userID); if (p.IsConnected) p.SendRespawnOptions(); }
             foreach (var e in On<DecayEntity>(r))
             {
-                int side = SideAt(r, e.transform.position);
+                int side = SideOf(r, e);
                 var team = r.Member.Where(x => x.Value == side).Select(x => x.Key).ToList();
-                var turret = e as AutoTurret;
-                if (turret != null)
-                {
-                    turret.authorizedPlayers.Clear();
-                    turret.authorizedPlayers.UnionWith(team);
-                    turret.SendNetworkUpdate();
-                }
                 if (side < 0) continue;
                 var code = e.GetSlot(BaseEntity.Slot.Lock) as CodeLock;
                 if (code == null && e is Door && e.HasSlot(BaseEntity.Slot.Lock) && e.GetSlot(BaseEntity.Slot.Lock) == null)
@@ -637,7 +802,7 @@ namespace Oxide.Plugins
             return new object[] { pos, dir.sqrMagnitude < 0.01f ? 0f : Quaternion.LookRotation(dir).eulerAngles.y };
         }
 
-        private object[] SpawnAt(Room r, int team, ulong who = 0)
+        private object[] SpawnAt(Room r, int team, ulong who = 0, bool beds = true)
         {
             var main = r.Main(team);
             var foe = r.Main(1 - team);
@@ -651,9 +816,9 @@ namespace Oxide.Plugins
                 var side = r.Center + away.normalized * r.Half * 0.7f;
                 return Spot(Free(r, side, 0f, front) ?? Free(r, r.Center, r.Half * 0.5f, front) ?? r.Center + Vector3.up, front);
             }
-            var bags = SleepingBag.sleepingBags.Where(b => b != null && !b.IsDestroyed && b.buildingID != 0 && r.Covers(b.transform.position) && SideAt(r, b.transform.position) == team &&
+            var bags = SleepingBag.sleepingBags.Where(b => b != null && !b.IsDestroyed && b.buildingID != 0 && r.Covers(b.transform.position) && SideOf(r, b) == team &&
                 !r.Member.Keys.Select(Find).Any(p => p != null && !p.IsDead() && Vector3.Distance(p.transform.position, b.transform.position) < 1f)).ToList();
-            if (bags.Count > 0)
+            if (beds && bags.Count > 0)
             {
                 Vector3 pos;
                 Quaternion rot;
@@ -664,7 +829,7 @@ namespace Oxide.Plugins
             }
             // outside: past everything that belongs to the base, high walls included
             float edge = 0f;
-            foreach (var e in On<DecayEntity>(r)) if (Flat(e.transform.position, main.Center) < 45f && SideAt(r, e.transform.position) == team) edge = Mathf.Max(edge, Flat(e.transform.position, main.Center));
+            foreach (var e in On<DecayEntity>(r)) if (Flat(e.transform.position, main.Center) < 45f && SideOf(r, e) == team) edge = Mathf.Max(edge, Flat(e.transform.position, main.Center));
             return Spot(Free(r, main.Center, edge + 4f, front) ?? Free(r, r.Center, r.Half * 0.5f, front) ?? r.Center + Vector3.up, front);
         }
 
@@ -693,7 +858,7 @@ namespace Oxide.Plugins
 
         // from the list of all entities: the game's sphere search cuts off silently when two big bases have more colliders than its buffer
         private static List<T> On<T>(Room r) where T : BaseEntity =>
-            BaseNetworkable.serverEntities.OfType<T>().Where(e => e != null && !e.IsDestroyed && r.Covers(e.transform.position)).ToList();
+            BaseNetworkable.serverEntities.OfType<T>().Where(e => e != null && !e.IsDestroyed && e.net != null && r.Covers(e.transform.position) && !r.Before.Contains(e.net.ID.Value)).ToList();
 
         // everything that came since RaidOpen, without players and nature; children go with their parents
         private static List<BaseEntity> NewOn(Room r) => BaseNetworkable.serverEntities.OfType<BaseEntity>()
@@ -724,7 +889,51 @@ namespace Oxide.Plugins
 
         // Batteries are the only source: the game lets a charged one with a wire deliver without any input. A little more than full,
         // so the "full" output does not flicker between two visits. Everything else gets power through its wires or not at all.
-        private static void Charge(Room r) { foreach (var b in On<ElectricBattery>(r)) b.SetCharge(b.maxCapactiySeconds + b.maxOutput * (ChargeEvery + 2f)); }
+        // "Always electricity" feeds everything itself, except what opens doors.
+        private static void Charge(Room r)
+        {
+            foreach (var io in On<IOEntity>(r))
+            {
+                var b = io as ElectricBattery;
+                if (b != null) b.SetCharge(b.maxCapactiySeconds + b.maxOutput * (ChargeEvery + 2f));
+                else if (r.Power && Fed(io) && !io.IsPowered()) io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, 0);
+            }
+        }
+
+        private static bool Fed(IOEntity io) => io.inputs != null && io.inputs.Length > 0 && !(io is ElectricBattery) && !(io is DoorManipulator) && !io.IsRootEntity();
+
+        // back to real wires: what has none goes out, the rest gets what its wire delivers
+        private static void CutPower(Room r)
+        {
+            foreach (var io in On<IOEntity>(r))
+            {
+                if (!Fed(io) || !io.IsPowered()) continue;
+                var source = io.inputs[0].connectedTo.Get(true);
+                io.UpdateFromInput(0, 0);
+                if (source != null) source.MarkDirtyForceUpdateOutputs();
+            }
+        }
+
+        // AdminChatCommands powers what is placed without wires: not here, unless the room says so
+        private object OnAutoPower(IOEntity io)
+        {
+            foreach (var r in _rooms.Values) if (!r.Power && r.Covers(io.transform.position)) return false;
+            return null;
+        }
+
+        // turrets know the team of their cupboard and nobody else, also those put down during the raid
+        private static void Turrets(Room r)
+        {
+            foreach (var turret in On<AutoTurret>(r))
+            {
+                int side = SideOf(r, turret);
+                var team = r.Member.Where(x => x.Value == side).Select(x => x.Key).ToList();
+                if (turret.authorizedPlayers.SetEquals(team)) continue;
+                turret.authorizedPlayers.Clear();
+                turret.authorizedPlayers.UnionWith(team);
+                turret.SendNetworkUpdate();
+            }
+        }
 
         // ---------- MLRS ----------
 
@@ -883,6 +1092,14 @@ namespace Oxide.Plugins
         {
             var e = entity as DecayEntity;
             if (e == null || e.net == null) return;
+            var bed = e as SleepingBag;
+            if (bed != null)      // the game takes it only from its owner's list
+                foreach (var r in _rooms.Values)
+                    if (r.Beds.Remove(bed.net.ID.Value))
+                    {
+                        foreach (var id in r.Member.Keys) SleepingBag.RemoveBagForPlayer(bed, id);
+                        foreach (var p in PlayersOf(r)) if (p.IsDead() && p.IsConnected) p.SendRespawnOptions();
+                    }
             var block = e as BuildingBlock;
             var tc = e as BuildingPrivlidge;
             if (block == null && tc == null && !e.IsDead()) return;        // picked up
@@ -890,7 +1107,7 @@ namespace Oxide.Plugins
             foreach (var r in _rooms.Values)
             {
                 if (r.Phase != "raid" || !r.Covers(pos)) continue;
-                int side = SideAt(r, pos);
+                int side = SideOf(r, e);
                 if (side >= 0) Count(r.Destroyed[1 - side], block != null ? BlockName(block) : tc != null ? "Tool cupboard" : PartName(e), 1);
                 if (tc == null) return;
                 ulong id = tc.net.ID.Value;
@@ -1008,6 +1225,8 @@ namespace Oxide.Plugins
             if (sub == "mlrs") Salvo(player);
             else if (sub == "help") Commands(player);
             else if (sub == "end") EndByOwner(r, player);
+            else if (sub == "tcs") Cupboards(r, player, "", "");
+            else if (sub == "tc") Cupboards(r, player, side, args.Length > 2 ? args[2].ToLowerInvariant() : "");
             else if (sub == "side" && side == "") Refuse(player, "Look at a cupboard and type /raid raid or /raid def.");
             else if (SideWord(sub == "side" ? side : sub) >= 0) SetSide(r, player, SideWord(sub == "side" ? side : sub));
             else if (sub == "side") Refuse(player, "Look at a cupboard and type /raid raid or /raid def.");
@@ -1016,7 +1235,7 @@ namespace Oxide.Plugins
 
         private void Commands(BasePlayer player) => SendReply(player, "<color=#ffb400>Raid room</color>  (/raid = window with buttons)\n" +
             string.Join("\n", Help.Select(h => "<color=#ffd966>" + h[0] + "</color>  " + h[1]).ToArray()) +
-            "\n<color=#ffd966>/skip</color>  start the raid (owner)  ·  <color=#ffd966>/raid end</color>  end it (owner)\n<color=#ffd966>/bgrade all 1-4</color>  all your parts to this grade");
+            "\n<color=#ffd966>/skip</color>  start the raid (owner)  ·  <color=#ffd966>/raid tcs</color>  whose cupboard is which  ·  <color=#ffd966>/raid end</color>  end it (owner)\n<color=#ffd966>/bgrade all 1-4</color>  all your parts to this grade");
 
         private static int SideWord(string word)
         {
@@ -1055,6 +1274,8 @@ namespace Oxide.Plugins
                 case "prep": if (r.Phase != "prep") return; r.PrepMin = Step(r.PrepMin, step * 5, 5, 60); SetLimit(r, r.PrepMin); break;
                 case "time": if (r.Phase != "prep") return; r.RaidMin = Step(r.RaidMin, step * 15, 15, 120); break;
                 case "salvos": if (r.Phase != "prep") return; r.Salvos = Mathf.Clamp(r.Salvos + step, 0, 10); break;
+                case "power": r.Power = !r.Power; if (r.Power) Charge(r); else CutPower(r); break;
+                case "bedcd": r.BedCd = !r.BedCd; ResetBeds(r); break;
                 case "start": if (!Begin(r)) Redraw(r); return;
                 case "end": EndByOwner(r, player); return;
                 case "again": Again(r); return;
@@ -1096,7 +1317,7 @@ namespace Oxide.Plugins
             var r = RoomOf(player);
             if (r == null || !player.IsConnected && !player.IsBot) return;
             int team = InfoOf(r).TeamOf(player.userID);
-            r.Member[player.userID] = team;          // the lobby redraws the HUD after every change of the teams
+            SetTeam(r, player.userID, team);         // the lobby redraws the HUD after every change of the teams
             Row row;
             r.Rows.TryGetValue(player.userID, out row);
             string you = Names[team], title, detail;
@@ -1124,7 +1345,7 @@ namespace Oxide.Plugins
             var r = RoomOf(player);
             if (r == null) return;
             var info = InfoOf(r);
-            foreach (var id in info.Players) if (r.Member.ContainsKey(id)) r.Member[id] = info.TeamOf(id);
+            foreach (var id in info.Players) if (r.Member.ContainsKey(id)) SetTeam(r, id, info.TeamOf(id));
             UiKit.Show(player, "room", "rooms", ui => { if (r.Phase == "over") DrawResult(ui, player, r, info); else DrawRoom(ui, player, r, info); });
         }
 
@@ -1189,17 +1410,21 @@ namespace Oxide.Plugins
 
             string set = ui.Card(ui.Root, 652, 76, 320, 438);
             ui.Text(set, 18, 10, 200, 26, "Settings", 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-            ui.Stepper(set, 18, 44, 284, "Preparation", Minutes(r.PrepMin), edit ? "raid.ui prep -1" : null, "raid.ui prep 1");
-            ui.Stepper(set, 18, 78, 284, "Raid time", Minutes(r.RaidMin), edit ? "raid.ui time -1" : null, "raid.ui time 1");
-            ui.Stepper(set, 18, 112, 284, "MLRS salvos per team", r.Salvos == 0 ? "Off" : r.Salvos.ToString(), edit ? "raid.ui salvos -1" : null, "raid.ui salvos 1");
-            ui.Stepper(set, 18, 146, 284, "Players", info.Players.Count + " / " + info.Max, owner ? "lobby.ui max -1" : null, "lobby.ui max 1");
-            ui.Text(set, 18, 180, 200, 28, "Private, with a code", 13, ui.T.Text);
-            ui.Toggle(set, 258, 181, info.Code != "", owner ? "lobby.ui privacy" : null);
+            ui.Stepper(set, 18, 36, 284, "Preparation", Minutes(r.PrepMin), edit ? "raid.ui prep -1" : null, "raid.ui prep 1");
+            ui.Stepper(set, 18, 63, 284, "Raid time", Minutes(r.RaidMin), edit ? "raid.ui time -1" : null, "raid.ui time 1");
+            ui.Stepper(set, 18, 90, 284, "MLRS salvos per team", r.Salvos == 0 ? "Off" : r.Salvos.ToString(), edit ? "raid.ui salvos -1" : null, "raid.ui salvos 1");
+            ui.Stepper(set, 18, 117, 284, "Players", info.Players.Count + " / " + info.Max, owner ? "lobby.ui max -1" : null, "lobby.ui max 1");
+            ui.Text(set, 18, 144, 236, 28, "Bed cooldown, per player and bed", 13, ui.T.Text);
+            ui.Toggle(set, 258, 145, r.BedCd, owner ? "raid.ui bedcd" : null);
+            ui.Text(set, 18, 171, 236, 28, "Always electricity, no battery needed", 13, ui.T.Text);
+            ui.Toggle(set, 258, 172, r.Power, owner ? "raid.ui power" : null);
+            ui.Text(set, 18, 198, 200, 28, "Private, with a code", 13, ui.T.Text);
+            ui.Toggle(set, 258, 199, info.Code != "", owner ? "lobby.ui privacy" : null);
             if (info.Code != "")
             {
-                string code = ui.Panel(set, 18, 218, 284, 44, ui.T.Quiet, 12);
-                ui.Text(code, 14, 0, 120, 44, "Invite code", 12, ui.T.Muted);
-                ui.Text(code, 120, 0, 150, 44, info.Code, 20, ui.T.Text, TextAnchor.MiddleRight, UiKit.Display);
+                string code = ui.Panel(set, 18, 228, 284, 38, ui.T.Quiet, 12);
+                ui.Text(code, 14, 0, 120, 38, "Invite code", 12, ui.T.Muted);
+                ui.Text(code, 120, 0, 150, 38, info.Code, 20, ui.T.Text, TextAnchor.MiddleRight, UiKit.Display);
             }
             if (!prep)
             {
@@ -1367,7 +1592,7 @@ namespace Oxide.Plugins
                 for (int dx = -40; dx <= 40; dx += 20)
                     for (int dz = -10; dz <= 10; dz += 10) { float y = GroundAt(x + dx, z + dz); low = Mathf.Min(low, y); high = Mathf.Max(high, y); }
                 var p = new Vector3(x, 0f, z);
-                if (high - low > 2f || low < TerrainMeta.WaterMap.GetHeight(p) + 1f) continue;
+                if (high - low > 2f || low < TerrainMeta.WaterMap.GetHeight(p) + 1f || WaterLevel.Test(new Vector3(x, low + 0.3f, z), true, false)) continue;
                 if (!Physics.CheckSphere(new Vector3(x, high, z), 60f, Rust.Layers.Mask.Construction | Rust.Layers.Mask.Deployed)) return p;
             }
             return null;
@@ -1454,6 +1679,15 @@ namespace Oxide.Plugins
                     battery.Kill();
                     for (float end = Now + 10f; Now < end && turret.IsPowered();) yield return null;
                     if (turret.IsPowered()) problems.Add("the turret lives on without its battery");
+                    r.Power = true;
+                    Charge(r);
+                    for (float end = Now + 5f; Now < end && !turret.IsPowered();) yield return null;
+                    if (!turret.IsPowered()) problems.Add("always electricity: no power without wires");
+                    r.Power = false;
+                    CutPower(r);
+                    for (float end = Now + 5f; Now < end && turret.IsPowered();) yield return null;
+                    if (turret.IsPowered()) problems.Add("realistic electricity: still powered without wires");
+                    if (Oxide.Core.Interface.CallHook("OnAutoPower", turret) == null) problems.Add("realistic electricity: auto power is not refused");
                 }
                 Scan(r);
                 if (r.Bases.Count != 2) problems.Add(r.Bases.Count + " bases found instead of 2");
@@ -1474,6 +1708,27 @@ namespace Oxide.Plugins
                 Scan(r);
                 if (r.Bases.First(x => x.Tc == ext).Team != 0 || r.Bases.First(x => x.Tc == fob).Team != 1) problems.Add("/raid raid on the big cupboard: external or far base wrong");
                 r.Side.Clear();
+                // both set, an external further away than usual: to the nearest, and a player who changes his team changes the turrets
+                var ext2 = TestBase(at + Vector3.right * 30f + Vector3.forward * 47f, 1, 990, new List<Vector3>());
+                r.Side[fob.net.ID.Value] = 0;
+                r.Side[main.net.ID.Value] = 1;
+                Scan(r);
+                if (r.Bases.First(x => x.Tc == ext2).Team != 1 || r.Bases.First(x => x.Tc == ext).Team != 1) problems.Add("both cupboards set: an external went to the enemy");
+                Authorize(r);
+                if (turret != null && !turret.authorizedPlayers.SetEquals(new ulong[] { 991 })) problems.Add("turret knows " + string.Join(",", turret.authorizedPlayers));
+                for (int i = 1; i >= 0; i--)
+                {
+                    info.Team[990] = i; info.Team[991] = 1 - i;
+                    SetTeam(r, 990, i); SetTeam(r, 991, 1 - i);
+                    yield return null;
+                    yield return null;
+                    ulong now = i == 1 ? 990ul : 991ul;
+                    if (turret != null && !turret.authorizedPlayers.SetEquals(new[] { now }) || !main.authorizedPlayers.SetEquals(new[] { now }) || !ext2.authorizedPlayers.SetEquals(new[] { now })) problems.Add("after a change of teams turret or cupboards know the wrong player");
+                }
+                r.Side.Clear();
+                var ext2Root = ext2.GetBuilding().buildingBlocks.ToList();
+                ext2.Kill();
+                foreach (var x in ext2Root) x.Kill();
                 var extRoot = ext.GetBuilding().buildingBlocks.ToList();
                 ext.Kill();
                 foreach (var x in extRoot) x.Kill();
@@ -1488,7 +1743,7 @@ namespace Oxide.Plugins
                 for (int i = 0; i < 2; i++)
                 {
                     float near = Flat(bots[i].transform.position, r.Main(i).Center);
-                    if (near > 35f) problems.Add(Names[i] + " start " + Mathf.RoundToInt(near) + " m away from their base; bases " + string.Join(", ", r.Bases.Select(x => x.Team + ":" + x.Parts + (x.Stands ? "" : " dead") + " at " + Flat(x.Center, at).ToString("0"))) + "; far " + string.Join(", ", On<DecayEntity>(r).Where(e => Flat(e.transform.position, r.Main(i).Center) < 45f && SideAt(r, e.transform.position) == i).Select(e => e.ShortPrefabName + " " + Flat(e.transform.position, r.Main(i).Center).ToString("0")).Distinct()));
+                    if (near > 35f) problems.Add(Names[i] + " start " + Mathf.RoundToInt(near) + " m away from their base; bases " + string.Join(", ", r.Bases.Select(x => x.Team + ":" + x.Parts + (x.Stands ? "" : " dead") + " at " + Flat(x.Center, at).ToString("0"))) + "; far " + string.Join(", ", On<DecayEntity>(r).Where(e => Flat(e.transform.position, r.Main(i).Center) < 45f && SideOf(r, e) == i).Select(e => e.ShortPrefabName + " " + Flat(e.transform.position, r.Main(i).Center).ToString("0")).Distinct()));
                 }
                 var doorLock = door?.GetSlot(BaseEntity.Slot.Lock) as CodeLock;
                 if (doorLock == null || !doorLock.whitelistPlayers.Contains(bots[1].userID) || doorLock.code != r.Codes[1] || !doorLock.IsLocked()) problems.Add("the door got no locked code lock for the Defenders");
@@ -1531,6 +1786,63 @@ namespace Oxide.Plugins
                 info.Team[991] = r.Member[991] = 0;
                 if (RaidDamage(TestRoom, bots[1], new HitInfo(bots[0], bots[1], Rust.DamageType.Bullet, 10f)) == null) problems.Add("a mate can be shot");
                 info.Team[991] = r.Member[991] = 1;
+                // the cupboard says whose bed it is, not who placed it; the last cupboard of a team cannot be given away
+                bag.deployerUserID = 990;
+                r.Beds.Clear();
+                if (!BedsOf(r, 1).Contains(bag) || BedsOf(r, 0).Contains(bag)) problems.Add("beds: the placer counts instead of the cupboard");
+                bag.deployerUserID = 991;
+                SetSide(r, bots[0], r.Bases.First(x => x.Tc == fob), 1);
+                if (r.Bases.First(x => x.Tc == fob).Team != 0) problems.Add("a team lost its last cupboard by hand");
+
+                // beds: both players of a team at both beds, each with an own cooldown, the bed next to it stays free
+                var bag2 = Put(Placed("bed"), feet[3] + new Vector3(0.6f, 0.1f, 0.6f), 991, main) as SleepingBag;
+                bag2.deployerUserID = 991;
+                var stood = bots.Select(b => b.transform.position).ToList();
+                string why = null;
+                System.Func<int, SleepingBag, bool> spawn = (bot, bed) =>
+                {
+                    var areas = StaticRespawnArea.staticRespawnAreas.ToList();      // the map's own spawns look for the player in the list of connected ones: a bot is not there
+                    StaticRespawnArea.staticRespawnAreas.Clear();
+                    try { return SleepingBag.TrySpawnPlayer(bots[bot], bed.net.ID, out why); }
+                    finally { foreach (var area in areas) StaticRespawnArea.staticRespawnAreas.Add(area); }
+                };
+                // not Die(): the game deletes a dead player without a connection
+                System.Func<int, SleepingBag, bool> use = (bot, bed) => { bots[bot].lifestate = BaseCombatEntity.LifeState.Dead; RaidHasBag(TestRoom, bots[bot]); return spawn(bot, bed); };
+                System.Func<int, int> offered = bot => { var list = new List<ProtoBuf.RespawnInformation.SpawnOptions>(); RaidHasBag(TestRoom, bots[bot]); BasePlayer.GetRespawnOptionsForPlayer(list, bots[bot].userID, false); return list.Count; };
+                if (use(0, bag)) problems.Add("beds: an enemy spawns in it");
+                info.Team[990] = r.Member[990] = 1;
+                if (offered(0) != 2) problems.Add("beds: the mate is offered " + offered(0) + " instead of 2");
+                if (!spawn(0, bag)) problems.Add("beds: the mate cannot use a bed: " + why + ", state " + bag.GetRespawnState(990) + ", valid " + bag.ValidForPlayer(990, false));
+                if (Flat(bots[0].transform.position, bag.transform.position) > 2f) problems.Add("beds: spawned " + Flat(bots[0].transform.position, bag.transform.position) + " m away");
+                yield return null;
+                yield return null;
+                if (SleepingBag.GetSleepingBagCount(990) != 0) problems.Add("beds: foreign beds count for the limit");
+                if (!(bag.GetUnlockSeconds(990) > 60f) || bag2.GetUnlockSeconds(990) > 0f || bag.GetUnlockSeconds(991) > 0f) problems.Add("beds: cooldown " + bag.GetUnlockSeconds(990) + ", bed beside it " + bag2.GetUnlockSeconds(990) + ", for the mate " + bag.GetUnlockSeconds(991));
+                if (use(0, bag)) problems.Add("beds: used again during the cooldown");
+                if (!spawn(0, bag2)) problems.Add("beds: the bed beside it is blocked: " + why);
+                yield return null;
+                yield return null;
+                if (!use(1, bag)) problems.Add("beds: the mate has to wait too");
+                yield return null;
+                yield return null;
+                r.BedCd = false;
+                ResetBeds(r);
+                for (int i = 0; i < 2; i++)
+                {
+                    if (!use(0, bag)) problems.Add("beds: cooldown although it is off");
+                    yield return null;
+                    yield return null;
+                }
+                bots[0].lifestate = BaseCombatEntity.LifeState.Dead;
+                RaidHasBag(TestRoom, bots[0]);
+                bag2.Kill();
+                if (offered(0) != 1) problems.Add("beds: a destroyed bed is still offered");
+                spawn(0, bag);
+                yield return null;
+                yield return null;
+                info.Team[990] = r.Member[990] = 0;
+                for (int i = 0; i < 2; i++) { bots[i].Teleport(stood[i]); bots[i].inventory.Strip(); }
+
                 RaidDeath(TestRoom, bots[1], bots[0]);
                 if (r.Rows[990].Kills != 1 || r.Rows[991].Deaths != 1) problems.Add("kill not counted");
                 var hit = new HitInfo(bots[0], main, Rust.DamageType.Explosion, 50f);
