@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.20.0")]
+    [Info("Admin Chat Commands", "Alex", "1.21.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -371,8 +371,9 @@ namespace Oxide.Plugins
             new[] { "server", "Server",
                 "/time hh:mm", "set the time of day",
                 "/save", "save now",
-                "/giveadmin name", "grant admin (name, link or ID)",
-                "/adminlist", "all admins" },
+                "/admin", "switch your own admin off and on again",
+                "/admin give | remove name", "owners only: grant or take admin (name, link or ID)",
+                "/admin list", "all admins" },
         };
 
         private static string HelpText(string[] topic)
@@ -793,10 +794,114 @@ namespace Oxide.Plugins
             }
         }
 
+        // ---------- who is an admin ----------
+
+        private static bool Listed(ulong id) => ServerUsers.Is(id, ServerUsers.UserGroup.Owner) || ServerUsers.Is(id, ServerUsers.UserGroup.Moderator);
+
+        private static bool Given(ServerUsers.User user) => (user?.notes ?? "").StartsWith("giveadmin by");
+
+        // the owners of the server, not those who got it from somebody: only they give admin and take it away
+        private static bool IsHead(ulong id) => ServerUsers.Is(id, ServerUsers.UserGroup.Owner) &&
+            (!Given(ServerUsers.Get(id)) || ServerUsers.GetAll(ServerUsers.UserGroup.Owner).All(Given));
+
+        // also with admin switched off
+        private bool Head(BasePlayer player)
+        {
+            if (player != null && IsHead(player.userID)) return true;
+            if (player != null) SendReply(player, "Only the owner of the server gives admin or takes it away.");
+            return false;
+        }
+
+        [ChatCommand("admin")]
+        private void CmdAdmin(BasePlayer player, string command, string[] args)
+        {
+            if (player == null || !Listed(player.userID)) { SendReply(player, "You are not an admin."); return; }
+            string word = args.Length > 0 ? args[0].ToLowerInvariant() : "", who = string.Join(" ", args.Skip(1).ToArray()).Trim();
+            if (word == "" || word == "on" || word == "off")
+            {
+                bool on = word == "" ? !player.IsAdmin : word == "on";
+                if (!on && player.IsAdmin && player.IsFlying) { SendReply(player, "Turn noclip off first."); return; }
+                SwitchAdmin(player, on);
+                SendReply(player, on ? "Admin is on." : "Admin is off: you are a normal player. /admin switches it on again.");
+                return;
+            }
+            if (word == "list") { AdminList(player); return; }
+            if (word != "give" && word != "remove" || who == "") { SendReply(player, "/admin  you: on or off\n/admin list\n/admin give Name  ·  /admin remove Name"); return; }
+            if (!Head(player)) return;
+            if (word == "give")
+            {
+                var found = BasePlayer.activePlayerList.Where(p => p != null && p.displayName.ToLowerInvariant().Contains(who.ToLowerInvariant())).ToList();
+                if (found.Count > 1) { SendReply(player, "Several players match: " + string.Join(", ", found.Select(p => p.displayName).ToArray())); return; }
+                if (found.Count == 1) GiveAdmin(player, found[0].userID);
+                else CmdGiveAdmin(player, command, new[] { who });
+                return;
+            }
+            var admins = FindAdmins(who);
+            if (admins.Count != 1) { SendReply(player, admins.Count == 0 ? "No admin named '" + who + "'. /admin list shows them." : "Several admins match, use the SteamID64 from /admin list."); return; }
+            if (admins[0] == player.userID) { SendReply(player, "You stay an owner, or nobody could give it back. /admin off makes you a normal player."); return; }
+            if (IsHead(admins[0])) { SendReply(player, "That is an owner of the server: only the users.cfg changes that."); return; }
+            RemoveAdmin(admins[0]);
+            SendReply(player, "Admin removed: " + admins[0]);
+            Puts(player.displayName + " took admin from " + admins[0]);
+        }
+
+        private static List<ulong> FindAdmins(string who)
+        {
+            ulong id;
+            var all = ServerUsers.GetAll(ServerUsers.UserGroup.Owner).Concat(ServerUsers.GetAll(ServerUsers.UserGroup.Moderator)).ToList();
+            if (IsSteamId64(who, out id)) return all.Where(u => u.steamid == id).Select(u => u.steamid).ToList();
+            who = who.ToLowerInvariant();
+            return all.Where(u => ((BasePlayer.FindByID(u.steamid) ?? BasePlayer.FindSleeping(u.steamid))?.displayName ?? u.username ?? "").ToLowerInvariant().Contains(who)).Select(u => u.steamid).ToList();
+        }
+
+        private void SwitchAdmin(BasePlayer player, bool on)
+        {
+            if (!on) _godPlayers.Remove(player.userID);
+            var connection = player.net?.connection;
+            if (connection != null) connection.authLevel = !on ? 0u : ServerUsers.Is(player.userID, ServerUsers.UserGroup.Owner) ? 2u : 1u;
+            player.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, on);
+            player.SendNetworkUpdateImmediate();
+            if (Lobby != null) Lobby.Call("SetAdmin", player, on);       // and what goes with it in the lobby
+            else if (on) ApplyMode(player);
+        }
+
+        private void RemoveAdmin(ulong id)
+        {
+            var target = BasePlayer.FindByID(id);
+            if (target != null && target.IsConnected)
+            {
+                if (target.IsAdmin && target.IsFlying) target.SendConsoleCommand("noclip");
+                SwitchAdmin(target, false);
+                SendReply(target, "You are no longer an admin.");
+            }
+            ServerUsers.Remove(id);
+            ServerUsers.Save();
+        }
+
+        // RCON: who may give and take admin; nothing is saved
+        [ConsoleCommand("admin.test")]
+        private void ConAdminTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            const ulong a = 76561190000000001UL, b = 76561190000000002UL;
+            var problems = new List<string>();
+            try
+            {
+                ServerUsers.Set(a, ServerUsers.UserGroup.Owner, "TestOwner", "owner", -1L);
+                ServerUsers.Set(b, ServerUsers.UserGroup.Owner, "TestGiven", "giveadmin by TestOwner", -1L);
+                if (!IsHead(a) || IsHead(b)) problems.Add("the wrong one may give admin");
+                if (!Listed(b) || Listed(b + 1) || IsHead(b + 1)) problems.Add("the wrong one is listed");
+                if (FindAdmins("testgiv").Count != 1 || FindAdmins("testgiv")[0] != b || FindAdmins(a.ToString()).Count != 1) problems.Add("an admin is not found");
+            }
+            finally { ServerUsers.Remove(a); ServerUsers.Remove(b); }
+            if (Listed(a) || Listed(b)) problems.Add("the test admins stay");
+            Puts("admin.test: " + (problems.Count == 0 ? "PASS, " + ServerUsers.GetAll(ServerUsers.UserGroup.Owner).Count() + " admin(s)" : "FAIL " + string.Join("; ", problems.ToArray())));
+        }
+
         [ChatCommand("giveadmin")]
         private void CmdGiveAdmin(BasePlayer player, string command, string[] args)
         {
-            if (!IsAllowed(player)) return;
+            if (!Head(player)) return;
             const string usage = "Usage: /giveadmin [Steam name from the profile link, e.g. StumblyPenguin] or [SteamID64]";
             if (args.Length != 1)
             {
@@ -872,7 +977,11 @@ namespace Oxide.Plugins
         [ChatCommand("adminlist")]
         private void CmdAdminList(BasePlayer player, string command, string[] args)
         {
-            if (!IsAllowed(player)) return;
+            if (IsAllowed(player)) AdminList(player);
+        }
+
+        private void AdminList(BasePlayer player)
+        {
             var sb = new StringBuilder("<color=#ffb400>Admins</color>");
             int count = 0;
             foreach (var user in ServerUsers.GetAll(ServerUsers.UserGroup.Owner))
@@ -881,7 +990,8 @@ namespace Oxide.Plugins
                 string name = p != null ? p.displayName : user.username;
                 if (string.IsNullOrEmpty(name) || name == "unnamed") name = "unknown";
                 sb.Append('\n').Append(name).Append(" - ").Append(user.steamid);
-                if (p != null && p.IsConnected) sb.Append(" (online)");
+                if (IsHead(user.steamid)) sb.Append(" (owner)");
+                if (p != null && p.IsConnected) sb.Append(p.IsAdmin ? " (online)" : " (online, switched off)");
                 count++;
             }
             if (count == 0) sb.Append("\nnone");
