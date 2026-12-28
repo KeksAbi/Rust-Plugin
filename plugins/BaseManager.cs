@@ -1453,6 +1453,28 @@ namespace Oxide.Plugins
             SaveData();
         }
 
+        // Blown up: from now on the building stands on its real supports and falls without them. The recording ends with
+        // what stood before, else the next autosave would take the hole into the base.
+        private void OnEntityDeath(BaseCombatEntity entity, HitInfo info)
+        {
+            if (entity == null || entity.net == null || entity.OwnerID == 0 || info == null || !info.damageTypes.Has(Rust.DamageType.Explosion)) return;
+            if (!_quiet)
+                foreach (var pair in _sessions.ToList())
+                {
+                    var s = pair.Value;
+                    if (!s.Tracking || !s.Map.ContainsKey(entity.net.ID.Value)) continue;
+                    var player = BasePlayer.FindByID(pair.Key);
+                    if (player != null) SaveRunning(player, s);
+                    s.Tracking = false;
+                    s.Paused = true;
+                    if (player != null) SendReply(player, "<color=#ff8040>Explosion: recording of '" + s.Base.Name + "' is off,</color> the saved base stays whole. Middle mouse, Phases: switch it on again or reload the phase.");
+                }
+            var building = (entity as DecayEntity)?.GetBuilding();
+            if (building == null) return;
+            var parts = building.decayEntities.OfType<StabilityEntity>().Where(p => p != null && !p.IsDestroyed && p.OwnerID != 0).ToList();
+            if (parts.Any(p => p.grounded && !_held.Contains(p) && !IsFoundation(p as BuildingBlock) && !GroundedPrefab(p))) Settle(parts, true);
+        }
+
         private void OnEntityKill(BaseNetworkable entity)
         {
             if (_quiet || entity == null || entity.net == null || _sessions.Count == 0) return;
@@ -3487,6 +3509,7 @@ namespace Oxide.Plugins
                     job.Budget = 0f;
                     if (job.PhaseIndex + 1 >= job.Base.Phases.Count && job.XRay) { job.XRay = false; XRay(job); } // the build is done: whole base
                     RegroupJob(job);
+                    if (job.Room != 0) Interface.CallHook("OnRaidBaseBuilt", job.Room);     // RaidSim hands it to its team
                     ShowBuildUi(job.Player, job);
                     SendReply(job.Player, "Phase " + job.PhaseIndex + " finished building." + (job.PhaseIndex + 1 < job.Base.Phases.Count ? " Menu: next phase." : " That was the last phase."));
                 }
@@ -4321,20 +4344,11 @@ namespace Oxide.Plugins
         // Loaded parts stand on "grounded" and never fall. Here they get their real supports: the stability is worked
         // out completely before the server looks at it, and what would not hold (a door a hair off its socket) stays
         // grounded, the lowest part of a building first because that may carry the rest.
-        private static void Settle(List<StabilityEntity> parts)
+        // fall: when much of it hangs in the air the building was damaged before, then that comes down. Returns the share that hung.
+        private static float Settle(List<StabilityEntity> parts, bool fall = false)
         {
-            var normal = new Dictionary<uint, bool>();
-            foreach (var p in parts)
-            {
-                bool grounded;
-                if (!normal.TryGetValue(p.prefabID, out grounded))
-                {
-                    var prefab = GameManager.server.FindPrefab(p.PrefabName);
-                    var part = prefab != null ? prefab.GetComponent<StabilityEntity>() : null;
-                    normal[p.prefabID] = grounded = part == null || part.grounded;
-                }
-                p.grounded = grounded || IsFoundation(p as BuildingBlock);
-            }
+            float hung = 0f;
+            foreach (var p in parts) p.grounded = GroundedPrefab(p) || IsFoundation(p as BuildingBlock);
             foreach (var p in parts) p.InitializeSupports();
             foreach (var p in parts)
             {
@@ -4362,6 +4376,8 @@ namespace Oxide.Plugins
                 }
                 var weak = order.Where(p => !p.grounded && p.cachedStability < ConVar.Stability.collapse + 0.01f).ToList();
                 if (weak.Count == 0) break;
+                if (round == 0) hung = weak.Count / (float)parts.Count;
+                if (fall && hung > MaxHung) { foreach (var p in weak) p.UpdateStability(); break; }
                 foreach (var building in weak.GroupBy(p => p.buildingID))
                 {
                     float low = building.Min(p => p.transform.position.y) + 0.5f;
@@ -4369,12 +4385,94 @@ namespace Oxide.Plugins
                     {
                         if (round < 19 && p.transform.position.y > low) continue;
                         p.grounded = true;
+                        _held.Add(p);
                         p.cachedStability = 1f;
                         p.cachedDistanceFromGround = 1;
                     }
                 }
             }
             foreach (var p in parts) { p.stabilityStrikes = 0; p.SendNetworkUpdate(); }
+            return hung;
+        }
+
+        private const float MaxHung = 0.25f;
+        private static readonly HashSet<StabilityEntity> _held = new HashSet<StabilityEntity>();      // stay grounded on purpose
+        private static readonly Dictionary<uint, bool> _groundedPrefab = new Dictionary<uint, bool>();
+
+        private static bool GroundedPrefab(StabilityEntity p)
+        {
+            bool grounded;
+            if (_groundedPrefab.TryGetValue(p.prefabID, out grounded)) return grounded;
+            var prefab = GameManager.server.FindPrefab(p.PrefabName);
+            var part = prefab != null ? prefab.GetComponent<StabilityEntity>() : null;
+            return _groundedPrefab[p.prefabID] = part == null || part.grounded;
+        }
+
+        // RCON: a loaded tower in the air stands until its foundation is blown up, one that hangs already comes down with the next
+        // hit. Then a dry run over every building that stands: how much of it would hang.
+        [ConsoleCommand("base.falltest")]
+        private void CcFallTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            Func<float, List<StabilityEntity>> tower = x =>
+            {
+                var list = new List<StabilityEntity>();
+                Action<string, float, float> put = (name, side, y) =>
+                {
+                    var b = (BuildingBlock)GameManager.server.CreateEntity("assets/prefabs/building core/" + name + ".prefab", new Vector3(x + side, 700f + y, 800f));
+                    b.enableSaving = false;
+                    b.OwnerID = TestId;
+                    b.grounded = true;
+                    b.Spawn();
+                    if (list.Count == 0) b.AttachToBuilding(BuildingManager.server.NewBuildingID()); else b.AttachToBuilding(list[0]);
+                    list.Add(b);
+                };
+                put("foundation/foundation", 0f, 0f);
+                for (int i = 0; i < 4; i++) { put("wall/wall", 1.5f, i * 3f); put("floor/floor", 0f, i * 3f + 3f); }
+                return list;
+            };
+            Action<StabilityEntity> blow = p => p.Die(new HitInfo(null, p, Rust.DamageType.Explosion, 99999f));
+            var whole = tower(0f);
+            var hanging = tower(60f);
+            Physics.SyncTransforms();
+            timer.Once(1f, () =>
+            {
+                hanging[0].Kill();              // as before this fix: the foundation is gone, the rest stands on "grounded"
+                blow(whole[8]);                 // the top floor: the rest has to stay
+            });
+            timer.Once(4f, () =>
+            {
+                int left = whole.Count(p => p != null && !p.IsDestroyed), air = hanging.Count(p => p != null && !p.IsDestroyed);
+                if (left != 8) problems.Add("without its top floor " + left + " of 8 parts stand");
+                if (air != 8) problems.Add("the hanging tower was " + air + " parts before the hit");
+                blow(whole[0]);
+                blow(hanging[8]);
+            });
+            timer.Once(12f, () =>
+            {
+                int left = whole.Count(p => p != null && !p.IsDestroyed), air = hanging.Count(p => p != null && !p.IsDestroyed);
+                if (left + air > 0) problems.Add("still in the air: " + left + " and " + air);
+                foreach (var p in whole.Concat(hanging)) if (p != null && !p.IsDestroyed) p.Kill();
+                var info = new List<string>();
+                foreach (var building in BuildingManager.server.buildingDictionary.Values.ToList())
+                {
+                    var parts = building.decayEntities.OfType<StabilityEntity>().Where(p => p != null && !p.IsDestroyed && p.OwnerID != 0).ToList();
+                    if (parts.Count < 20) continue;
+                    var was = parts.Select(p => new { p, p.grounded, p.cachedStability, p.cachedDistanceFromGround, held = _held.Contains(p) }).ToList();
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    float hung = Settle(parts);
+                    info.Add(parts.Count + " parts at " + parts[0].transform.position.ToString("0") + ": " + (hung * 100f).ToString("0.0") + "% hang, " + watch.ElapsedMilliseconds + " ms");
+                    foreach (var w in was)
+                    {
+                        w.p.grounded = w.grounded;
+                        w.p.cachedStability = w.cachedStability;
+                        w.p.cachedDistanceFromGround = w.cachedDistanceFromGround;
+                        if (!w.held) _held.Remove(w.p);
+                    }
+                }
+                Puts("falltest: " + (problems.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", problems)) + " | " + string.Join(" | ", info));
+            });
         }
 
         // ---------- the phases of the base being built: tab of the building tools, /phase ----------

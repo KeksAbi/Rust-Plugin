@@ -70,6 +70,7 @@ namespace Oxide.Plugins
             public readonly Dictionary<ulong, int> Beds = new Dictionary<ulong, int>();     // bed -> team that spawns there
             public HashSet<ulong> Before = new HashSet<ulong>();                            // stood on the plot before anybody came
             public readonly Dictionary<ulong, int> Side = new Dictionary<ulong, int>();     // cupboard -> team, set by /raid raid|def
+            public readonly Dictionary<ulong, int> For = new Dictionary<ulong, int>();      // player -> team he places bases for, chosen in the menu
             public readonly string[] Codes = { Random.Range(1000, 10000).ToString(), Random.Range(1000, 10000).ToString() };     // door locks per team
             public readonly Dictionary<ulong, int> Member = new Dictionary<ulong, int>();   // who is in the room, with the team; Lobby has already forgotten a leaver
             public List<Base> Bases = new List<Base>();                                     // fixed at the start of the raid
@@ -671,6 +672,29 @@ namespace Oxide.Plugins
             return bag != null && r.Member.TryGetValue(bag.deployerUserID, out team) ? team : SideAt(r, e.transform.position);
         }
 
+        // a cupboard put down in the preparation belongs to the team its builder has chosen in the menu
+        private void OnEntitySpawned(BuildingPrivlidge tc)
+        {
+            Room r;
+            if (tc != null && tc.OwnerID != 0 && _roomOf.TryGetValue(tc.OwnerID, out r)) Claim(r, tc);
+        }
+
+        private static void Claim(Room r, BuildingPrivlidge tc)
+        {
+            int team;
+            if (r.Phase == "prep" && tc.net != null && r.Covers(tc.transform.position) && r.For.TryGetValue(tc.OwnerID, out team)) r.Side[tc.net.ID.Value] = team;
+        }
+
+        // BaseManager has finished a base (or a phase of it): beds, doors, turrets and cupboard go to its team at once
+        private void OnRaidBaseBuilt(int id)
+        {
+            Room r;
+            if (!_rooms.TryGetValue(id, out r) || r.Phase != "prep" || r.Side.Count == 0) return;
+            Scan(r);
+            Authorize(r);
+            Redraw(r);
+        }
+
         private void SetSide(Room r, BasePlayer player, int team)
         {
             Scan(r);
@@ -1267,6 +1291,12 @@ namespace Oxide.Plugins
                 case "refill": CmdRefill(player, "refill", new string[0]); Redraw(r); return;
                 case "mls": Salvo(player); Redraw(r); return;
                 case "side": SetSide(r, player, arg.GetInt(1) == 1 ? 1 : 0); Redraw(r); return;
+                case "base":
+                    if (r.Phase != "prep") return;
+                    int side = r.For[player.userID] = arg.GetInt(1) == 1 ? 1 : 0;
+                    Reply(player, "What you place now belongs to the " + Names[side], "flag", ColorOf(side));
+                    player.SendConsoleCommand("base.ui open");
+                    return;
             }
             if (!IsOwner(r, player)) return;
             int step = arg.GetInt(1) < 0 ? -1 : 1;
@@ -1439,10 +1469,16 @@ namespace Oxide.Plugins
                 if (owner) ui.Danger(set, 18, 376, 284, 44, "End raid", "raid.ui end", "flag", 15);
                 return;
             }
-            ui.Secondary(set, 18, 272, 138, 30, "Load base", "base.ui open", "folder-open", 12);
-            ui.Secondary(set, 164, 272, 138, 30, "Quick save", "base.ui act quicksave", "download", 12);
-            ui.Secondary(set, 18, 306, 138, 30, "Register boxes", "base.ui act register", null, 12);
-            ui.Secondary(set, 164, 306, 138, 30, "Refill boxes", "raid.ui refill", null, 12);
+            int mine;
+            if (!r.For.TryGetValue(player.userID, out mine)) mine = -1;
+            for (int team = 0; team < 2; team++)
+            {
+                if (mine == team) ui.Primary(set, 18 + team * 146, 272, 138, 30, Names[team] + " base", "raid.ui base " + team, ColorOf(team), "folder-open", 12);
+                else ui.Secondary(set, 18 + team * 146, 272, 138, 30, Names[team] + " base", "raid.ui base " + team, "folder-open", 12);
+            }
+            ui.Secondary(set, 18, 306, 90, 30, "Quick save", "base.ui act quicksave", null, 11);
+            ui.Secondary(set, 115, 306, 90, 30, "Register", "base.ui act register", null, 11);
+            ui.Secondary(set, 212, 306, 90, 30, "Refill", "raid.ui refill", null, 11);
             ui.Text(set, 18, 340, 100, 28, "Base in front of you:", 11, ui.T.Muted);
             ui.Secondary(set, 132, 340, 82, 28, Names[0], "raid.ui side 0", null, 11);
             ui.Secondary(set, 220, 340, 82, 28, Names[1], "raid.ui side 1", null, 11);
@@ -1698,6 +1734,14 @@ namespace Oxide.Plugins
                 Scan(r);
                 if (r.Bases.First(b => r.Side.ContainsKey(b.Id)).Team == was) problems.Add("/raid side changes nothing");
                 r.Side.Clear();
+
+                // built for a team chosen in the menu: the big base for the Raiders, the small one for the Defenders
+                r.For[main.OwnerID] = 0; Claim(r, main);
+                r.For[fob.OwnerID] = 1; Claim(r, fob);
+                Scan(r);
+                if (r.Main(0)?.Tc != main || r.Main(1)?.Tc != fob) problems.Add("the team chosen before placing changes nothing");
+                r.Side.Clear();
+                r.For.Clear();
 
                 // one blueprint with both bases and an external: set one cupboard, the rest follows
                 var ext = TestBase(at + Vector3.right * 30f + Vector3.back * 14f, 1, 990, new List<Vector3>());
