@@ -149,6 +149,7 @@ namespace Oxide.Plugins
                 if (e.OwnerID != 0 && _build.TryGetValue(e.OwnerID, out s) && s.AutoPower) _powered.Add(e.net.ID.Value);
             }
             timer.Every(PowerInterval, PowerTick);
+            timer.Every(60f, () => { foreach (var v in SpawnedVehicles()) if (!HasIsland(v.OwnerID)) v.Kill(); });
         }
 
         private void OnPlayerConnected(BasePlayer player) { _creativeNow.Remove(player.userID); ApplyMode(player); }
@@ -299,6 +300,7 @@ namespace Oxide.Plugins
                 "/flyspeed 1-100", "fly speed, 10 = normal; Shift is five times as fast",
                 "/god", "god mode on/off",
                 "/heal", "full health, food, water",
+                "/spawn mini | list | clear", "a vehicle in front of you, full tank; F1 works too",
                 "/speed 0.1-10", "vehicle speed, 1 = normal",
                 "/rambo [real|hv|pyro|off]", "every shot a rocket, endless explosives",
                 "/unlockall", "unlock all blueprints",
@@ -768,6 +770,158 @@ namespace Oxide.Plugins
             }
             if (count == 0) sb.Append("\nnone");
             SendReply(player, sb.ToString());
+        }
+
+        // ---------- vehicles on the build islands ----------
+        // The game's own spawn command is for admins only, and builders are none. Only what is on this list, never an NPC.
+
+        private const int MaxVehicles = 10;         // per player
+        private const float IslandReach = 174f;     // the island with its hills down to the sea
+
+        // word for /spawn, prefab file name
+        private static readonly string[][] Vehicles =
+        {
+            new[] { "mini", "minicopter.entity" }, new[] { "scrapheli", "scraptransporthelicopter" }, new[] { "attackheli", "attackhelicopter.entity" }, new[] { "chinook", "ch47.entity" },
+            new[] { "car", "car_4mod_01" }, new[] { "car2", "car_2mod_01" }, new[] { "car3", "car_3mod_01" }, new[] { "car4", "car_4mod_01" }, new[] { "sedan", "sedantest.entity" },
+            new[] { "motorbike", "motorbike" }, new[] { "sidecar", "motorbike_sidecar" }, new[] { "bike", "pedalbike" }, new[] { "trike", "pedaltrike" },
+            new[] { "snowmobile", "snowmobile" }, new[] { "tomaha", "tomahasnowmobile" }, new[] { "crane", "magnetcrane.entity" },
+            new[] { "rowboat", "rowboat" }, new[] { "rhib", "rhib" }, new[] { "tugboat", "tugboat" }, new[] { "ptboat", "ptboat" }, new[] { "kayak", "kayak" },
+            new[] { "sub", "submarinesolo.entity" }, new[] { "sub2", "submarineduo.entity" },
+            new[] { "ballista", "ballista.entity" }, new[] { "catapult", "catapult.entity" }, new[] { "ram", "batteringram.entity" }, new[] { "siegetower", "siegetower.entity" },
+        };
+
+        private static string FileOf(string path) => System.IO.Path.GetFileName(path.Replace('\\', '/')).ToLowerInvariant().Replace(".prefab", "");
+
+        // word, file name or whole path to the prefab, null when it is no vehicle a builder may have
+        private static string VehiclePrefab(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            string file = FileOf(name);
+            var known = Vehicles.FirstOrDefault(v => v[0] == file || v[1] == file || v[1] == file + ".entity");
+            if (known != null) file = known[1];
+            return GameManifest.Current.entities.FirstOrDefault(p =>
+            {
+                if (FileOf(p) != file) return false;
+                string low = p.ToLowerInvariant();
+                return known != null || low.Contains("/modularcar/") && !file.StartsWith("_");       // the car variants of the F1 list
+            })?.ToLowerInvariant();
+        }
+
+        private static List<BaseVehicle> SpawnedVehicles() => BaseNetworkable.serverEntities.OfType<BaseVehicle>()
+            .Where(v => v != null && !v.IsDestroyed && !v.enableSaving && v.OwnerID != 0 && VehiclePrefab(v.PrefabName) != null).ToList();
+
+        private bool HasIsland(ulong id)
+        {
+            var player = BasePlayer.FindAwakeOrSleepingByID(id);
+            return player != null && (player.IsAdmin || Lobby?.Call("BuildPlot", player) is Vector4);
+        }
+
+        private static BaseVehicle MakeVehicle(string prefab, Vector3 pos, Quaternion rot, ulong owner)
+        {
+            var v = GameManager.server.CreateEntity(prefab, pos, rot) as BaseVehicle;
+            if (v == null) return null;
+            v.OwnerID = owner;
+            v.enableSaving = false;
+            v.Spawn();
+            return v;
+        }
+
+        // engine parts and fuel; the modules of a car are there a moment later
+        private static void ReadyVehicle(BaseVehicle v)
+        {
+            if (v == null || v.IsDestroyed) return;
+            v.AdminFixUp(3);
+            var fuel = v.GetFuelSystem();
+            if (fuel != null && fuel.GetFuelAmount() < 100) fuel.AddFuel(500);
+        }
+
+        [ChatCommand("spawn")]
+        private void CmdSpawn(BasePlayer player, string command, string[] args)
+        {
+            string word = args.Length > 0 ? string.Join("", args).ToLowerInvariant() : "list";
+            if (word == "list") { SendReply(player, "<color=#ffb400>/spawn</color>  " + string.Join(", ", Vehicles.Select(v => v[0])) + "\n/spawn clear removes yours."); return; }
+            if (word == "clear")
+            {
+                var mine = SpawnedVehicles().Where(v => v.OwnerID == player.userID).ToList();
+                foreach (var v in mine) v.Kill();
+                SendReply(player, mine.Count + " vehicles removed.");
+                return;
+            }
+            SpawnVehicle(player, word);
+        }
+
+        private void SpawnVehicle(BasePlayer player, string name)
+        {
+            if (!IsBuffAllowed(player)) return;
+            var plot = Lobby?.Call("BuildPlot", player);
+            if (!(plot is Vector4) && !player.IsAdmin) { SendReply(player, "Vehicles are for the build islands."); return; }
+            string prefab = VehiclePrefab(name);
+            if (prefab == null) { SendReply(player, "No such vehicle. /spawn list shows them all."); return; }
+            if (SpawnedVehicles().Count(v => v.OwnerID == player.userID) >= MaxVehicles) { SendReply(player, "You have " + MaxVehicles + " vehicles already. /spawn clear removes them."); return; }
+            var ray = player.eyes.HeadRay();
+            RaycastHit hit;
+            var pos = Physics.Raycast(ray, out hit, 60f, Rust.Layers.Mask.Terrain | Rust.Layers.Mask.World | Rust.Layers.Mask.Construction | Rust.Layers.Mask.Water) ? hit.point : ray.GetPoint(12f);
+            if (Vector3.Distance(pos, player.transform.position) < 5f) pos = player.transform.position + Quaternion.Euler(0f, player.eyes.rotation.eulerAngles.y, 0f) * Vector3.forward * 5f;       // not on his own head
+            if (plot is Vector4)
+            {
+                var p = (Vector4)plot;
+                if (Mathf.Abs(pos.x - p.x) > IslandReach || Mathf.Abs(pos.z - p.z) > IslandReach) { SendReply(player, "Too far from your island."); return; }
+            }
+            var made = MakeVehicle(prefab, pos + Vector3.up, Quaternion.Euler(0f, player.eyes.rotation.eulerAngles.y + 90f, 0f), player.userID);
+            if (made == null) { SendReply(player, "The game cannot spawn this one."); return; }
+            timer.Once(0.5f, () => ReadyVehicle(made));
+        }
+
+        // "spawn minicopter" and the vehicles of the F1 list, before the server refuses them; real admins use the game's own command
+        private object OnClientCommand(Network.Connection connection, string command)
+        {
+            if (command == null || command.IndexOf("spawn", System.StringComparison.OrdinalIgnoreCase) < 0) return null;
+            string name = SpawnName(new ConsoleSystem.Arg(ConsoleSystem.Option.Server.FromConnection(connection), command), command);
+            if (name == null) return null;
+            var player = connection.player as BasePlayer;
+            if (player == null || player.IsAdmin || player.IsDead() || !(Lobby?.Call("BuildPlot", player) is Vector4)) return null;
+            SpawnVehicle(player, name);
+            return true;
+        }
+
+        private static string SpawnName(ConsoleSystem.Arg arg, string command) =>
+            arg.cmd?.FullName == "entity.spawn" || command.TrimStart().StartsWith("spawn ", System.StringComparison.OrdinalIgnoreCase) ? arg.GetString(0) : null;
+
+        // RCON: every vehicle of the list spawns, with fuel if it needs any, and nothing else gets through
+        [ConsoleCommand("vehicle.test")]
+        private void CcVehicleTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            foreach (var bad in new[] { "patrolhelicopter", "bradleyapc", "ch47scientists.entity", "codelock", "locomotive.entity", "assets/prefabs/npc/patrol helicopter/patrolhelicopter.prefab", "" })
+                if (VehiclePrefab(bad) != null) problems.Add(bad + " would spawn");
+            foreach (var good in new[] { "minicopter", "minicopter.entity", "assets/content/vehicles/minicopter/minicopter.entity.prefab", "car_3mod_05", "4module_car_spawned.entity" })
+                if (VehiclePrefab(good) == null) problems.Add(good + " not found");
+            foreach (var line in new[] { "spawn minicopter", "entity.spawn \"minicopter.entity\" \"(1.0, 2.0, 3.0)\" \"(0.0, 0.0, 1.0)\"", "entity.spawn minicopter" })
+                if (VehiclePrefab(SpawnName(new ConsoleSystem.Arg(ConsoleSystem.Option.Server, line), line)) == null) problems.Add("console: " + line);
+            foreach (var line in new[] { "entity.spawnitem rock", "inventory.giveid 1" })
+                if (SpawnName(new ConsoleSystem.Arg(ConsoleSystem.Option.Server, line), line) != null) problems.Add("console lets through: " + line);
+            var made = new List<BaseVehicle>();
+            for (int i = 0; i < Vehicles.Length; i++)
+            {
+                string prefab = VehiclePrefab(Vehicles[i][0]);
+                var v = prefab == null ? null : MakeVehicle(prefab, new Vector3(i * 40f - 500f, 700f, -460f), Quaternion.identity, 990);
+                if (v == null) problems.Add(Vehicles[i][0] + " does not spawn"); else made.Add(v);
+            }
+            int listed = SpawnedVehicles().Count(v => v.OwnerID == 990);
+            if (listed != made.Count) problems.Add("cleaning finds " + listed + " of " + made.Count);
+            timer.Once(0.5f, () =>
+            {
+                foreach (var v in made) ReadyVehicle(v);
+                foreach (var v in made)
+                {
+                    if (v == null || v.IsDestroyed) { problems.Add("one is gone at once"); continue; }
+                    var fuel = v.GetFuelSystem();
+                    if (fuel != null && !v.ShortPrefabName.StartsWith("pedal") && !fuel.HasFuel(true)) problems.Add(v.ShortPrefabName + " has no fuel");
+                    v.Kill();
+                }
+                Puts("vehicle.test: " + (problems.Count == 0 ? "PASS, " + made.Count + " vehicles" : "FAIL " + string.Join("; ", problems)));
+            });
         }
 
         // ---------- vehicle speed ----------

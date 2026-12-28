@@ -121,6 +121,8 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - `/clear buildings [radius]` counts every building (blocks plus attached doors, TCs, boxes) within the radius in
   foundations (default 80 = 240 m); `/confirm` within 30 s removes them. `/clear buildings <kind> [radius]` only one kind: `walls` (with doorways, windows, half and
   low walls), `floors`, `foundations`, `doors` or `deployables` (everything that is neither a building block nor a door)
+- `/spawn mini` (`/spawn list` shows all): a vehicle in front of you on your build island, with fuel and engine parts, also through the F1 list or `spawn minicopter`
+  in the console; at most 10 per player, `/spawn clear` removes yours, and they go when you leave the island. RCON `vehicle.test`
 - `/clear except`: hit foundations with the hammer to keep them (green box and "KEEP", hit again to unselect),
   then `/clear buildings [radius]` and `/confirm` clear everything else in the radius. Kept are the chosen foundations and
   everything standing over them (walls on their edges, floors, doors, TCs, boxes). `/clear cancel` drops the choice
