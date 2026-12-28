@@ -279,6 +279,7 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
   delete and list are reserved. Loadouts are kept per player in `oxide/data/Loadout.json`.
 - `/easylocker save <name>` (or `/easy locker save <name>`) stores hotbar and armor as a kit. `/easylocker get <name>` gives a
   hammer: each hit on a locker fills one empty row with it, until the locker is full. One hammer per kit.
+  On a box the kit goes into the next empty rows: hotbar as one row, armor below.
   `/easylocker nextrow <1-3>`: the next hit replaces this row (what is in it is deleted), then empty rows again; `nextrow off` cancels.
 - `/easybox save <name>` gives a hammer, the box you hit is saved. `/easybox get <name>` gives a hammer that puts the same
   items into every box you hit; what is in there stays. Both: `delete <name>`, without arguments the list.
