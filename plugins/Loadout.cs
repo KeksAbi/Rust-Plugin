@@ -225,7 +225,7 @@ namespace Oxide.Plugins
 
         // ---------- easy locker, easy box: a named hammer fills what it hits ----------
 
-        private const string LockerTool = "Easy Locker: ", BoxTool = "Easy Box: ", BoxSaveTool = "Save Easy Box: ", BoxFillTool = "Fill Easy Box: ";      // the last one with slot and stacks: "2 x 1000"
+        private const string LockerTool = "Easy Locker: ", BoxTool = "Easy Box: ", BoxSaveTool = "Save Easy Box: ", BoxClearTool = "Clear Easy Box", BoxFillTool = "Fill Easy Box: ";      // the last one with slot and stacks: "2 x 1000"
         private const int LockerRow = 14, LockerWear = 8;   // Locker.setSize and attireSize: per row 8 wear slots (last = backpack), then 6 belt slots
 
         private readonly Dictionary<ulong, int> _nextRow = new Dictionary<ulong, int>();     // /easylocker nextrow: row (from 0) that the next hit replaces
@@ -258,6 +258,11 @@ namespace Oxide.Plugins
                 SendReply(player, "The next locker you hit gets the kit in row " + row + ", what is in that row is deleted. After that the hammer fills empty rows again.");
                 return;
             }
+            if (!locker && (sub == "clearbox" || sub == "clear"))
+            {
+                GiveTool(player, BoxClearTool, "Every box you hit is emptied, <color=#ff5555>what is in it is deleted</color>. Put the hammer away when you are done.");
+                return;
+            }
             if (!locker && sub == "fill")
             {
                 int slot, stacks;
@@ -278,7 +283,7 @@ namespace Oxide.Plugins
                 var names = locker ? mine.Lockers.Keys.ToList() : mine.Boxes.Keys.ToList();
                 SendReply(player, "<color=#ffcc00>" + (locker ? "Your locker kits: " : "Your boxes: ") + "</color>" + (names.Count > 0 ? string.Join(", ", names.OrderBy(n => n)) : "(none)") +
                     "\n" + cmd + " save <name>  " + (locker ? "your hotbar and armor as a kit" : "hammer: hit the box to save") +
-                    "\n" + cmd + " get <name>  hammer: hit a " + (locker ? "locker, each hit fills one empty row, or a box" : "box to fill it") + (locker ? "\n" + cmd + " nextrow <1-3>  the next hit replaces this row" : "\n" + cmd + " fill <slot 1-6> <stacks>  hammer: full stacks of the item in this hotbar slot, 1000 = full box") + "\n" + cmd + " delete <name>");
+                    "\n" + cmd + " get <name>  hammer: hit a " + (locker ? "locker, each hit fills one empty row, or a box" : "box to fill it") + (locker ? "\n" + cmd + " nextrow <1-3>  the next hit replaces this row" : "\n" + cmd + " fill <slot 1-6> <stacks>  hammer: full stacks of the item in this hotbar slot, 1000 = full box\n" + cmd + " clearbox  hammer: empties every box you hit") + "\n" + cmd + " delete <name>");
                 return;
             }
             if (sub == "save" && !known && (name.Length > 30 || mine.Lockers.Count + mine.Boxes.Count >= 100)) { SendReply(player, "<color=#ff5555>Name too long, or already 100 saved.</color>"); return; }
@@ -309,7 +314,7 @@ namespace Oxide.Plugins
         }
 
         private static bool IsTool(ItemData d) => IsTool(d.Name);
-        private static bool IsTool(string name) => name != null && (name.StartsWith(LockerTool) || name.StartsWith(BoxTool) || name.StartsWith(BoxSaveTool) || name.StartsWith(BoxFillTool));
+        private static bool IsTool(string name) => name != null && (name.StartsWith(LockerTool) || name.StartsWith(BoxTool) || name.StartsWith(BoxSaveTool) || name.StartsWith(BoxFillTool) || name == BoxClearTool);
 
         private void GiveTool(BasePlayer player, string name, string text)
         {
@@ -356,6 +361,13 @@ namespace Oxide.Plugins
             bool locker = tool.name.StartsWith(LockerTool), save = tool.name.StartsWith(BoxSaveTool);
             string name = tool.name.Substring((locker ? LockerTool : save ? BoxSaveTool : BoxTool).Length);
             if (hit == null || hit.inventory == null || (locker ? !(hit is Locker || hit is BoxStorage) : hit is Locker)) return locker ? "Hit a locker or a box with this hammer." : "Hit a box with this hammer.";
+            if (tool.name == BoxClearTool)
+            {
+                if (!(hit is BoxStorage)) return "Hit a box with this hammer.";      // not a tool cupboard or a turret by mistake
+                var items = hit.inventory.itemList.ToList();
+                foreach (var item in items) { item.RemoveFromContainer(); item.Remove(); }
+                return items.Count == 0 ? "This box is empty already." : "Box emptied, " + items.Count + " stacks deleted.";
+            }
             if (tool.name.StartsWith(BoxFillTool)) return FillStacks(player, tool.name.Substring(BoxFillTool.Length), hit.inventory);
             PlayerLoadouts mine;
             if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
@@ -622,6 +634,17 @@ namespace Oxide.Plugins
                 inv.containerBelt.GetSlot(2)?.RemoveFromContainer();
                 ItemManager.DoRemoves();
                 check(UseTool(bot, tool(BoxFillTool + "3 x 1000"), big).Contains("Put the item"), "an empty hotbar slot is not reported");
+
+                // clearbox: boxes only, and only the one that is hit
+                Easy(bot, false, new[] { "clearbox" });
+                int others2 = big.inventory.itemList.Count, inLocker = locker.inventory.itemList.Count;
+                check(UseTool(bot, tool(BoxClearTool), store).Contains("emptied") && store.inventory.itemList.Count == 0, "clearbox leaves " + store.inventory.itemList.Count + " stacks");
+                UseTool(bot, tool(BoxClearTool), locker);
+                check(locker.inventory.itemList.Count == inLocker && big.inventory.itemList.Count == others2, "clearbox empties something else");
+                var cupboard = (StorageContainer)spawn("cupboard.tool", 40);
+                give("wood", 10, cupboard.inventory, 0);
+                UseTool(bot, tool(BoxClearTool), cupboard);
+                check(cupboard.inventory.itemList.Count == 1, "clearbox empties a tool cupboard");
 
                 var twin = (StorageContainer)spawn("box.wooden.large", 25);
                 give("stones", 5, twin.inventory, 2);
