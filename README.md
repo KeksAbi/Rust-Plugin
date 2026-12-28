@@ -114,7 +114,7 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - Build menu (`/menu`; on a build island always middle mouse, elsewhere middle mouse with hammer/building plan if switched on): auto-upgrade grade and skin, rotational
   symmetry (2/3/4/6 sided: Set symmetry, hit the symmetric foundations with the hammer, Finish pattern, then pick the pattern; hammer + Ctrl+E honeycombs the symmetric cells too; deployables and doors are copied too, a tool cupboard only into buildings that have none; copies belong to the building they touch, so arms that do not touch stay separate), symmetric delete
 - Instant and free crafting, no workbench needed, free building, infinite ammo (the magazine stays full, no ammo is put into the inventory)
-- Hammer + R removes the building block you look at (30 m)
+- Hammer + R removes what you look at (30 m): building parts, deployables, vehicles, dropped items, bags and corpses, not the map's own things. RCON `remove.test`
 - Map marker teleports you onto the highest point at that spot
 - `/merge` sorts the parts within 40 m into buildings by what really touches (console `base.regroup SteamId`, `symmetry.test`), `/color` unifies container skin colours
 - `/clear inventory` empties your inventory.

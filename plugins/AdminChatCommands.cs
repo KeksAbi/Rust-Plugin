@@ -52,7 +52,7 @@ namespace Oxide.Plugins
         [PluginReference] private Plugin Lobby, BaseManager;
         private static AdminChatCommands _instance;
         private Harmony _harmony;
-        private int _removeMask;
+        private int _removeMask, _entityMask;       // building parts and deployables; for hammer + R also vehicles, items, corpses
 
         private readonly HashSet<ulong> _godPlayers = new HashSet<ulong>();
         // players who switched to legit mode with /creative; saved so it survives restarts
@@ -66,6 +66,7 @@ namespace Oxide.Plugins
             // trees left out on purpose so you land on the ground or a building, not a treetop
             _groundMask = LayerMask.GetMask("Terrain", "World", "Construction", "Deployed", "Default");
             _removeMask = LayerMask.GetMask("Construction", "Deployed");
+            _entityMask = _removeMask | LayerMask.GetMask("Default", "World", "Terrain", "Vehicle Detailed", "Vehicle World", "Vehicle Large", "Harvestable", "Ragdoll", "Physics Debris", "AI");
             _legitPlayers = Interface.Oxide.DataFileSystem.ReadObject<HashSet<ulong>>(Name) ?? new HashSet<ulong>();
             LoadBuildStates();
 
@@ -310,7 +311,7 @@ namespace Oxide.Plugins
                 "/bgrade hammer", "on/off: hammer left click = one grade up, right click = one down, with your skins",
                 "/bgrade all 1-4|skin [force]", "your parts within 100 m to this grade, force = better ones too",
                 "/showtc", "building blocked zones as spheres, hammer on a tool cupboard: only its building stays visible",
-                "Hammer + R", "remove the piece in front of you",
+                "Hammer + R", "remove what you look at: building parts, deployables, vehicles, items, corpses",
                 "/color", "container pieces in one color",
                 "/merge", "sort the parts within 40 m into buildings by what really touches",
                 "/clear inventory", "empty your inventory",
@@ -1285,6 +1286,68 @@ namespace Oxide.Plugins
 
         // ---------- hammer + reload removes what you look at ----------
 
+        // what hammer + R would remove
+        private BaseEntity Aimed(Ray ray)
+        {
+            RaycastHit hit;
+            if (!Physics.Raycast(ray, out hit, HammerRemoveRange, _entityMask, QueryTriggerInteraction.Ignore)) return null;
+            var entity = hit.GetEntity();
+            if (entity == null || entity.IsDestroyed || entity is BasePlayer) return null;
+            // a seat, tank or module means its vehicle; what somebody built on a boat means itself
+            for (var parent = entity.GetParentEntity(); parent != null && !(entity is DecayEntity && entity.OwnerID != 0); parent = parent.GetParentEntity())
+                if (parent is BaseVehicle) entity = parent;
+            if ((_removeMask & 1 << hit.collider.gameObject.layer) != 0 || entity.OwnerID != 0) return entity;
+            // the map's own things stay
+            return entity is BaseVehicle || entity is DroppedItem || entity is DroppedItemContainer || entity is BaseCorpse || entity is DebrisEntity || entity is HelicopterDebris ? entity : null;
+        }
+
+        // RCON: hammer + R finds everything a player can put down, and leaves the map alone
+        [ConsoleCommand("remove.test")]
+        private void CcRemoveTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            var at = new Vector3(0f, 740f, -1100f);
+            var made = new List<BaseEntity>();
+            System.Func<string, ulong, BaseEntity> put = (path, owner) =>
+            {
+                var e = GameManager.server.CreateEntity(path, at + Vector3.right * made.Count * 25f);
+                if (e == null) { problems.Add("no " + path); return null; }
+                e.OwnerID = owner;
+                e.enableSaving = false;
+                e.Spawn();
+                made.Add(e);
+                return e;
+            };
+            System.Func<string, string> item = n => ItemManager.FindItemDefinition(n).GetComponent<ItemModDeployable>().entityPrefab.resourcePath;
+            foreach (var n in new[] { "box.wooden.large", "autoturret", "furnace", "small.oil.refinery", "spikes.floor", "electric.battery.rechargable.small", "water.catcher.large" }) put(item(n), 990);
+            foreach (var v in new[] { "mini", "car", "motorbike", "tugboat", "scrapheli", "catapult" }) put(VehiclePrefab(v), 0);
+            put("assets/prefabs/misc/item drop/item_drop_backpack.prefab", 0);
+            put("assets/prefabs/player/player_corpse.prefab", 0);
+            var drop = ItemManager.CreateByName("rifle.ak", 1).Drop(at + Vector3.right * made.Count * 25f, Vector3.zero);
+            made.Add(drop);
+            var fixedBox = put(item("small.oil.refinery"), 0);
+            timer.Once(0.2f, () =>
+            {
+                Physics.SyncTransforms();
+                foreach (var e in made)
+                {
+                    if (e == null || e.IsDestroyed) { problems.Add("one is gone at once"); continue; }
+                    // from above onto each of its solid colliders, as somebody who aims at it
+                    bool found = false;
+                    foreach (var col in e.GetComponentsInChildren<Collider>())
+                    {
+                        if (col.isTrigger || !col.enabled) continue;
+                        var from = col.bounds.center + Vector3.up * 12f;
+                        if (Aimed(new Ray(from, Vector3.down)) == e) { found = true; break; }
+                    }
+                    if (found == (e == fixedBox)) problems.Add(e.ShortPrefabName + (found ? " of the map would be removed" : " is not found"));
+                }
+                foreach (var e in made) if (e != null && !e.IsDestroyed) e.Kill();
+                Puts("remove.test: " + (problems.Count == 0 ? "PASS, " + made.Count + " things" : "FAIL " + string.Join("; ", problems)));
+            });
+        }
+
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
             if (input == null) return;
@@ -1320,16 +1383,15 @@ namespace Oxide.Plugins
             }
             if (!reload || shortname != "hammer") return;
 
-            RaycastHit hit;
-            if (!Physics.Raycast(player.eyes.HeadRay(), out hit, HammerRemoveRange, _removeMask, QueryTriggerInteraction.Ignore)) return;
-            var entity = hit.GetEntity();
-            if (entity == null || entity.IsDestroyed || entity is BasePlayer) return;
+            var entity = Aimed(player.eyes.HeadRay());
+            if (entity == null) return;
             if (BaseManager?.Call("HiddenFor", player, entity) is true) { SendReply(player, "A part hidden by /showtc is in the way. Show everything first: hit the tool cupboard again, or /showtc."); return; }
 
             string name = entity.ShortPrefabName;
             // collect the symmetric twins before the original is gone
             var twins = entity is BuildingBlock ? SymmetricTwins((BuildingBlock)entity, StateOf(player)).Cast<BaseEntity>().ToList() : DeployableTwins(entity, StateOf(player));
-            entity.Kill(BaseNetworkable.DestroyMode.Gib);
+            (entity as DroppedItemContainer)?.inventory?.Clear();        // a bag would drop its content
+            entity.Kill(entity is BaseVehicle ? BaseNetworkable.DestroyMode.None : BaseNetworkable.DestroyMode.Gib);
             foreach (var twin in twins) if (!twin.IsDestroyed) twin.Kill(BaseNetworkable.DestroyMode.Gib);
             SendReply(player, "Removed: " + name + (twins.Count > 0 ? " (+" + twins.Count + " symmetric)" : ""));
         }
