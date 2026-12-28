@@ -1660,9 +1660,11 @@ namespace Oxide.Plugins
             var s = SessionOf(player);
             BaseSave b = null;
             if (words.Count > 0) b = FindBase(player, words[0]);
-            if (b == null && s != null && words.Count > 0 && ValidName(words[0]) && !BasesOf(player).Contains(s.Base))
+            // first save by hand of a new base: the first word is its name. The autosave may have stored it as "build5" already
+            if (b == null && s != null && words.Count > 0 && ValidName(words[0]) &&
+                (!BasesOf(player).Contains(s.Base) || System.Text.RegularExpressions.Regex.IsMatch(s.Base.Name, "^build[0-9]+$") && s.Base.Phases.All(p => p.Open)))
             {
-                s.Base.Name = words[0];               // first save of a new base: the first word is its name
+                Rename(player, s.Base, words[0]);
                 words.RemoveAt(0);
             }
             if (b != null) words.RemoveAt(0);
@@ -6930,13 +6932,16 @@ namespace Oxide.Plugins
                 Func<int> standing = () => BaseNetworkable.serverEntities.OfType<BaseEntity>().Count(e => e.OwnerID == TestId && !e.IsDestroyed && Savable(e));
                 Func<BaseSave, int> parts = x => Replay(x, x.Events.Count).Count(p => p.Value.Built);
                 const string foot = "foundation/foundation";
-                var b = new BaseSave { Name = "edittest" };
+                var b = new BaseSave { Name = "build1" };
                 var s = OpenSession(bot, b);
                 s.Tracking = true;
                 build(foot, 0f, 0f);
                 build(foot, 3f, 0f);
                 var early = build(foot, 6f, 0f);
-                check(SavePhase(bot, s, "a", false) == Saved.Done, "phase 0 not saved");
+                SavePhase(bot, s, null, false, true, true);
+                check(IsOpen(b) && BasesOf(bot).Contains(b), "the autosave did not store the running phase");
+                SaveCommand(bot, new[] { "save", "edittest", "a" });
+                check(b.Name == "edittest" && b.Phases.Count == 1 && b.Phases[0].Name == "a" && !IsOpen(b), "/base save Name after an autosave: base '" + b.Name + "', phase '" + b.Phases[0].Name + "'");
                 build(foot, 0f, 3f);
                 var turret = build("autoturret", 0f, 0f);
                 build("electric.battery.rechargable.small", 3f, 0f);

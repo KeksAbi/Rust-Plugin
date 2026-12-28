@@ -180,7 +180,7 @@ whether they were a mistake (then no phase shows them) or part of the build. Con
 Saving by hand:
 1. `/base start <name>` starts recording: every part you build, upgrade or remove, in order. On a build island it names the
    recording that already runs.
-2. `/base save [phase name]` stores what happened since the last save as the next phase. `/base save finish` stores
+2. The first `/base save <name>` also names a base that is still called `build1`, `build2`... `/base save [phase name]` stores what happened since the last save as the next phase. `/base save finish` stores
    the last phase. If parts from earlier phases were removed, a prompt asks whether they were a mistake
    (`/base yes` takes them out of the earlier phases, `/base no`, default no after 30 s: the removal then belongs to the new phase).
 3. `/base area` saves an existing base that was not recorded: hit two corners with the hammer, set the height in the
