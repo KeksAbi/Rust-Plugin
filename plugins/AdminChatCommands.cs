@@ -1186,7 +1186,7 @@ namespace Oxide.Plugins
         };
         private const float GrenadeSpeed = 25f;   // thrown grenades fly like a hard throw, rockets keep their own speed
         private readonly Dictionary<ulong, string> _rambo = new Dictionary<ulong, string>();   // "c4 1234" = RF C4 on that frequency
-        private const int MaxC4 = 200;            // ponytail: live C4 per player; RF C4 stays for ages and all of it goes off at once
+        private const int WarnC4 = 100;           // a chat warning every that many live C4, no limit: RF C4 waits for ages and all of it goes off at once
         private readonly List<TimedExplosive> _c4 = new List<TimedExplosive>();
 
         // The gun's own bullet is simulated by the client and cannot be removed, so a rocket flies along with it.
@@ -1322,11 +1322,6 @@ namespace Oxide.Plugins
             }
             if (!landed) return null;
             _c4.RemoveAll(x => x == null || x.IsDestroyed);
-            if (_c4.Count(x => x.creatorEntity == player) >= MaxC4)
-            {
-                player.SendConsoleCommand("gametip.showtoast", 1, "Rambo C4: " + MaxC4 + " are already waiting, set them off first");
-                return null;
-            }
             var c4 = GameManager.server.CreateEntity(RocketPrefab("c4"), hit.point, Quaternion.LookRotation(hit.normal)) as TimedExplosive;
             if (c4 == null) return null;
             c4.SetCreatorEntity(player);
@@ -1335,6 +1330,8 @@ namespace Oxide.Plugins
             if (freq > 0) (c4 as RFTimedExplosive)?.SetFrequency(freq);     // before Spawn: that starts either the countdown or the arming
             c4.Spawn();
             _c4.Add(c4);
+            int live = _c4.Count(x => x.creatorEntity == player);
+            if (live % WarnC4 == 0) SendReply(player, "<color=#ff8040>Warning: " + live + " of your C4 are live.</color> The server can lag when they go off together.");
             var target = hit.GetEntity();
             if (target == null) c4.SetMotionEnabled(false);                 // ground and rocks have no entity to stick to
             else if (!(target is BasePlayer) && c4.CanStickTo(target)) c4.DoStick(hit.point, hit.normal, target, hit.collider);
