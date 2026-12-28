@@ -88,7 +88,7 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - `/noclip`, `/god`, `/heal`, `/unlockall`, `/time hh:mm`, `/save`
 - `/flyspeed 1-100` sets how fast you fly (10 = normal, Shift is five times as fast)
 - `/speed 0.1-10` multiplies the speed of the vehicle you ride (car, heli, boat, horse); `/speed 1` resets
-- `/rambo [real|hv|pyro|he|smoke|40mm]` (no word = on/off with a normal rocket, `/rambo off` = off): every bullet fires a
+- `/rambo [real|hv|pyro|he|smoke|40mm|c4 [frequency]]` (no word = on/off with a normal rocket, `/rambo off` = off; `c4` puts a C4 where each shot lands, `c4 1234` an RF C4 that waits for frequency 1234): every bullet fires a
   rocket or grenade of the chosen type (rockets: real, high velocity, incendiary; grenades: F1, smoke, 40 mm HE), buckshot one per pellet, and ammo never runs out. The gun's own bullet is
   simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
   cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends

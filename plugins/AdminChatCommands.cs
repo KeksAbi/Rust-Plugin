@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.18.1")]
+    [Info("Admin Chat Commands", "Alex", "1.19.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -312,7 +312,7 @@ namespace Oxide.Plugins
                 "/heal", "full health, food, water",
                 "/spawn mini | list | clear", "a vehicle in front of you, full tank; F1 works too",
                 "/speed 0.1-10", "vehicle speed, 1 = normal",
-                "/rambo [real|hv|pyro|off]", "every shot a rocket, endless explosives",
+                "/rambo [real|hv|pyro|c4 [freq]|off]", "every shot a rocket or C4 (freq = RF C4), endless explosives",
                 "/unlockall", "unlock all blueprints",
                 "Map marker", "teleport there" },
             new[] { "build", "Build",
@@ -1181,10 +1181,13 @@ namespace Oxide.Plugins
             { "pyro", "ammo.rocket.fire" },
             { "he", "grenade.f1" },
             { "smoke", "grenade.smoke" },
-            { "40mm", "ammo.grenadelauncher.he" }
+            { "40mm", "ammo.grenadelauncher.he" },
+            { "c4", "explosive.timed" }
         };
         private const float GrenadeSpeed = 25f;   // thrown grenades fly like a hard throw, rockets keep their own speed
-        private readonly Dictionary<ulong, string> _rambo = new Dictionary<ulong, string>();
+        private readonly Dictionary<ulong, string> _rambo = new Dictionary<ulong, string>();   // "c4 1234" = RF C4 on that frequency
+        private const int MaxC4 = 200;            // ponytail: live C4 per player; RF C4 stays for ages and all of it goes off at once
+        private readonly List<TimedExplosive> _c4 = new List<TimedExplosive>();
 
         // The gun's own bullet is simulated by the client and cannot be removed, so a rocket flies along with it.
         [ChatCommand("rambo")]
@@ -1200,16 +1203,27 @@ namespace Oxide.Plugins
                 return;
             }
             if (type == null) type = "real";
-            if (args.Length > 1 || RocketPrefab(type) == null)
+            int freq = 0;
+            if (type == "c4" && args.Length == 2 && (!int.TryParse(args[1], out freq) || freq < 1 || freq > 9999 || RFManager.IsReserved(freq)))
             {
-                SendReply(player, "Usage: /rambo [real|hv|pyro|he|smoke|40mm|off] (no word = on/off)");
+                SendReply(player, "Usage: /rambo c4 [frequency 1-9999, without the game's reserved " + RFManager.reserveRangeMin + "-" + RFManager.reserveRangeMax + "]");
                 return;
             }
-            _rambo[id] = type;
+            if (args.Length > (type == "c4" ? 2 : 1) || RocketPrefab(type) == null)
+            {
+                SendReply(player, "Usage: /rambo [real|hv|pyro|he|smoke|40mm|c4 [frequency]|off] (no word = on/off)");
+                return;
+            }
+            _rambo[id] = freq > 0 ? type + " " + freq : type;
             var item = player.GetActiveItem();
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
             RefillMagazine(weapon);
-            SendReply(player, "Rambo " + type.ToUpperInvariant() + ": every shot is a rocket or grenade, infinite ammo. Switch: /rambo real|hv|pyro|he|smoke|40mm, off: /rambo off");
+            if (type == "c4")
+            {
+                SendReply(player, "Rambo C4: every shot puts " + (freq > 0 ? "an RF C4 on frequency " + freq + " where it lands. Like a thrown one it needs a few seconds to arm, then it waits for the signal" : "a C4 where it lands") + ". Infinite ammo, off: /rambo off");
+                return;
+            }
+            SendReply(player, "Rambo " + type.ToUpperInvariant() + ": every shot is a rocket or grenade, infinite ammo. Switch: /rambo real|hv|pyro|he|smoke|40mm|c4, off: /rambo off");
         }
 
         private static string RocketPrefab(string type)
@@ -1239,6 +1253,12 @@ namespace Oxide.Plugins
             string type;
             ulong id = player.userID;
             if (!_rambo.TryGetValue(id, out type)) return;
+            if (type.StartsWith("c4"))
+            {
+                var first = projectiles?.projectiles?.FirstOrDefault();     // buckshot: one C4 per shot, not per pellet
+                ShootC4(player, first != null && first.startVel.sqrMagnitude > 0.01f ? first.startVel : player.eyes.HeadForward() * 300f, mod, type.Length > 3 ? int.Parse(type.Substring(3)) : 0);
+                return;
+            }
             string prefab = RocketPrefab(type);
             // one rocket per bullet, so buckshot fires a rocket per pellet, each along its own spread
             if (projectiles == null || projectiles.projectiles == null || projectiles.projectiles.Count == 0) { FireRocket(player, prefab, player.eyes.HeadForward()); return; }
@@ -1279,6 +1299,129 @@ namespace Oxide.Plugins
             if (flight != null) flight.InitializeVelocity(direction * flight.speed);
             else rocket.SetVelocity(direction * GrenadeSpeed);
             rocket.Spawn();
+        }
+
+        // follows the bullet's flight (with its drop) and puts a C4 where it lands; freq > 0 = RF C4
+        private TimedExplosive ShootC4(BasePlayer player, Vector3 velocity, ItemModProjectile mod, int freq)
+        {
+            if (player.IsDead()) return null;
+            var bullet = mod?.projectileObject?.Get()?.GetComponent<Projectile>();
+            var gravity = bullet != null ? Physics.gravity * bullet.gravityModifier : Vector3.zero;
+            const float step = 0.1f;
+            var from = player.eyes.position;
+            var hit = new RaycastHit();
+            bool landed = false;
+            for (float t = 0f; t < 8f && !landed; t += step)      // 8 s: a bullet's life in the game
+            {
+                var move = (velocity + gravity * (step / 2f)) * step;
+                landed = Physics.Raycast(from, move, out hit, move.magnitude, _entityMask | Rust.Layers.Mask.Tree | Rust.Layers.Mask.Player_Server, QueryTriggerInteraction.Ignore);
+                from += move;
+                velocity = (velocity + gravity * step) * (1f - (bullet != null ? bullet.drag : 0f) * step);
+            }
+            if (!landed) return null;
+            _c4.RemoveAll(x => x == null || x.IsDestroyed);
+            if (_c4.Count(x => x.creatorEntity == player) >= MaxC4)
+            {
+                player.SendConsoleCommand("gametip.showtoast", 1, "Rambo C4: " + MaxC4 + " are already waiting, set them off first");
+                return null;
+            }
+            var c4 = GameManager.server.CreateEntity(RocketPrefab("c4"), hit.point, Quaternion.LookRotation(hit.normal)) as TimedExplosive;
+            if (c4 == null) return null;
+            c4.SetCreatorEntity(player);
+            c4.SetCreator(player);
+            c4.OwnerID = player.userID;
+            if (freq > 0) (c4 as RFTimedExplosive)?.SetFrequency(freq);     // before Spawn: that starts either the countdown or the arming
+            c4.Spawn();
+            _c4.Add(c4);
+            var target = hit.GetEntity();
+            if (target == null) c4.SetMotionEnabled(false);                 // ground and rocks have no entity to stick to
+            else if (!(target is BasePlayer) && c4.CanStickTo(target)) c4.DoStick(hit.point, hit.normal, target, hit.collider);
+            return c4;                                                      // from a player it drops down, as a thrown one does
+        }
+
+        // RCON: /rambo c4 through the real shot hook: a normal and an RF one on a wall each, a third one on the ground
+        [ConsoleCommand("rambo.test")]
+        private void CcRamboTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            const ulong id = 990;
+            const int freq = 987651;        // no player can pick it with /rambo
+            var problems = new List<string>();
+            var at = new Vector3(0f, 780f, -1500f);
+            var made = new List<BaseEntity>();
+            System.Func<string, Vector3, BaseEntity> put = (path, p) =>
+            {
+                var e = GameManager.server.CreateEntity(path, p);
+                e.enableSaving = false;
+                if (e is StabilityEntity) ((StabilityEntity)e).grounded = true;
+                e.Spawn();
+                made.Add(e);
+                return e;
+            };
+            var bot = (BasePlayer)put("assets/prefabs/player/player.prefab", at + new Vector3(-8f, 0f, 0f));
+            bot.userID = id;
+            bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);        // the Lobby lets nobody else break things outside a room
+            var walls = new List<BuildingBlock>();
+            for (int i = 0; i < 2; i++)
+            {
+                var floor = (BuildingBlock)put(FoundationPrefab, at + Vector3.forward * 40f * i);
+                floor.AttachToBuilding(BuildingManager.server.NewBuildingID());
+                var wall = (BuildingBlock)put(WallPrefab, at + Vector3.forward * 40f * i + Vector3.left * 1.5f);
+                wall.AttachToBuilding(floor);
+                wall.ChangeGradeAndSkin(BuildingGrade.Enum.TopTier, 0, false, true);
+                wall.SetHealthToMax();
+                walls.Add(wall);
+            }
+            Physics.SyncTransforms();
+            var mod = ItemManager.FindItemDefinition("ammo.rifle").GetComponent<ItemModProjectile>();
+            System.Func<string, Vector3, Vector3, TimedExplosive> shoot = (type, stand, aim) =>
+            {
+                bot.transform.position = stand;
+                _rambo[id] = type;
+                int before = _c4.Count(x => x != null && !x.IsDestroyed);
+                var pellet = new ProtoBuf.ProjectileShoot.Projectile { startVel = (aim - bot.eyes.position).normalized * 375f };
+                OnWeaponFired(null, bot, mod, new ProtoBuf.ProjectileShoot { projectiles = new List<ProtoBuf.ProjectileShoot.Projectile> { pellet, pellet } });
+                var bombs = _c4.Where(x => x != null && !x.IsDestroyed && x.creatorEntity == bot).ToList();
+                if (_c4.Count(x => x != null && !x.IsDestroyed) != before + 1) { problems.Add(type + " from " + stand + ": no C4, or more than one"); return null; }
+                var bomb = bombs.Last();
+                bomb.enableSaving = false;
+                made.Add(bomb);
+                return bomb;
+            };
+            System.Action finish = () =>
+            {
+                _rambo.Remove(id);
+                foreach (var e in made) if (e != null && !e.IsDestroyed) e.Kill();
+                Puts("rambo.test: " + (problems.Count == 0 ? "PASS, C4 and RF C4 stick, explode and credit the shooter" : "FAIL " + string.Join("; ", problems)));
+            };
+            var side = new Vector3(-8f, 0f, 0f);
+            var normal = shoot("c4", walls[0].transform.position + side, walls[0].transform.position + Vector3.up * 1.5f);
+            var rf = shoot("c4 " + freq, walls[1].transform.position + side, walls[1].transform.position + Vector3.up * 1.5f) as RFTimedExplosive;
+            var land = at + Vector3.left * 60f;
+            land.y = TerrainMeta.HeightMap.GetHeight(land);
+            var ground = shoot("c4", land + Vector3.up * 20f, land);
+            if (normal == null || rf == null || ground == null) { finish(); return; }
+            if (normal.GetParentEntity() != walls[0] || rf.GetParentEntity() != walls[1]) problems.Add("not stuck to the wall");
+            if (!normal.IsInvoking(normal.Explode) || rf.IsInvoking(rf.Explode)) problems.Add("the countdown is wrong");
+            var lies = ground.transform.position;
+            float full = walls[0].health;
+            normal.SetFuse(1f);
+            rf.SetFuse(1f);         // RF: the time until it is armed
+            timer.Once(3f, () =>
+            {
+                if (!normal.IsDestroyed) problems.Add("the C4 did not explode");
+                if (walls[0].health >= full || walls[0].lastAttacker != bot) problems.Add("wall 1: " + walls[0].health + " of " + full + ", attacker " + walls[0].lastAttacker);
+                if (rf.IsDestroyed || !rf.IsArmed()) problems.Add("the RF C4 is gone or not armed");
+                if (ground.IsDestroyed || ground.transform.position != lies) problems.Add("the C4 on the ground moved");
+                RFManager.AddBroadcaster(freq, rf);
+                RFManager.RemoveBroadcaster(freq, rf);
+                timer.Once(1.5f, () =>
+                {
+                    if (!rf.IsDestroyed) problems.Add("the RF C4 ignored its frequency");
+                    if (walls[1].health >= full || walls[1].lastAttacker != bot) problems.Add("wall 2: " + walls[1].health + " of " + full + ", attacker " + walls[1].lastAttacker);
+                    finish();
+                });
+            });
         }
 
         private void OnActiveItemChanged(BasePlayer player, Item oldItem, Item newItem)
