@@ -149,6 +149,13 @@ namespace Oxide.Plugins
                 BuildState s;
                 if (e.OwnerID != 0 && _build.TryGetValue(e.OwnerID, out s) && s.AutoPower) _powered.Add(e.net.ID.Value);
             }
+            // placed before the plugin knew them
+            foreach (var socket in BaseNetworkable.serverEntities.OfType<IOEntity>().ToList())
+            {
+                var owner = socket.GetParentEntity();
+                BuildState s;
+                if (owner != null && !(owner is IOEntity) && owner.OwnerID != 0 && _build.TryGetValue(owner.OwnerID, out s) && s.AutoPower) PowerUp(socket);
+            }
             timer.Every(PowerInterval, PowerTick);
             ConVar.Server.max_sleeping_bags = -1000;    // below 0 = no limit; the game mode sets 15 on every start, and the game adds 1 in places
             foreach (var e in BaseNetworkable.serverEntities.OfType<Elevator>()) if (!e.IsStatic && ButtonOf(e) != null) _elevators.Add(e);
@@ -2364,7 +2371,8 @@ namespace Oxide.Plugins
             if (e == null || e.IsDestroyed || e.net == null) return;
             if (e is GunTrap) { _powered.Add(e.net.ID.Value); Refill(e); return; }
             var io = e as IOEntity;
-            if (io == null) return;
+            // computer station, electric furnace, shutter frame...: the power socket is a part of its own below it
+            if (io == null) { foreach (var socket in e.children.OfType<IOEntity>().ToList()) PowerUp(socket); return; }
             var turret = io as AutoTurret;
             if (turret != null)
             {
@@ -2560,12 +2568,15 @@ namespace Oxide.Plugins
             AutoPower(null, turret);
             SwapGun(turret, KindOf(gun));
             gun.Remove();
+            var sockets = new[] { "computerstation", "electric.furnace" }.Select((n, i) => put(item(n), at + Vector3.right * (30f + 10f * i), 0f)).ToList();
+            foreach (var e in sockets) AutoPower(null, e);
             timer.Once(1f, () => ButtonOf(shaft[0]).Press());
             timer.Once(9f, () =>
             {
                 float down = LiftHeight(top) - at.y;
                 if (Mathf.Abs(down - 1f) > 0.3f) problems.Add("called to floor 0 the lift is at " + down);
                 ButtonOf(shaft[1]).Press();
+                foreach (var e in sockets) if (!e.children.OfType<IOEntity>().Any(x => x.IsPowered())) problems.Add(e.ShortPrefabName + " has no power");
                 var weapon = turret.GetAttachedWeapon();
                 string has = string.Join(", ", turret.inventory.itemList.Select(x => x.amount + " " + x.info.shortname));
                 if (weapon == null || weapon.ShortPrefabName != "ak47u.entity" || weapon.primaryMagazine.contents != weapon.primaryMagazine.capacity || weapon.primaryMagazine.ammoType.shortname != "ammo.rifle.hv" || turret.inventory.itemList.Any(x => x.info.shortname != "rifle.ak" && x.info.shortname != "ammo.rifle.hv") || turret.inventory.itemList.Count != turret.inventory.capacity || turret.inventory.GetSlot(0).contents.itemList.Count != 1)

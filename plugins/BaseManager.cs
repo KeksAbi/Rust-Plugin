@@ -3646,7 +3646,7 @@ namespace Oxide.Plugins
         private void PowerJob(Job job)
         {
             if (job.Room != 0) return;                // a raid runs on real wires only
-            var parts = job.Live.Values.Where(e => (e is IOEntity || e is GunTrap) && !e.IsDestroyed).ToList();
+            var parts = job.Live.Values.Where(e => !e.IsDestroyed && (e is IOEntity || e is GunTrap || e.children.Any(x => x is IOEntity))).ToList();
             if (parts.Count == 0) return;
             if (job.Base.PowerOn) foreach (var e in parts) Power(e);
             AdminChatCommands?.Call("PowerLoaded", job.Player, parts);
@@ -3657,6 +3657,7 @@ namespace Oxide.Plugins
             var battery = e as ElectricBattery;
             if (battery != null) { battery.rustWattSeconds = battery.maxCapactiySeconds; return; }
             var io = e as IOEntity;
+            if (io == null) foreach (var socket in e.children.OfType<IOEntity>().ToList()) Power(socket);    // computer station, electric furnace
             if (io == null || io.inputs == null || io.inputs.Length == 0 || io is DoorManipulator || io.IsPowered()) return;
             if (io is Elevator) { if (io.inputs[2].connectedTo.Get(true) == null) io.UpdateFromInput(10, 2); return; }     // 0 and 1 call the lift
             foreach (var slot in io.inputs) if (slot.connectedTo.Get(true) != null) return;
