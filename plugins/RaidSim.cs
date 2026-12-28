@@ -143,7 +143,6 @@ namespace Oxide.Plugins
         private static readonly string[] RaidHooks =
         {
             nameof(OnWeaponFired), nameof(OnRocketLaunched), nameof(OnExplosiveThrown), nameof(OnExplosiveDropped), nameof(OnPlayerAttack), nameof(OnEntityKill),
-            nameof(OnStructureUpgrade), nameof(OnStructureRepair), nameof(OnStructureRotate), nameof(OnStructureDemolish),
             nameof(OnSleepingBagValidCheck), nameof(OnPlayerRespawn), nameof(OnPlayerRespawned),
         };
 
@@ -359,7 +358,8 @@ namespace Oxide.Plugins
                 return member && attacker != target && side == own && !info.damageTypes.Has(Rust.DamageType.Explosion) && !info.damageTypes.Has(Rust.DamageType.Heat) ? (object)true : null;
             }
             if (!(victim is DecayEntity)) return null;
-            if (info.damageTypes.Has(Rust.DamageType.Decay) || r.Frozen || r.Phase == "over") return true;
+            if (info.damageTypes.Has(Rust.DamageType.Decay) || r.Frozen) return true;
+            if (r.Phase == "over") return member ? null : (object)true;      // the result stands: blow up what is left
             if (r.Phase == "prep") return member && OwnerTeam(r, victim.OwnerID) == side ? null : (object)true;     // everybody may break the own things, nobody the enemy's
             if (member && SideOf(r, (BaseEntity)victim) != side) Measure(victim, RowOf(r, attacker));
             return null;
@@ -406,7 +406,7 @@ namespace Oxide.Plugins
             {
                 if (r.Phase == "over") continue;
                 if (charge) Charge(r);
-                if (charge && r.Phase == "raid") Turrets(r);
+                if (charge && r.Phase == "raid") { Turrets(r); Stations(r); }
                 if (r.Ends > 0f && !r.Frozen)
                 {
                     int left = Left(r);
@@ -473,6 +473,7 @@ namespace Oxide.Plugins
             ResetBeds(r);
             if (!r.Power) CutPower(r);
             Charge(r);
+            Stations(r);
             var spots = new Dictionary<ulong, Vector3>();
             foreach (var p in PlayersOf(r))
             {
@@ -950,7 +951,32 @@ namespace Oxide.Plugins
             {
                 var b = io as ElectricBattery;
                 if (b != null) b.SetCharge(b.maxCapactiySeconds + b.maxOutput * (ChargeEvery + 2f));
-                else if (r.Power && Fed(io) && !io.IsPowered()) io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, io is Elevator ? 2 : 0);
+                else if ((r.Power || Wireless(io)) && Fed(io) && !io.IsPowered()) io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, io is Elevator ? 2 : 0);
+            }
+        }
+
+        // a computer station and its cameras work without a wire, also with realistic electricity
+        private static bool Wireless(IOEntity io) => (io is CCTV_RC || io.GetParentEntity() is ComputerStation) && io.inputs != null && io.inputs.Length > 0 && io.inputs[0].connectedTo.Get(true) == null;
+
+        // a loaded base has forgotten names and bookmarks: every station gets the turrets and cameras of its own team
+        private static void Stations(Room r)
+        {
+            var stations = On<ComputerStation>(r);
+            if (stations.Count == 0) return;
+            var devices = On<IOEntity>(r).Where(x => x is AutoTurret || x is CCTV_RC).ToList();
+            foreach (var device in devices)
+            {
+                var remote = (IRemoteControllable)device;
+                if (string.IsNullOrEmpty(remote.GetIdentifier())) remote.UpdateIdentifier((device is CCTV_RC ? "CAMERA" : "TURRET") + device.net.ID.Value, true);
+            }
+            foreach (var station in stations)
+            {
+                int side = SideOf(r, station), had = station.controlBookmarks.Count;
+                foreach (var device in devices) if (SideOf(r, device) == side) station.ForceAddBookmark(((IRemoteControllable)device).GetIdentifier());
+                if (station.controlBookmarks.Count == had) continue;
+                station.SendNetworkUpdate();
+                var user = station.GetMounted();
+                if (user != null) station.SendControlBookmarks(user);
             }
         }
 
@@ -961,7 +987,7 @@ namespace Oxide.Plugins
         {
             foreach (var io in On<IOEntity>(r))
             {
-                if (!Fed(io) || !io.IsPowered()) continue;
+                if (!Fed(io) || Wireless(io) || !io.IsPowered()) continue;
                 int slot = io is Elevator ? 2 : 0;    // the first two inputs of a lift call it
                 var source = io.inputs[slot].connectedTo.Get(true);
                 io.UpdateFromInput(0, slot);
@@ -1209,24 +1235,6 @@ namespace Oxide.Plugins
         }
 
         private static int SulfurOf(Dictionary<string, int> used) => Mathf.RoundToInt(used.Sum(x => x.Value * Sulfur(ItemManager.FindItemDefinition(x.Key))));
-
-        // ---------- rules of the raid (placing is refused by Lobby) ----------
-
-        private object Fixed(BasePlayer player)
-        {
-            if (Raiding(player) == null) return null;
-            Refuse(player, "No building during the raid.");
-            return true;
-        }
-
-        private object OnStructureUpgrade(BuildingBlock block, BasePlayer player, BuildingGrade.Enum grade) => Fixed(player);
-
-        private object OnStructureRotate(BuildingBlock block, BasePlayer player) => Fixed(player);
-
-        private object OnStructureDemolish(DecayEntity entity, BasePlayer player) => Fixed(player);
-
-        private object OnStructureRepair(BaseCombatEntity entity) =>        // doors and own deployables may be repaired as always
-            entity is BuildingBlock && _rooms.Values.Any(r => r.Phase == "raid" && r.Covers(entity.transform.position)) ? (object)true : null;
 
         // ---------- commands ----------
 
@@ -1827,6 +1835,7 @@ namespace Oxide.Plugins
                 var bag = Put(Placed("sleepingbag"), feet[3] + Vector3.up * 0.1f, 990, main) as SleepingBag;
                 if (bag != null) bag.deployerUserID = bots[1].userID;
 
+                var station = Put(Placed("computerstation"), feet[2] + Vector3.up * 0.1f, 990, main) as ComputerStation;
                 bots[0].inventory.GiveItem(ItemManager.CreateByName("wood", 10));
                 if (!Begin(r)) { problems.Add("does not start: " + Missing(r)); yield break; }
                 if (bots[0].inventory.GetAmount(ItemManager.FindItemDefinition("wood").itemid) > 0) problems.Add("the inventory was not emptied");
@@ -1842,6 +1851,9 @@ namespace Oxide.Plugins
                 if (RaidDamage(TestRoom, main, new HitInfo(bots[0], main, Rust.DamageType.Explosion, 10f)) == null) problems.Add("damage during the countdown");
                 for (float end = Now + 10f; Now < end && r.Frozen;) yield return null;
                 if (r.Frozen) problems.Add("the countdown does not end");
+                var socket = station?.children.OfType<IOEntity>().FirstOrDefault();
+                if (socket == null || !socket.IsPowered()) problems.Add("the computer station has no power");
+                if (station == null || turret == null || string.IsNullOrEmpty(turret.GetIdentifier()) || !station.controlBookmarks.Contains(turret.GetIdentifier())) problems.Add("the computer station does not know the turret of its team");
 
                 // the salvo, without letting it land
                 var middle = Vector3.zero;
@@ -1956,6 +1968,7 @@ namespace Oxide.Plugins
                 main.Die(hit);
                 for (float end = Now + 3f; Now < end && r.Phase == "raid";) yield return null;
                 if (r.Phase != "over" || r.Winner != 0) problems.Add("the dead main cupboard does not decide the raid: " + r.Phase + ", winner " + r.Winner);
+                if (RaidDamage(TestRoom, fob, new HitInfo(bots[1], fob, Rust.DamageType.Explosion, 10f)) != null) problems.Add("after the raid nothing breaks any more");
                 int dead;
                 r.Destroyed[0].TryGetValue("Tool cupboard", out dead);
                 if (dead != 1) problems.Add("destroyed cupboards: " + dead);

@@ -749,10 +749,35 @@ namespace Oxide.Plugins
             return true;
         }
 
+        // who has buildings standing on which build plot
+        private Dictionary<string, HashSet<ulong>> PlotOwners()
+        {
+            var plots = _arenas.Where(a => a.Build).ToList();
+            var result = new Dictionary<string, HashSet<ulong>>();
+            foreach (var building in BuildingManager.server.buildingDictionary.Values)
+            {
+                var block = building.buildingBlocks != null ? building.buildingBlocks.FirstOrDefault(b => b != null && b.OwnerID != 0) : null;
+                var plot = block != null ? plots.FirstOrDefault(a => a.Lazy ? Vector3.Distance(a.Center, block.transform.position) <= a.Radius : InSquare(a, block.transform.position, PlotHalf)) : null;
+                if (plot == null) continue;
+                HashSet<ulong> owners;
+                if (!result.TryGetValue(plot.Key, out owners)) result[plot.Key] = owners = new HashSet<ulong>();
+                owners.Add(block.OwnerID);
+            }
+            return result;
+        }
+
         private Arena FirstFree(Mode mode, Room except)
         {
+            // build plots: back to the one with your own base, else an empty one; where somebody else's base waits only when all are taken
+            var built = mode.Key == "build" || mode.Key == "raid" ? PlotOwners() : null;
+            System.Func<Arena, int> rank = a =>
+            {
+                HashSet<ulong> owners;
+                if (built == null) return 0;
+                return !built.TryGetValue(a.Key, out owners) ? 1 : mode.Key == "build" && except != null && owners.Contains(except.Owner) ? 0 : 2;
+            };
             // custom arenas first: they are built for it
-            return _arenas.Where(a => Fits(mode, a)).OrderBy(a => !a.Lazy ? 0 : a.Category == "Monuments" ? 1 : 2)
+            return _arenas.Where(a => Fits(mode, a)).OrderBy(rank).ThenBy(a => !a.Lazy ? 0 : a.Category == "Monuments" ? 1 : 2)
                 .FirstOrDefault(a => { var c = ClaimOf(a); return c == null || c == except; });
         }
 
@@ -1806,8 +1831,8 @@ namespace Oxide.Plugins
             var pos = target.entity != null ? target.entity.transform.position : target.position;
             if (room.ModeKey != "build" && !Raids(room)) return CanWall(room, prefab, pos) ? null : (object)false;
             if (arena == null) return false;
-            // in the raid nobody builds, but ladders, barricades and bags from the boxes may be placed
-            if (Raids(room) && !Builds(room) && (room.Phase != "raid" || prefab.fullName.Contains("/building core/"))) { Refuse(player, "No building during the raid."); return false; }
+            // in the raid everybody builds by the rules of the game: with the material from the boxes and where the cupboard lets him
+            if (Raids(room) && !Builds(room) && room.Phase != "raid") { Refuse(player, "The raid is over."); return false; }
             bool inside = arena.Lazy ? Vector3.Distance(arena.Center, pos) <= arena.Radius : InSquare(arena, pos, PlotHalf);
             if (inside) return null;
             Refuse(player, "You can only build on your own plot.");
@@ -2688,6 +2713,13 @@ namespace Oxide.Plugins
                 foreach (var id in room.Players.ToList()) { var p = BasePlayer.FindByID(id); if (p != null) LeaveRoom(p, true); }
         }
 
+        // BaseManager: a base was chosen in the main menu. False = he is in another room (a match), that one is not left for him
+        private bool BuildFromMenu(BasePlayer player)
+        {
+            if (player == null || _roomOf.ContainsKey(player.userID)) return false;
+            return JoinRoom(player, NewRoom(), null, "build");
+        }
+
         // build tiles: join the room that already builds there, or open a new build room on it
         private void JoinBuild(BasePlayer player, string arenaKey)
         {
@@ -2961,9 +2993,9 @@ namespace Oxide.Plugins
             }
 
             Room room;
-            bool tools = player.IsAdmin || _roomOf.TryGetValue(player.userID, out room) && Builds(room), bases = tools && BaseManager != null;
+            bool tools = player.IsAdmin || _roomOf.TryGetValue(player.userID, out room) && Builds(room), bases = BaseManager != null;
             ToolCard(ui, 28, bases ? 466 : 944, "wrench", "Building tools", tools ? "Grades, skins, colors and symmetry" : "Available as soon as you are in a build room", tools ? "menu.open" : null);
-            if (bases) ToolCard(ui, 506, 466, "folder-open", "Saved bases", "Load, record and plan your bases", "base.ui open");
+            if (bases) ToolCard(ui, 506, 466, "folder-open", "Saved bases", tools ? "Place, record and plan your bases" : "Look at your bases and place one", "base.ui open");
         }
 
         private static void ToolCard(UiKit.Ui ui, float x, float w, string icon, string title, string text, string command)
