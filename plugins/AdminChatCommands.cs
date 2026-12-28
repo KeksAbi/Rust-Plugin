@@ -311,6 +311,7 @@ namespace Oxide.Plugins
                 "/god", "god mode on/off",
                 "/heal", "full health, food, water",
                 "/spawn mini | list | clear", "a vehicle in front of you, full tank; F1 works too",
+                "/summon bradley | chinook | patrol [n] [drive]", "tanks and helicopters where you look; drive = you drive it",
                 "/speed 0.1-10", "vehicle speed, 1 = normal",
                 "/rambo [real|hv|pyro|c4 [freq]|off]", "every shot a rocket or C4 (freq = RF C4), endless explosives",
                 "/unlockall", "unlock all blueprints",
