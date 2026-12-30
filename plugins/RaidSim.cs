@@ -64,9 +64,10 @@ namespace Oxide.Plugins
             public string Phase = "prep";
             public float Since, Ends;         // Ends 0 = no limit
             public int LastLeft = int.MaxValue, PrepMin = 15, RaidMin = 60, Salvos = 2;     // 0 minutes = no limit
+
             public bool Frozen;               // 3, 2, 1
             public bool Sharing;              // cupboards are handed out on the next tick
-            public bool Power;                // everything electric runs without a source; off: only what a battery or another source feeds
+            public bool Power;                // everything electric runs without a source, furnaces without wood; off: only what a battery or another source feeds
             public bool BedCd = true;         // beds have a cooldown, for each player and each bed on its own
             public readonly Dictionary<ulong, int> Beds = new Dictionary<ulong, int>();     // bed -> team that spawns there
             public HashSet<ulong> Before = new HashSet<ulong>();                            // stood on the plot before anybody came
@@ -942,7 +943,7 @@ namespace Oxide.Plugins
             });
         }
 
-        // Batteries are the only source: the game lets a charged one with a wire deliver without any input. A little more than full,
+        // Without the switch "Always electricity" batteries are the only source: the game lets a charged one with a wire deliver without any input. A little more than full,
         // so the "full" output does not flicker between two visits. Everything else gets power through its wires or not at all.
         // "Always electricity" feeds everything itself, except what opens doors.
         private static void Charge(Room r)
@@ -953,6 +954,13 @@ namespace Oxide.Plugins
                 if (b != null) b.SetCharge(b.maxCapactiySeconds + b.maxOutput * (ChargeEvery + 2f));
                 else if ((r.Power || Wireless(io)) && Fed(io) && !io.IsPowered()) io.UpdateFromInput(Mathf.Max(io.ConsumptionAmount(), 1) + 10, io is Elevator ? 2 : 0);
             }
+            if (r.Power) Furnaces(r, true);
+        }
+
+        private static void Furnaces(Room r, bool burn)
+        {
+            foreach (var oven in On<BaseOven>(r))
+                if (oven.ShortPrefabName.Contains("furnace") && !oven.ShortPrefabName.Contains("electric") && oven.HasFlag(BaseOven.AlwaysOn) != burn) oven.SetAlwaysOn(burn);
         }
 
         // a computer station and its cameras work without a wire, also with realistic electricity
@@ -985,6 +993,7 @@ namespace Oxide.Plugins
         // back to real wires: what has none goes out, the rest gets what its wire delivers
         private static void CutPower(Room r)
         {
+            Furnaces(r, false);
             foreach (var io in On<IOEntity>(r))
             {
                 if (!Fed(io) || Wireless(io) || !io.IsPowered()) continue;
@@ -996,9 +1005,9 @@ namespace Oxide.Plugins
         }
 
         // AdminChatCommands powers what is placed without wires: not here, unless the room says so
-        private object OnAutoPower(IOEntity io)
+        private object OnAutoPower(BaseEntity entity)
         {
-            foreach (var r in _rooms.Values) if (!r.Power && r.Covers(io.transform.position)) return false;
+            foreach (var r in _rooms.Values) if (!r.Power && r.Covers(entity.transform.position)) return false;
             return null;
         }
 
@@ -1616,7 +1625,7 @@ namespace Oxide.Plugins
                 SetPhase(r, "prep", 15);
                 RaidPage(bot); snap("raid-prep");
                 RaidHud(bot); snap("hud-raid-prep");
-                info.Owner = 101; info.Code = "";
+                info.Owner = 101; info.Code = ""; r.Power = true;
                 RaidPage(bot); snap("raid-prep-guest");
                 info.Owner = bot.userID;
                 SetPhase(r, "raid", 60);

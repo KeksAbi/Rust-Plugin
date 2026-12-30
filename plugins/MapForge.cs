@@ -21,6 +21,15 @@ namespace Oxide.Plugins
         private const float IslandGap = 400f;    // between two island centres
         private const float Reach = Half + RimUp + RimDown;
         private const float MonumentGap = 50f;   // extra room between a fight box and a monument
+        // build islands: plain squares in a grid, flat to a steep edge, without hills around them
+        private const float SquareHeight = 5f;
+        private const float SquareGap = 260f;    // between two centres: 100 m of water, a boat building station (43 m) fits
+        private const float EdgeFlat = 4f;       // the flat part goes this far past the plot
+        private const float EdgeDrop = 6f;       // and falls to EdgeDepth within this many metres
+        private const float EdgeDepth = -8f;
+        private const float EdgeFoot = 40f;      // from there to the sea floor
+        private const float SquareReach = Half + EdgeFlat + EdgeDrop + EdgeFoot;
+        private const float GridToLand = 260f;   // the nearest land, measured from a centre
         public const string PlotFile = "MapForge_Plots";
 
         // spots a fight box may never touch
@@ -49,6 +58,8 @@ namespace Oxide.Plugins
             public float Size;       // flat square edge in metres
             public float HalfX, HalfZ;   // walls of arenas and boxes
             [Newtonsoft.Json.JsonIgnore] public float Relief;   // how many metres of hill a box may have
+            [Newtonsoft.Json.JsonIgnore] public bool Square => Kind == "build" || Kind == "godrock";
+            [Newtonsoft.Json.JsonIgnore] public float Span => Square ? SquareReach : Reach;
         }
 
         public class PlotData
@@ -67,14 +78,13 @@ namespace Oxide.Plugins
                 A("shipment", "Shipment", 24f, 24f, TerrainBiome.ARID, TerrainSplat.GRAVEL),
                 A("busdepot", "Bus depot", 36f, 24f, TerrainBiome.ARID, TerrainSplat.DIRT),
                 A("ruins", "Ruins", 30f, 30f, TerrainBiome.TUNDRA, TerrainSplat.GRAVEL),
-                P("build_wiese", "Meadow", "build", TerrainBiome.TEMPERATE, TerrainSplat.GRASS),
-                P("build_wald", "Forest floor", "build", TerrainBiome.TEMPERATE, TerrainSplat.FOREST),
-                P("build_wueste", "Desert", "build", TerrainBiome.ARID, TerrainSplat.SAND),
-                P("build_schnee", "Snow", "build", TerrainBiome.ARCTIC, TerrainSplat.SNOW),
-                P("build_tundra", "Tundra", "build", TerrainBiome.TUNDRA, TerrainSplat.GRASS),
-                P("build_dschungel", "Jungle", "build", TerrainBiome.JUNGLE, TerrainSplat.FOREST),
-                P("build_steine", "Stone field", "build", TerrainBiome.ARID, TerrainSplat.STONES),
             };
+            // four rows of five
+            for (int i = 1; i <= 5; i++) list.Add(P("build_grass" + i, "Grass " + i, "build", TerrainBiome.TEMPERATE, TerrainSplat.GRASS));
+            for (int i = 1; i <= 5; i++) list.Add(P("build_desert" + i, "Desert " + i, "build", TerrainBiome.ARID, TerrainSplat.SAND));
+            for (int i = 1; i <= 5; i++) list.Add(P("build_snow" + i, "Snow " + i, "build", TerrainBiome.ARCTIC, TerrainSplat.SNOW));
+            for (int i = 1; i <= 3; i++) list.Add(P("build_tundra" + i, "Tundra " + i, "build", TerrainBiome.TUNDRA, TerrainSplat.GRASS));
+            for (int i = 1; i <= 2; i++) list.Add(P("build_jungle" + i, "Jungle " + i, "build", TerrainBiome.JUNGLE, TerrainSplat.GRASS));
             foreach (var c in "abcdefghij")
                 list.Add(R("godrock_" + c, "Godrock " + char.ToUpper(c), Rocks + "v3_rock_formations_large/rock_formation_" + c + ".prefab", TerrainBiome.TEMPERATE, TerrainSplat.GRASS));
             foreach (var c in "ab")
@@ -307,18 +317,15 @@ namespace Oxide.Plugins
             if (name == "" || ws == null || ws.world == null || World.Size != NewSize) { Puts("Usage: forge.build <new map name>, with the map from forge.world loaded."); return; }
 
             var specs = Specs();
-            var spots = IslandSpots(specs.Count);
-            if (spots.Count < specs.Count) { Puts("Only room for " + spots.Count + " of " + specs.Count + " islands."); return; }
+            string trouble = FindIslands(ws, specs);
+            if (trouble != null) { Puts(trouble); return; }
             var data = new PlotData { Map = name + ".map" };
-            for (int i = 0; i < specs.Count; i++)
+            foreach (var plot in specs)
             {
-                specs[i].X = spots[i].x;
-                specs[i].Z = spots[i].y;
-                specs[i].Y = IslandHeight;
-                ShapeTerrain(specs[i]);
-                data.Plots.Add(specs[i]);
+                if (plot.Square) ShapeSquare(plot); else ShapeTerrain(plot);
+                data.Plots.Add(plot);
             }
-            int removed = ws.world.prefabs.RemoveAll(p => specs.Any(q => Mathf.Abs(p.position.x - q.X) < Reach && Mathf.Abs(p.position.z - q.Z) < Reach));
+            int removed = ws.world.prefabs.RemoveAll(p => specs.Any(q => Mathf.Abs(p.position.x - q.X) < q.Span && Mathf.Abs(p.position.z - q.Z) < q.Span));
 
             foreach (var plot in specs)
             {
@@ -363,14 +370,75 @@ namespace Oxide.Plugins
             Puts(boxes.Count + " fight boxes: " + string.Join(", ", boxes.Select(b => b.Key + " " + b.X + "," + b.Z)));
         }
 
-        // the spots farthest from any land, one after the other
-        private static List<Vector2> IslandSpots(int count)
+        // forge.islands: dry run, where would the islands go?
+        [ConsoleCommand("forge.islands")]
+        private void CmdIslands(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null || World.Serialization == null) return;
+            var specs = Specs();
+            Puts(FindIslands(World.Serialization, specs) ?? string.Join("\n", specs.Select(p => string.Format("  {0,-18} {1,7:0} {2,7:0}", p.Key, p.X, p.Z))));
+        }
+
+        // a place for every island: the two grids first, they need the most room, then the lobby and the arenas as far from land as possible
+        private static string FindIslands(WorldSerialization ws, List<Plot> specs)
+        {
+            var land = Land();
+            var taken = new List<Vector2>();
+            var build = specs.Where(p => p.Kind == "build").ToList();
+            var rocks = specs.Where(p => p.Kind == "godrock").ToList();
+            var other = specs.Where(p => !p.Square).ToList();
+            if (!Grid(ws, land, build, 5, taken)) return "No room for the " + build.Count + " build islands.";
+            if (!Grid(ws, land, rocks, 4, taken) && !Grid(ws, land, rocks, 2, taken) && !Grid(ws, land, rocks, 8, taken)) return "No room for the " + rocks.Count + " godrock islands.";
+            foreach (var p in build.Concat(rocks)) p.Y = SquareHeight;
+            var spots = IslandSpots(other.Count, land, taken);
+            if (spots.Count < other.Count) return "Only room for " + spots.Count + " of " + other.Count + " other islands.";
+            for (int i = 0; i < other.Count; i++) { other[i].X = spots[i].x; other[i].Z = spots[i].y; other[i].Y = IslandHeight; }
+            return null;
+        }
+
+        // `row` islands next to each other, the rows behind one another; the place whose nearest land is farthest away
+        private static bool Grid(WorldSerialization ws, List<Vector2> land, List<Plot> plots, int row, List<Vector2> taken)
+        {
+            int lines = (plots.Count + row - 1) / row;
+            float width = (row - 1) * SquareGap, depth = (lines - 1) * SquareGap, edge = World.Size / 2f - SquareReach - 110f;
+            var sights = ws.world.prefabs.Where(p => p.category == "Monument").Select(p => new Vector2(p.position.x, p.position.z)).ToList();
+            float best = GridToLand;
+            Vector2 corner = Vector2.zero;
+            bool found = false;
+            for (float x = -edge; x + width <= edge; x += 50f)
+            for (float z = -edge; z + depth <= edge; z += 50f)
+            {
+                System.Func<Vector2, float> away = p => Mathf.Sqrt(Mathf.Pow(Mathf.Max(0f, Mathf.Max(x - p.x, p.x - x - width)), 2f) + Mathf.Pow(Mathf.Max(0f, Mathf.Max(z - p.y, p.y - z - depth)), 2f));
+                if (taken.Any(p => away(p) < IslandGap) || sights.Any(p => away(p) < SquareReach + 120f)) continue;
+                float near = land.Min(away);
+                if (near <= best) continue;
+                best = near;
+                corner = new Vector2(x, z);
+                found = true;
+            }
+            for (int i = 0; found && i < plots.Count; i++)
+            {
+                plots[i].X = corner.x + i % row * SquareGap;
+                plots[i].Z = corner.y + depth - i / row * SquareGap;
+                taken.Add(new Vector2(plots[i].X, plots[i].Z));
+            }
+            return found;
+        }
+
+        private static List<Vector2> Land()
         {
             var land = new List<Vector2>();
             float half = World.Size / 2f;
             for (float x = -half; x <= half; x += 60f)
             for (float z = -half; z <= half; z += 60f)
                 if (TerrainMeta.HeightMap.GetHeight(new Vector3(x, 0f, z)) > 0.5f) land.Add(new Vector2(x, z));
+            return land;
+        }
+
+        // the spots farthest from any land, one after the other
+        private static List<Vector2> IslandSpots(int count, List<Vector2> land, List<Vector2> taken)
+        {
+            float half = World.Size / 2f;
             var free = new List<KeyValuePair<float, Vector2>>();
             float edge = half - Reach - 10f;
             for (float x = -edge; x <= edge; x += 25f)
@@ -385,7 +453,7 @@ namespace Oxide.Plugins
             foreach (var f in free.OrderByDescending(f => f.Key))
             {
                 if (picked.Count >= count) break;
-                if (picked.All(p => (p - f.Value).sqrMagnitude >= IslandGap * IslandGap)) picked.Add(f.Value);
+                if (picked.Concat(taken).All(p => (p - f.Value).sqrMagnitude >= IslandGap * IslandGap)) picked.Add(f.Value);
             }
             return picked;
         }
@@ -735,6 +803,39 @@ namespace Oxide.Plugins
                 if (off >= RimUp + RimDown * 0.65f) return;
                 topo.RemoveTopology(i, j, Cleared);
                 topo.AddTopology(i, j, TerrainTopology.MAINLAND | (off > 4f ? TerrainTopology.FOREST : TerrainTopology.FIELD | (plot.Kind == "arena" ? TerrainTopology.MONUMENT : 0)));
+            });
+        }
+
+        // a build island: one flat square with a steep edge all round, water right behind it
+        private static void ShapeSquare(Plot plot)
+        {
+            var pos = TerrainMeta.Position;
+            var size = TerrainMeta.Size;
+            const float foot = EdgeFlat + EdgeDrop;
+            var hm = TerrainMeta.HeightMap;
+            ForPixels(hm.res, plot, SquareReach, (i, j, x, z) =>
+            {
+                float off = Off(plot, x, z);
+                if (off >= foot + EdgeFoot) return;
+                float h = off <= EdgeFlat ? plot.Y : off <= foot ? Mathf.Lerp(plot.Y, EdgeDepth, (off - EdgeFlat) / EdgeDrop)
+                    : Mathf.Lerp(EdgeDepth, Mathf.Min(hm.GetHeight(i, j), EdgeDepth), Smooth((off - foot) / EdgeFoot));
+                hm.SetHeight(i, j, (h - pos.y) / size.y);
+            });
+            var splat = TerrainMeta.SplatMap;
+            ForPixels(splat.res, plot, SquareReach, (i, j, x, z) =>
+            {
+                float off = Off(plot, x, z);
+                if (off < foot + EdgeFoot) splat.SetSplat(i, j, off < foot ? plot.Splat : TerrainSplat.SAND);
+            });
+            var biome = TerrainMeta.BiomeMap;
+            ForPixels(biome.res, plot, SquareReach, (i, j, x, z) => { if (Off(plot, x, z) < foot + EdgeFoot) biome.SetBiome(i, j, plot.Biome); });
+            // LobbyWorld keeps trees, ore and the rest off the plots: a topology that stops them would stop building too
+            var topo = TerrainMeta.TopologyMap;
+            ForPixels(topo.res, plot, SquareReach, (i, j, x, z) =>
+            {
+                if (Off(plot, x, z) >= foot) return;
+                topo.RemoveTopology(i, j, Cleared);
+                topo.AddTopology(i, j, TerrainTopology.MAINLAND | TerrainTopology.FIELD);
             });
         }
 

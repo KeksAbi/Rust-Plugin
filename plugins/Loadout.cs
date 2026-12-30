@@ -218,7 +218,7 @@ namespace Oxide.Plugins
         {
             PlayerLoadouts mine;
             string names = _data.TryGetValue(player.userID, out mine) && mine.Sets.Count > 0
-                ? string.Join(", ", mine.Sets.Keys.OrderBy(k => k).ToArray()) : "(none)";
+                ? string.Join(", ", mine.Sets.Keys.Where(k => k != BuildSet).OrderBy(k => k).ToArray()) : "(none)";
             SendReply(player, "<color=#ffcc00>Your loadouts:</color> " + names);
             Usage(player);
         }
@@ -683,14 +683,14 @@ namespace Oxide.Plugins
 
         private static Container3 Capture(BasePlayer player) => new Container3
         {
-            Main = Capture(player.inventory.containerMain).Where(d => d.Slot < 24).ToList(),
+            Main = Capture(player.inventory.containerMain).Where(d => d.Slot < 24).ToList(),      // after that come hidden helpers: lobby ammo, craft stock
             Belt = Capture(player.inventory.containerBelt),
             Wear = Capture(player.inventory.containerWear)
         };
 
         // ---------- for the Lobby plugin: everybody comes back to a build room with what they had there last ----------
 
-        private const string BuildFile = "Loadout_Build";
+        private const string BuildFile = "Loadout_Build", BuildSet = "#build";      // BuildSet: an older version kept them between the loadouts
         private Dictionary<ulong, Container3> _build;
 
         private Dictionary<ulong, Container3> Build()
@@ -699,6 +699,13 @@ namespace Oxide.Plugins
             try { _build = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Container3>>(BuildFile); }
             catch (Exception e) { PrintWarning("Could not read the build inventories, starting empty: " + e.Message); }
             return _build = _build ?? new Dictionary<ulong, Container3>();
+        }
+
+        // for the self tests of the lobby
+        private void ForgetTester(ulong id)
+        {
+            if (_data.Remove(id)) SaveData();
+            if (Build().Remove(id)) Interface.Oxide.DataFileSystem.WriteObject(BuildFile, _build);
         }
 
         // an empty inventory never replaces a saved one
@@ -713,7 +720,8 @@ namespace Oxide.Plugins
         private bool LoadBuild(BasePlayer player)
         {
             Container3 set;
-            if (!Build().TryGetValue(player.userID, out set)) return false;
+            PlayerLoadouts mine;
+            if (!Build().TryGetValue(player.userID, out set) && !(_data.TryGetValue(player.userID, out mine) && mine.Sets.TryGetValue(BuildSet, out set))) return false;
             Fill(player, set);
             return true;
         }

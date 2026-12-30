@@ -497,7 +497,7 @@ namespace Oxide.Plugins
                 Button = { Command = "aimtrainer.toggle", Color = mode == 0 ? Card : Bg },
                 Text = { Text = mode == 0 ? "▼ hide" : "AIM ▲", FontSize = 10, Font = "robotocondensed-bold.ttf", Align = TextAnchor.MiddleCenter, Color = Text },
                 RectTransform = { AnchorMin = mode == 0 ? ToggleOpenMin : ToggleShutMin, AnchorMax = mode == 0 ? ToggleOpenMax : ToggleShutMax },
-            }, "Hud", ToggleUi);
+            }, "Overlay", ToggleUi);     // above the inventory: "Hud" is blurred while it is open
             CuiHelper.AddUi(player, ui);
         }
 
@@ -518,7 +518,7 @@ namespace Oxide.Plugins
                 st.Visible = true;
                 CuiHelper.DestroyUi(player, Root);
                 var ui = new CuiElementContainer();
-                ui.Add(new CuiPanel { Image = { Color = Bg }, RectTransform = { AnchorMin = PanelMin, AnchorMax = PanelMax } }, "Hud", Root);
+                ui.Add(new CuiPanel { Image = { Color = Bg }, RectTransform = { AnchorMin = PanelMin, AnchorMax = PanelMax } }, "Overlay", Root);
                 Panel(ui, Root, Accent, 0f, 0.996f, 1f, 1f);
                 Panel(ui, Root, Card, 0.015f, 0.355f, 0.985f, 0.875f);
                 Panel(ui, Root, Card, 0.015f, 0.015f, 0.495f, 0.345f);

@@ -13,15 +13,17 @@ and a **main** server with a PvP and build lobby.
 | `plugins/Ver.cs` | `/ver`: are the plugins of this server the same as on GitHub (also shown to everybody who joins). `/ver update` (owner from `users.cfg`, everybody on his list `/ver add <name>`, `/ver remove <name>`, `/ver list`, or `ver update` over RCON) copies them from `main` and keeps the old ones in `data/Ver_Backup`, `/ver back` undoes it. Plugins only, no map, arena data or start script. RCON `ver.test` |
 | `plugins/BuildKeys.cs` | Build menu tab Keybinds: every player sets his own keys (F, X, R, E, middle mouse, alone or with CTRL/SHIFT), no bind in F1 needed; console `keys.test` |
 | `plugins/SkyControl.cs` | Build menu tab Environment: own time of day, weather, sky and clouds for each builder, nobody else sees them; console `sky.test` |
+| `plugins/PlotTools.cs` | Main only, needs `Lobby`: build menu tab Plot (private plot, stability, TC range, isolate, hide, own copy every 5 minutes, height), and the cost panel with raid counter; console `plot.test` |
+| `plugins/UpdateNews.cs` | Tells everybody in the chat which plugins were updated. The lines players read are the list `News` at the top of the file; console `news.test` |
 | `plugins/BaseManager.cs` | Save whole bases in phases, rebuild them animated, cost and raid calculator |
 | `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
 | `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks, fired one by one, all at once or in groups |
 | `plugins/Summon.cs` | `/summon bradley\|chinook\|patrol [amount] [drive]`: tanks and helicopters where you look, hostile or driven by yourself; console `summon.test` |
 | `plugins/Loadout.cs` | `/loadout`: save, load and clear your whole inventory; `/easylocker`, `/easybox`: fill lockers and boxes with a hammer (everybody with build rights) |
-| `plugins/MapForge.cs` | Main only, console, makes the map: `forge.world <name>` moves the procedural map into one corner of a 6000 world, `forge.build <name>` raises islands far out at sea (lobby, build plots, godrocks, arenas like Nuketown; hills around each hide the mainland) and walls in fight boxes in the natural landscape, `forge.lobby <name>` shapes the four-biome lobby. Files go to `maps_public/`. `forge.verify` checks the loaded map, `forge.boxes` is a dry run of the box search |
+| `plugins/MapForge.cs` | Main only, console, makes the map: `forge.world <name>` moves the procedural map into one corner of a 6000 world, `forge.build <name>` raises islands far out at sea (lobby, build plots, godrocks, arenas like Nuketown; build plots are flat squares in rows, around the others hills hide the mainland) and walls in fight boxes in the natural landscape, `forge.lobby <name>` shapes the four-biome lobby. Files go to `maps_public/`. `forge.verify` checks the loaded map, `forge.boxes` is a dry run of the box search |
 | `plugins/LobbyWorld.cs` | Main only, console: `lobbyworld.build` builds the lobby platform, target stands and trees, and puts wooden barricades and spawn points into every arena (needed once per new map); `lobbyworld.check` verifies them, also that every spawn can be reached on foot |
 | `plugins/Lobby.cs` | Main only: matchmaking (1v1 with rating, 2v2; any weapon, AK, tier 3, tier 2, primitive, facecheck; one random kit per match with one main weapon and rolled attachments, the same for everyone; the winner stays and plays the next one in the queue at once), raid rooms (public or private with a code, needs `RaidSim`) and private rooms that players create (`/lobby` or middle mouse, `/room`, `/join n`, `/leave`, `/top`), what you move around in the inventory during the countdown is kept for exactly this kit (buttons Save loadout, Reset and Leave at the bottom left), "Loadouts" on the matchmaking page arranges every kit in the lobby, and admins change the content of a kit there for everyone (data file `Lobby_Kits`), health left is shown after a fight, leaving before the fight starts costs no rating, full weapon inventory in the lobby that stays there (off the island you get back what you had on before, or nothing), modes FFA, TDM, duel, ranked, facecheck, gungame, build; console `lobby.check` self-check. Admins join with admin off and switch it with the Admin button on the Play page. Kits per team and per player in private rooms (several guns = a random one per spawn, armour, helmet, ammo kind, syringes, bandages); teams start together and out of sight. In build rooms everyone flies with X and takes items over F1, no other admin commands. Console `lobby.kittest` checks kits, team starts and the F1 gate |
-| `plugins/RaidSim.cs` | Main only, needs `Lobby` and `BaseManager`: raid simulator on a build plot. Both teams place or build a base, then the timer or `/skip` (owner) starts the raid with empty inventories; building then costs material from the boxes, as in the game (sealing); whoever destroys the enemy's main tool cupboard wins. `/mls` (Raiders only) fires 12 MLRS rockets at the Defenders' main base, `/refill` restores registered contents, `/raid` opens the room page, "Raiders base" and "Defenders base" (room page) open your bases and give everything you place from then on to that team (cupboard, beds, doors, turrets), `/raid raid\|def` while looking at a tool cupboard says whose base it is (externals follow the nearest set cupboard; its team gets the cupboard, every door and turret and the beds, doors without a lock get a code lock), `/raid tcs` lists all cupboards with their side and `/raid tc 2 def` changes one, for the owner also during the raid, at the start everybody spawns at the own bed if there is one, every bed is for the whole team and "Bed cooldown" (room page) counts for each player and each bed on its own, without the range of the game, `/raid end`. "Always electricity" (room page) runs everything without a source; off (default), batteries stay full and everything else needs real wires, except computer stations and cameras. Every computer station knows the turrets and cameras of its team. Result page with K/D, headshots, explosives used and what was destroyed; console `raid.test` |
+| `plugins/RaidSim.cs` | Main only, needs `Lobby` and `BaseManager`: raid simulator on a build plot. Both teams place or build a base, then the timer or `/skip` (owner) starts the raid with empty inventories; building then costs material from the boxes, as in the game (sealing); whoever destroys the enemy's main tool cupboard wins. `/mls` (Raiders only) fires 12 MLRS rockets at the Defenders' main base, `/refill` restores registered contents, `/raid` opens the room page, "Raiders base" and "Defenders base" (room page) open your bases and give everything you place from then on to that team (cupboard, beds, doors, turrets), `/raid raid\|def` while looking at a tool cupboard says whose base it is (externals follow the nearest set cupboard; its team gets the cupboard, every door and turret and the beds, doors without a lock get a code lock), `/raid tcs` lists all cupboards with their side and `/raid tc 2 def` changes one, for the owner also during the raid, at the start everybody spawns at the own bed if there is one, every bed is for the whole team and "Bed cooldown" (room page) counts for each player and each bed on its own, without the range of the game, `/raid end`. "Always electricity" (room page) runs everything without a source, furnaces without wood; off (default), batteries stay full and everything else needs real wires, except computer stations and cameras. Every computer station knows the turrets and cameras of its team. Result page with K/D, headshots, explosives used and what was destroyed; console `raid.test` |
 | `plugins/Skins.cs` | `/skins` or the "Skins" button in the inventory: pick one of your own skins per item; saved, and worn by everything you get (kits, matches, crafting). Only skins the player owns, Facepunch's server rules forbid unlocking others; console `skins.check` |
 | `plugins/LobbyTargets.cs` | Main only: aim training in the lobby, 18 immortal armoured targets and 20 camouflaged runners, bots that peek from behind covers, panel with shots, accuracy and headshots of the last 5 minutes; console `lobbytargets.check`, `lobbytargets.test` |
 | `plugins/AimTrainer.cs` | Main only, shown only in the lobby (needs `Lobby`): once you shoot at a body (target, bot or player), a panel at the bottom right shows where your shots of the last 5 minutes landed on a body (dots, a heatmap from 61 shots), hit zones, the weapon's recoil path and your mouse path against the ideal pull-down; resets when you select another weapon. `/aim on\|off\|reset\|calib` (`calib`: spray 3x without moving the mouse to measure the weapon's real recoil); console `aimtrainer.test` (`aimtrainer.test png` also writes the pictures to the data folder) |
@@ -48,7 +50,8 @@ and a **main** server with a PvP and build lobby.
    set `rcon.password` and the map (`server.levelurl` or `server.seed` + `server.worldsize`).
 5. Give yourself admin in the server console: `ownerid <SteamID64> "name"`, then `server.writecfg`.
 
-The lobby map (`maps/lobby_v3.map`), shared bases (`bases/`) and arena data (`server-data/`) are included. Other server data, configs, logs and passwords stay out of this repository.
+Two lobby maps, shared bases (`bases/`) and arena data (`server-data/`) are included. `maps/lobby_v3.map` has 7 build islands with hills around them,
+`maps/lobby_v4.map` 20 square ones in rows (5 grass, 5 desert, 5 snow, 3 tundra, 2 jungle) with a boat building station each; its arena data is in `server-data/lobby_v4/`. Other server data, configs, logs and passwords stay out of this repository.
 
 ### Two servers: staging and main
 
@@ -62,7 +65,8 @@ too, or clients get `Wrong Connection Protocol`.
 #### The same lobby on another PC
 
 1. Install the server with `-beta public` and Carbon's `production_build` in `C:\RustServer\Main` (steps 1 and 2 above).
-2. `powershell -ExecutionPolicy Bypass -File tools/setup-lobby.ps1 -SteamId <SteamID64>` copies plugins, arena data and start script.
+2. `powershell -ExecutionPolicy Bypass -File tools/setup-lobby.ps1 -SteamId <SteamID64>` copies plugins, arena data and start script. The arena data fits the map in `StartServer.bat`
+   (a new server gets `lobby_v3`, with `-Map lobby_v4` the other one). To change the map: other `server.levelurl`, run the script again, restart, `lobbyworld.build`.
    The server and every player download the map from this repository by themselves. With such a public map link everybody
    who reaches the server gets in; `public.map off` does not close it.
 3. Start `StartServer.bat`, once `lobbyworld.build` with `rcon.ps1`, then `ownerid <SteamID64> "name"` and `server.writecfg`.
@@ -80,8 +84,9 @@ Only needed to change the landscape. Run the console commands with `rcon.ps1`; "
 2. Install the server and Carbon as described above and copy all files from `plugins/`. In the start script set
    `+server.seed 1337 +server.worldsize 4500`, start, then run `forge.world world_6000`.
 3. Replace seed and size with `+server.levelurl "file:///<root>/RustServer/maps_public/world_6000.map"`, restart, run
-   `forge.build world_islands` and right after it `forge.lobby lobby_v3`.
-4. Point `server.levelurl` to `lobby_v3.map`, restart, run `forge.verify` and `lobbyworld.build`.
+   `forge.build world_islands` and right after it `forge.lobby lobby_v4` (`forge.islands` only shows where the islands would go).
+   This makes the layout of `lobby_v4`; `lobby_v3` came from an older `MapForge.cs`.
+4. Point `server.levelurl` to `lobby_v4.map`, restart, run `forge.verify` and `lobbyworld.build`.
 5. Check with `lobby.check`, `lobbyworld.check` and `lobbytargets.check`. Join with `client.connect 127.0.0.1:28015`.
 
 After that only plugin changes need copying, no restart. Changes in `LobbyWorld.cs` show after another
@@ -89,15 +94,12 @@ After that only plugin changes need copying, no restart. Changes in `LobbyWorld.
 `world_6000.map` with a new map name. The lobby plugins (`MapForge`, `LobbyWorld`, `Lobby`, `LobbyTargets`, `AimTrainer`, `ReactionTrainer`) do not
 belong on the staging server.
 
-Container skin colours exist only on staging. Plugins must never use `customColour`, `SetCustomColour`,
-`GetShippingContainerBlockColourForPlayer`, `ColourLookup` or the 5-argument `ChangeGradeAndSkin` directly: use
-the reflection helpers `ColourOf`, `SetColour`, `PlayerColour`, `ChangeGrade` and `MemberOf` at the top of
-`AdminChatCommands.cs` and `BaseManager.cs`, otherwise the plugin no longer compiles on main. On main the colours
-are simply skipped.
+Container colours: a building block has one number (`BuildingBlock.colorId`), set with `SetColorId`. `AdminChatCommands.cs` and
+`BaseManager.cs` use it through `ColourOf`, `SetColour`, `PlayerColour` and `ChangeGrade` at the top of the file.
 
 ## Features (admins)
 
-Type `/help` in game for the full list, or `/help <topic>` (player, build, base, nature, server) for one part. Highlights:
+Type `/help` in game: a window with groups that fold out, admin groups only for admins; `/help <group>` opens one. Highlights:
 
 - `/creative` toggles all admin buffs (legit mode vs. creative)
 - `/noclip`, `/god`, `/heal`, `/unlockall`, `/time hh:mm`, `/save`
@@ -131,7 +133,7 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
   upkeep and raid estimate per player. Preferences persist in `UiKit_Prefs`. Install the matching versions of
   `UiKit.cs`, `BaseManager.cs` and `AdminChatCommands.cs` together. Check the `hud-build` and `build-settings`
   snapshots with `uikit.preview` and compare against `/base checklist` after adding, upgrading and removing parts.
-- The build menu covers the screen with dark tiles, tabs at the top: Build tools, Builds, Modules, Biomes, Environment, Phases, Checklist, Keybinds, Settings (`UiKit.ShowBuild`, theme `UiKit.Board`).
+- The build menu covers the screen with dark tiles, tabs at the top: Build tools, Plot, Builds, Modules, Biomes, Environment, Phases, Checklist, Keybinds, Settings (`UiKit.ShowBuild`, theme `UiKit.Board`).
   Its buttons run the chat commands (`menu.run`), so every command keeps its own checks; the answers show on top of the menu
 - Grade bar above the hotbar while you hold plan or hammer: grade and skin you build in. F = next grade, CTRL + F = last grade (console `grade.test`);
   the commands `grade.next`, `grade.prev` and `grade.skin` still work for binds in F1
@@ -170,11 +172,24 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - `/doors` opens every door, garage door and hatch of the base you look at (or stand in), `/doors close` closes them. Not in
   a running raid. RCON `doors.test`
 - `/clearground` removes every item and bag on the ground of your build island (elsewhere 100 m around you). RCON `ground.test`
-- `/undo` and `/redo` go through the last 8 states of your build island: one every 2 minutes with changes, and one before `/clear` and `/undo`. Contents of boxes are part of it.
+- `/undo` and `/redo` take back single steps, up to 100: what you placed (with its symmetric copies, automatic doors and the like) and what you removed; painting and new grades are not among them.
+  `/clear`, loading a base, height and recenter are one step each. Behind them stand the last 8 states of your build island: one every 2 minutes with changes, and one before `/clear` and `/undo`. Contents of boxes are part of it.
 - `/clear` removes all buildings of your build island at once, `/undo` brings them back. Away from the islands there is no undo, there it asks for `/confirm`. RCON `clear.test`
   `/clear buildings [radius]` takes every building (blocks plus attached doors, TCs, boxes) within the radius in
   foundations (default 80 = 240 m). `/clear buildings <kind> [radius]` only one kind: `walls` (with doorways, windows, half and
   low walls), `floors`, `foundations`, `doors` or `deployables` (everything that is neither a building block nor a door)
+- `/bgradeall <1-4|grade|skin>` or "Apply to entire plot": every part on your plot, whoever built it, becomes this grade or skin
+- Every ingredient of every recipe lies in hidden slots of a builder's inventory, so the craft menu shows everything as craftable (console `craftstock.test`)
+- Build tools → all doors, hatches and windows of the game to pick from for the automatic ones, also triangle hatches and an embrasure in front of a window;
+  doors can be put in open and hatches with a lock (console `autofit.test`)
+- Electricity per kind (lamps, turrets, ...), furnaces burn without wood, the gun and ammo for all turrets on the plot at once
+- Build islands (console `lobby.plottest`): each belongs to one player. Nobody else gets in, there is an invisible wall around it; your team may come in if you switch
+  "Private plot" off. Leaving saves everything that stands there and empties the island, the next island brings it back (flat islands; what stands
+  on a godrock island comes back only there). `/home` = back to your plot. After an update from an older version whoever built most on an island is its owner
+- Tab "Plot": private plot, stability off (nothing falls), TC range, isolate (you see no other island), hide yours, a copy every 5 minutes, save, load, recenter,
+  height (`/height`, `/hoehe`), clear; and your own switches: noclip, god mode, cost panel, no overlays, always plan and hammer, empty the inventory
+- Cost panel (tab Plot or Settings, instead of the build HUD): cost of blocks, twig and deployables, upkeep, and a raid counter for every explosive you use, on wish in sulfur and charcoal
+- The order of your belt is remembered: sort one kit and the same kinds of things lie there in every other kit
 - `/spawn mini` (`/spawn list` shows all): a vehicle in front of you on your build island, with fuel and engine parts, also through the F1 list or `spawn minicopter`
   in the console; at most 10 per player, `/spawn clear` removes yours, and they go when you leave the island. RCON `vehicle.test`
 - `/clear except`: hit foundations with the hammer to keep them (green box and "KEEP", hit again to unselect),
@@ -243,6 +258,12 @@ Saving by hand:
 5. `/build quicksave [name]` saves the base you stand in at once, with everything in boxes, lockers and turrets.
    `/build register` remembers the current contents; loading the base or `/refill` puts them back.
    Console `base.contenttest` checks this.
+
+Save window (Builds → Save build): title, tags, description, over an old one or as a new one, and published or not. Published bases
+are in the base browser (`/base browser`) for everybody on this server, filtered by tag; a copy leaves out skins and DLC parts that you do not own. RCON `base.browsertest`.
+
+On your own island a base from the menu is loaded at once, in place of what stands there; that is saved before. Loaded parts
+stand until somebody takes the base apart. RCON `base.stabilitytest`.
 
 The same base on several servers: `/base share <name>` writes it to `carbon/data/BaseManager_Shared/`, then
 `powershell -ExecutionPolicy Bypass -File tools/sync-bases.ps1` on that PC copies it to `bases/`, commits and pushes.
