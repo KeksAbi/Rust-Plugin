@@ -13,7 +13,7 @@ namespace Oxide.Plugins
 {
     // The one place that knows how menus look and how they reach the client. Other plugins start with "// Requires: UiKit"
     // and draw with Ui; positions are in units of a 1280 x 720 screen, measured from the top left corner of the parent.
-    [Info("UiKit", "Alex", "1.2.0")]
+    [Info("UiKit", "Alex", "1.3.0")]
     [Description("Design tokens, components, menu window, side panels and notifications for all server menus")]
     public class UiKit : RustPlugin
     {
@@ -494,7 +494,7 @@ namespace Oxide.Plugins
             bool fresh = s.Page == null, opening = fresh || s.Board != board, turning = !opening && s.Page != page;
             ui.Entering = opening || turning;
             ui.ScrollWas = ui.Entering ? null : s.Scroll;
-            if (opening) Frame(ui, fresh);
+            if (opening) Frame(ui, fresh, player);
             if (opening || s.Nav != nav) { if (board) BoardNav(ui, page, nav.EndsWith("+"), !opening); else DrawNav(ui, nav, !opening); }
             ui.Add(PageBox, Window, Ui.Group(turning && ui.Motion ? PageTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + (board ? Ui.Rect(0f, BoardNavH, BoardW, BoardPage) : Ui.Rect(0f, NavH, WindowW, WindowH - NavH)), turning && ui.Motion ? 0.08f : 0f, opening ? null : PageBox);
             if (board)
@@ -519,13 +519,13 @@ namespace Oxide.Plugins
             Send(player, ui.Json);
         }
 
-        private static void Frame(Ui ui, bool cursor)
+        private static void Frame(Ui ui, bool cursor, BasePlayer player)
         {
             if (cursor) ui.Add(Cursor, "Overlay", "{\"type\":\"NeedsCursor\"},{\"type\":\"RectTransform\",\"anchormin\":\"0 0\",\"anchormax\":\"0 0\",\"offsetmin\":\"0 0\",\"offsetmax\":\"0 0\"}", 0f, Cursor);
             ui.Add(Menu, "Overlay", Ui.Group(ui.Motion ? OpenTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\"}" + Ui.Full, ui.Motion ? CloseTime : 0f, Menu);
             int w = ui.T.Square ? BoardW : WindowW, h = ui.T.Square ? BoardH : WindowH;
             ui.Add(Window, Menu, "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\"},{\"type\":\"RectTransform\",\"anchormin\":\"0.5 0.5\",\"anchormax\":\"0.5 0.5\",\"offsetmin\":\"" + -w / 2 + " " + -h / 2 + "\",\"offsetmax\":\"" + w / 2 + " " + h / 2 + "\"}");
-            if (ui.T.Square) { BoardKeys(ui); return; }
+            if (ui.T.Square) { BoardKeys(ui, KeysOf?.Invoke(player)); return; }
             // the blur is the first thing drawn: anything below it would cost an extra canvas. It is dark itself, a white one covers the game in grey
             ui.Add("kit.glass", Window, Ui.Rounded(28, White) + ",{\"type\":\"UnityEngine.UI.Mask\",\"showMaskGraphic\":false}" + Ui.Full);
             ui.Add("kit.blur", "kit.glass", "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0.07 0.08 0.1 0.75\",\"material\":\"" + Blur + "\",\"blocksRaycast\":false}" + Ui.Full);
@@ -558,8 +558,9 @@ namespace Oxide.Plugins
 
         private static readonly string[][] BoardTabs =
         {
-            new[] { "tools", "Build tools", "wrench" }, new[] { "bases", "Builds", "box" }, new[] { "phases", "Phases", "layers" },
-            new[] { "checklist", "Checklist", "circle-check" }, new[] { "base.settings", "Settings", "settings" }
+            new[] { "tools", "Build tools", "wrench" }, new[] { "bases", "Builds", "box" }, new[] { "modules", "Modules", "hexagon" }, new[] { "biomes", "Biomes", "map" },
+            new[] { "environment", "Environment", "sun" }, new[] { "phases", "Phases", "layers" }, new[] { "checklist", "Checklist", "circle-check" },
+            new[] { "keybinds", "Keybinds", "mouse" }, new[] { "base.settings", "Settings", "settings" }
         };
 
         private static void BoardNav(Ui ui, string page, bool all, bool replace)
@@ -568,38 +569,50 @@ namespace Oxide.Plugins
             ui.Outline(NavBar, 0f, 0f, BoardW, 46f, Board.Edge, 0);
             ui.Icon(NavBar, "hammer", 14f, 12f, 22f, Orange);
             string brand = Plain(Brand).ToUpperInvariant();
-            ui.Text(NavBar, 46f, 0f, 180f, 46f, brand.Length > 18 ? brand.Substring(0, 18) : brand, 18, White, TextAnchor.MiddleLeft, Strong);
-            float x = 238f;
+            ui.Text(NavBar, 44f, 0f, 120f, 46f, brand.Length > 14 ? brand.Substring(0, 14) : brand, 14, White, TextAnchor.MiddleLeft, Strong);
+            float x = 170f;
             foreach (var tab in BoardTabs)
             {
                 bool on = tab[0] == page;
                 if (!on && !all) continue;
                 string label = tab[1].ToUpperInvariant();
-                float w = Ui.Width(label, 14) * 0.86f + 50f;
+                float w = Ui.Width(label, 13) * 0.86f + 37f;
                 string t = on ? ui.Panel(NavBar, x, 7f, w, 32f, White) : ui.Tap(NavBar, x, 7f, w, 32f, "base.ui tab " + tab[0], Board.Fill, Board.FillHover, Board.FillPressed, 0);
                 string ink = on ? Hex("#111113") : Board.Muted;
-                ui.Icon(t, tab[2], 12f, 8f, 16f, ink);
-                ui.Text(t, 35f, 0f, w - 36f, 32f, label, 14, ink, TextAnchor.MiddleLeft, Strong);
+                ui.Icon(t, tab[2], 8f, 9f, 14f, ink);
+                ui.Text(t, 27f, 0f, w - 28f, 32f, label, 13, ink, TextAnchor.MiddleLeft, Strong);
                 x += w + 4f;
             }
-            if (Navigation.Length > 0) ui.Secondary(NavBar, BoardW - 147f, 7f, 100f, 32f, "MAIN MENU", "lobby.ui tab build", null, 12);
+            if (Navigation.Length > 0) ui.Secondary(NavBar, BoardW - 111f, 7f, 66f, 32f, "LOBBY", "lobby.ui tab build", null, 12);
             ui.Secondary(NavBar, BoardW - 39f, 7f, 32f, 32f, null, "uikit.close", "x", 14);
         }
 
-        private static void BoardKeys(Ui ui)
+        // BuildKeys fills this in: the player's own keys for the bar at the bottom, { key, what it does }
+        public static Func<BasePlayer, string[][]> KeysOf;
+
+        // the keys changed while the menu is open
+        public static void RefreshKeys(BasePlayer player)
+        {
+            Session s;
+            if (!_sessions.TryGetValue(player.userID, out s) || s.Page == null || !s.Board) return;
+            var ui = new Ui(PageBox, Board, false);
+            BoardKeys(ui, KeysOf?.Invoke(player), true);
+            Send(player, ui.Json);
+        }
+
+        private static void BoardKeys(Ui ui, string[][] keys, bool replace = false)
         {
             const float h = 34f;
-            string bar = ui.Panel(Window, 0f, BoardH - h, BoardW, h, Board.Window);
+            string bar = ui.Add("kit.keys", Window, Ui.Rounded(0, Board.Window) + Ui.Rect(0f, BoardH - h, BoardW, h), 0f, replace ? "kit.keys" : null);
             ui.Outline(bar, 0f, 0f, BoardW, h, Board.Edge, 0);
             float x = 10f;
-            foreach (var key in new[] { new[] { "MIDDLE MOUSE", "Open and close, hammer or plan in hand" }, new[] { "HAMMER + R", "Remove" }, new[] { "HAMMER + CTRL + E", "Honeycomb" } })
+            foreach (var key in keys ?? new[] { new[] { "MIDDLE MOUSE", "Open and close" } })
             {
                 float w = Ui.Width(key[0], 12) * 0.86f + 14f;
                 ui.Text(ui.Panel(bar, x, 8f, w, 18f, White), 0f, 0f, w, 18f, key[0], 12, Hex("#111113"), TextAnchor.MiddleCenter, Strong);
                 ui.Text(bar, x + w + 8f, 0f, 300f, h, key[1], 12, Board.Muted, TextAnchor.MiddleLeft, Strong);
                 x += w + 8f + Ui.Width(key[1], 12) * 0.9f + 24f;
             }
-            ui.Text(bar, BoardW - 470f, 0f, 460f, h, "Grade on the arrow keys, once in F1:  bind rightarrow grade.next  ·  bind leftarrow grade.prev", 11, Board.Muted, TextAnchor.MiddleRight);
         }
 
         // what a plugin answers in the chat while the build menu covers it

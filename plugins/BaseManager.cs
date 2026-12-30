@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Base Manager", "Alex", "2.2.0")]
+    [Info("Base Manager", "Alex", "2.3.0")]
     [Description("Save whole bases in phases (tracked build order), load them anywhere with a preview and an animated build, raid cost calculator")]
     public class BaseManager : RustPlugin
     {
@@ -68,7 +68,7 @@ namespace Oxide.Plugins
         private const uint ColourNew = 2, ColourPhase = 13, ColourUp = 1, ColourWarn = 11, ColourOld = 0; // palette: green, yellow, blue, red; 0 = plain grey sheet metal
         private const float MatchDistance = 0.2f;     // a world entity is the saved one when it stands this close
 
-        [PluginReference] private Plugin Lobby, RaidSim, AdminChatCommands;
+        [PluginReference] private Plugin Lobby, RaidSim, AdminChatCommands, SkyControl, BuildKeys;
 
         private int _groundMask;
         private int _constructionMask;
@@ -206,6 +206,7 @@ namespace Oxide.Plugins
             _noBuildMask = Rust.Layers.Mask.Prevent_Building;
             _bases = ReadSafe<Dictionary<ulong, List<BaseSave>>>(Name) ?? new Dictionary<ulong, List<BaseSave>>();
             _backups = ReadSafe<Dictionary<ulong, List<BaseSave>>>(BackupFile) ?? new Dictionary<ulong, List<BaseSave>>();
+            _modules = ReadSafe<Dictionary<ulong, List<Module>>>(ModuleFile) ?? _modules;
             try { _photos = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, string>>(Name + "_photos"); }
             catch (Exception e) { PrintWarning("Could not read photos: " + e.Message); }
             if (_photos == null) _photos = new Dictionary<string, string>();
@@ -228,6 +229,7 @@ namespace Oxide.Plugins
             timer.Every(0.5f, ZoneTick);
             timer.Every(AutosaveEvery, Autosave);
             timer.Every(1f, BuildHudTick);
+            timer.Every(ModuleTick, ModuleTickAll);
         }
 
         private void Unload()
@@ -245,6 +247,7 @@ namespace Oxide.Plugins
             {
                 HideBuildHud(player);
                 UiKit.Hide(player, HudUi);
+                UiKit.Hide(player, ModuleUi);
                 UiKit.Hide(player, MenuUi);
                 UiKit.Hide(player, BuildUi);
                 UiKit.Hide(player, AreaUi);
@@ -402,6 +405,7 @@ namespace Oxide.Plugins
             Job job;
             if (_jobs.TryGetValue(player.userID, out job) && job.Room == 0) { job.XRay = false; XRay(job); } // nothing stays left out; raid rooms: JobTickAll
             _previews.Remove(player.userID);
+            _moduleStates.Remove(player.userID);
             _ui.Remove(player.userID);
             EndZones(player.userID);
         }
@@ -5123,7 +5127,7 @@ namespace Oxide.Plugins
         private static void CloseMain(BasePlayer player)
         {
             string page = UiKit.PageOf(player);
-            if (page == BasesPage || page == PhasesPage || page == BuildSettingsPage || page == "checklist") UiKit.Close(player);
+            if (page == BasesPage || page == PhasesPage || page == BuildSettingsPage || page == ModulesPage || page == "checklist") UiKit.Close(player);
         }
 
         private void DrawDetails(UiKit.Ui ui, BasePlayer player, List<BaseSave> list, UiState state)
@@ -5326,6 +5330,7 @@ namespace Oxide.Plugins
             _views.Remove(job);
             var player = BasePlayer.FindByID(job.Player);
             if (player != null && UiKit.PageOf(player) == BasesPage && !UiOf(player).More && (_views.Count == 0 || _views.Count % 4 == 0)) DrawMain(player);
+            if (player != null && UiKit.PageOf(player) == ModulesPage && _views.Count % 4 == 0) OpenModules(player);
             if (_views.Count > 0) StartView();
         });
 
@@ -5698,6 +5703,10 @@ namespace Oxide.Plugins
                     else if (action == "phases") OpenPhases(player);
                     else if (action == "checklist") OpenChecklist(player);
                     else if (action == "tools") AdminChatCommands?.Call("ShowMenu", player);
+                    else if (action == ModulesPage) OpenModules(player);
+                    else if (action == "biomes") Lobby?.Call("OpenBiomes", player);
+                    else if (action == "environment") SkyControl?.Call("OpenSky", player);
+                    else if (action == "keybinds") BuildKeys?.Call("OpenKeys", player);
                     else OpenMain(player, SessionOf(player)?.Base.Name);
                     break;
                 case "phase": PhaseAction(player, action, arg); break;
@@ -5710,6 +5719,7 @@ namespace Oxide.Plugins
                     DrawMain(player);
                     break;
                 case "main": MainAction(player, action, arg); break;
+                case "module": ModuleAction(player, action, arg); break;
             }
         }
 
@@ -5967,7 +5977,7 @@ namespace Oxide.Plugins
 
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
-            if (input == null) return;
+            if (input == null || ModuleInput(player, input)) return;
             bool fire = input.WasJustPressed(BUTTON.FIRE_PRIMARY);
             bool middle = input.WasJustPressed(BUTTON.FIRE_THIRD);
             if (!fire && !middle) return;
@@ -6754,6 +6764,949 @@ namespace Oxide.Plugins
             return float.TryParse(arg.GetString(index, "0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) ? v : 0f;
         }
 
+        // ---------- modules: a room built on its own, saved without a tool cupboard and set into any base ----------
+
+        private const string ModulesPage = "modules", ModuleFile = "BaseManager_Modules", ModuleUi = "base.module", ModulePrefix = "Module: ";
+        private const int ModuleMax = 400;            // parts
+        private const float ModuleReach = 30f, ModuleTick = 0.25f;
+
+        private class Module { public string Code; public string Kind = "other"; public BaseSave Save; }
+
+        private class ModuleState
+        {
+            public string Filter = "all", Code;       // the open tab, the chosen module
+            public bool ConfirmDelete, Capture;       // Capture: the next left click saves what he looks at
+            public bool Beside;                       // next to the edge he looks at instead of on the tile
+            public int Turn, Tile;
+            public string Key, Hud;                   // what the preview was made for, what the line on the screen says
+            public float NextDraw;
+            public Spot At;
+            public List<BaseEntity> Last;             // what the last placing made
+        }
+
+        // where a module would go, and what of it
+        private class Spot
+        {
+            public Vector3 O;
+            public float Yaw;
+            public BuildingBlock On;                  // its building takes the module in, null = stands alone
+            public HashSet<int> Skip = new HashSet<int>();                          // already there
+            public Dictionary<int, string> Swap = new Dictionary<int, string>();    // foundation without ground -> floor
+            public HashSet<int> Bad = new HashSet<int>();
+            public string Why, How;
+        }
+
+        private static readonly string[][] ModuleKinds =
+        {
+            new[] { "all", "ALL" }, new[] { "tc", "TC" }, new[] { "loot", "LOOT ROOM" }, new[] { "bunker", "BUNKER" }, new[] { "shell", "SHELL" }, new[] { "external", "EXTERNAL" }, new[] { "other", "OTHER" }
+        };
+
+        private Dictionary<ulong, List<Module>> _modules = new Dictionary<ulong, List<Module>>();
+        private readonly Dictionary<ulong, ModuleState> _moduleStates = new Dictionary<ulong, ModuleState>();
+
+        private List<Module> ModulesOf(ulong id)
+        {
+            List<Module> list;
+            if (!_modules.TryGetValue(id, out list)) _modules[id] = list = new List<Module>();
+            return list;
+        }
+
+        private ModuleState ModuleStateOf(BasePlayer player)
+        {
+            ModuleState s;
+            if (!_moduleStates.TryGetValue(player.userID, out s)) _moduleStates[player.userID] = s = new ModuleState();
+            return s;
+        }
+
+        private bool CanModule(BasePlayer player) => CanUse(player) && RoomOf(player.userID) == 0;
+
+        private void OpenModules(BasePlayer player)
+        {
+            if (!CanModule(player)) { UiKit.Toast(player, "Modules work on build islands", "triangle-alert", UiKit.Warn); return; }
+            ShowModules(player, ModulesOf(player.userID), ModuleStateOf(player));
+        }
+
+        private void ShowModules(BasePlayer player, List<Module> list, ModuleState s) =>
+            UiKit.ShowBuild(player, ModulesPage, false, true, ui => DrawModules(ui, player, list, s));
+
+        private void DrawModules(UiKit.Ui ui, BasePlayer player, List<Module> all, ModuleState s)
+        {
+            string bar = ui.Panel(ui.Root, 0, 0, UiKit.BoardW, 40, ui.T.Window);
+            ui.Outline(bar, 0, 0, UiKit.BoardW, 40, ui.T.Edge, 0);
+            float at = 7f;
+            foreach (var kind in ModuleKinds)
+            {
+                bool on = s.Filter == kind[0];
+                float w = UiKit.Ui.Width(kind[1], 13) * 0.86f + 22f;
+                string t = on ? ui.Panel(bar, at, 6, w, 28, UiKit.White) : ui.Tap(bar, at, 6, w, 28, "base.ui module filter " + kind[0], ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 0);
+                ui.Text(t, 0, 0, w, 28, kind[1], 13, on ? UiKit.Hex("#111113") : ui.T.Muted, TextAnchor.MiddleCenter, UiKit.Strong);
+                at += w + 4f;
+            }
+            ui.Text(bar, 700, 6, 140, 28, "ADD WITH A CODE", 13, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
+            ui.Field(bar, 850, 6, 170, 28, "", "base.ui module code", 8);
+            ui.Secondary(bar, 1033, 6, 160, 28, "CREATE MODULE", "base.ui module create", "plus", 13);
+
+            var list = all.Where(m => s.Filter == "all" || m.Kind == s.Filter).OrderByDescending(m => SavedAt(m.Save), StringComparer.Ordinal).ToList();
+            if (list.Count == 0)
+            {
+                ui.Text(ui.Root, 0, 216, 880, 32, all.Count == 0 ? "NO MODULES YET" : "NONE OF THIS KIND", 22, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+                ui.Text(ui.Root, 0, 250, 880, 24, "Build a room once, save it with Create module, and place it in any base you make.", 14, ui.T.Text, TextAnchor.MiddleCenter);
+            }
+            else
+            {
+                const float w4 = 212f, pic = w4 / ViewShare, h = pic + 48f;
+                string grid = ui.Scroll(0, 48, 882, UiKit.BoardPage - 48, (list.Count + 3) / 4 * (h + 8f) - 8f);
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var m = list[i];
+                    bool on = m.Code == s.Code;
+                    string tile = ui.Tap(grid, i % 4 * (w4 + 8f), i / 4 * (h + 8f), w4, h, "base.ui module select " + m.Code, ui.T.Quiet, ui.T.CardHover, ui.T.CardPressed, 0);
+                    ModulePicture(ui, tile, player, m.Save, w4, 0);
+                    ui.Text(tile, 10, pic + 5, 134, 20, m.Save.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                    ui.Text(tile, 140, pic + 5, 62, 20, PartsOf(m.Save).ToString("N0"), 14, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+                    ui.Text(tile, 10, pic + 24, 134, 16, KindName(m.Kind), 11, ui.T.Muted);
+                    ui.Text(tile, 140, pic + 24, 62, 16, "entities", 11, ui.T.Muted, TextAnchor.MiddleRight);
+                    ui.Outline(tile, 0, 0, w4, h, on ? ui.T.Accent : ui.T.Edge, 0, on ? 2 : 1);
+                }
+            }
+
+            const float w0 = 310f;
+            var sel = all.FirstOrDefault(m => m.Code == s.Code);
+            if (sel == null)
+            {
+                string how = ui.Strip(ui.Root, UiKit.BoardW - w0, 48, w0, 268, "How it works");
+                string[][] steps =
+                {
+                    new[] { "Build the part on its own", "On foundations, no tool cupboard needed." },
+                    new[] { "Click Create module", "Look at the part and left click. Boxes keep what is in them." },
+                    new[] { "Place it anywhere", "On a foundation or floor, beside one, or free on the ground." },
+                    new[] { "Turn it until it fits", "R turns, E takes another tile, right click: on, beside or free." }
+                };
+                for (int i = 0; i < steps.Length; i++)
+                {
+                    ui.Text(how, 12, 36 + i * 56, 18, 20, (i + 1).ToString(), 15, ui.T.Accent, TextAnchor.MiddleLeft, UiKit.Strong);
+                    ui.Text(how, 34, 36 + i * 56, w0 - 44, 20, steps[i][0], 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                    ui.Text(how, 34, 56 + i * 56, w0 - 44, 30, steps[i][1], 12, ui.T.Muted, TextAnchor.UpperLeft);
+                }
+                if (s.Last != null) ui.Danger(ui.Root, UiKit.BoardW - w0, 324, w0, 32, "UNDO LAST PLACEMENT", "base.ui module undo", "rotate-ccw");
+                return;
+            }
+
+            float ph = w0 / ViewShare, y = 28 + ph;
+            string card = ui.Panel(ui.Root, UiKit.BoardW - w0, 48, w0, UiKit.BoardPage - 48, ui.T.Window);
+            ModulePicture(ui, card, player, sel.Save, w0, 28);
+            ui.Text(ui.Panel(card, 0, 0, 212, 28, ui.T.Accent), 10, 0, 198, 28, sel.Save.Name, 15, UiKit.Hex("#160A02"), TextAnchor.MiddleLeft, UiKit.Strong);
+            ui.Text(card, 214, 0, 88, 28, PartsOf(sel.Save).ToString("N0") + " entities", 12, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+            ui.Danger(card, w0 - 38, y - 36, 28, 28, null, "base.ui module delete", "trash-2", 12);
+            ui.Field(card, 12, y + 8, 180, 28, sel.Save.Name, "base.ui module rename", 24);
+            ui.Text(card, 198, y + 8, 100, 28, "Code <color=#FF6B12>" + sel.Code + "</color>", 13, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
+            for (int i = 1; i < ModuleKinds.Length; i++)
+            {
+                string cell = ui.Pick(card, 12 + (i - 1) % 3 * 96f, y + 44 + (i - 1) / 3 * 28, 93, 25, sel.Kind == ModuleKinds[i][0], "base.ui module kind " + ModuleKinds[i][0]);
+                ui.Text(cell, 0, 0, 93, 25, ModuleKinds[i][1], 11, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+            }
+            y += 106;
+            ui.Outline(card, 0, 0, w0, UiKit.BoardPage - 48, ui.T.Edge, 0);
+            if (s.ConfirmDelete)
+            {
+                ui.Text(card, 12, y, w0 - 24, 24, "Delete \"" + sel.Save.Name + "\" for good?", 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Primary(card, 12, y + 30, 140, 32, "DELETE", "base.ui module deleteyes", UiKit.Pvp);
+                ui.Secondary(card, 158, y + 30, 140, 32, "KEEP", "base.ui module deleteno");
+                return;
+            }
+            ui.Primary(card, 12, y, w0 - 24, 38, "PLACE MODULE", "base.ui module place", ui.T.Accent, null, 17);
+            ui.Secondary(card, 12, y + 44, w0 - 24, 28, "UNDO LAST PLACEMENT", s.Last != null ? "base.ui module undo" : null, "rotate-ccw", 12);
+        }
+
+        // no photos here: those belong to bases, by name
+        private void ModulePicture(UiKit.Ui ui, string card, BasePlayer player, BaseSave b, float w, float y)
+        {
+            float h = w / ViewShare;
+            uint crc = ViewCrc(player, b);
+            if (crc != 0) ui.Photo(card, crc, 0, y, w, h, 0);
+            else ui.Icon(ui.Panel(card, 0, y, w, h, ui.T.Card), "box", w / 2f - 14, h / 2f - 14, 28, ui.T.Faint);
+        }
+
+        private static string KindName(string kind) => kind == "tc" ? "TC" : ModuleKinds.Where(k => k[0] == kind).Select(k => k[1].Substring(0, 1) + k[1].Substring(1).ToLowerInvariant()).FirstOrDefault() ?? "Other";
+
+        private void ModuleAction(BasePlayer player, string action, ConsoleSystem.Arg arg)
+        {
+            if (!CanModule(player)) return;
+            var s = ModuleStateOf(player);
+            var list = ModulesOf(player.userID);
+            var m = list.FirstOrDefault(x => x.Code == s.Code);
+            s.ConfirmDelete = action == "delete";
+            switch (action)
+            {
+                case "filter": s.Filter = arg.GetString(2, "all"); break;
+                case "select": s.Code = s.Code == arg.GetString(2, "") ? null : arg.GetString(2, ""); break;
+                case "kind": if (m != null && ModuleKinds.Any(k => k[0] == arg.GetString(2, ""))) { m.Kind = arg.GetString(2, ""); WriteSafe(ModuleFile, _modules); } break;
+                case "rename":
+                {
+                    string name = CleanName(Typed(arg, 2));
+                    if (m == null || name == m.Save.Name) return;
+                    if (!ValidName(name) || list.Any(x => x.Save.Name == name)) { UiKit.Toast(player, "Type another name", "triangle-alert", UiKit.Warn); break; }
+                    m.Save.Name = name;
+                    InvalidateCaches(m.Save);
+                    WriteSafe(ModuleFile, _modules);
+                    break;
+                }
+                case "code":
+                {
+                    string code = Typed(arg, 2).Trim().ToUpperInvariant();
+                    if (code == "") return;
+                    var found = _modules.Values.SelectMany(x => x).FirstOrDefault(x => x.Code == code);
+                    if (found == null) { UiKit.Toast(player, "No module with this code on the server", "triangle-alert", UiKit.Warn); break; }
+                    if (!list.Contains(found))
+                    {
+                        found = new Module { Kind = found.Kind, Save = Clone(found.Save) };
+                        AddModule(player.userID, found);
+                    }
+                    s.Code = found.Code;
+                    break;
+                }
+                case "create":
+                    s.Capture = true;
+                    UiKit.Close(player);
+                    ModuleHud(player, s, "<b>Create module</b>   Look at the part you built and <b>LEFT CLICK</b>.   RIGHT CLICK stops.");
+                    return;
+                case "place":
+                    if (m != null) GiveModule(player, m, s);
+                    return;
+                case "undo": UndoModule(player, s); break;
+                case "deleteyes":
+                    if (m != null) { list.Remove(m); InvalidateCaches(m.Save); WriteSafe(ModuleFile, _modules); }
+                    s.Code = null;
+                    break;
+            }
+            OpenModules(player);
+        }
+
+        private void AddModule(ulong owner, Module m)
+        {
+            do
+            {
+                m.Code = "";
+                while (m.Code.Length < 5) m.Code += "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[UnityEngine.Random.Range(0, 32)];
+            } while (_modules.Values.Any(l => l.Any(x => x.Code == m.Code)));
+            var list = ModulesOf(owner);
+            string name = m.Save.Name;
+            for (int n = 2; list.Any(x => x.Save.Name == m.Save.Name); n++) m.Save.Name = name + "-" + n;
+            list.Add(m);
+            WriteSafe(ModuleFile, _modules);
+        }
+
+        // ---------- saving one ----------
+
+        private void CaptureModule(BasePlayer player, ModuleState s)
+        {
+            RaycastHit hit;
+            var aimed = Physics.Raycast(player.eyes.HeadRay(), out hit, ModuleReach, LayerMask.GetMask("Construction", "Deployed"), QueryTriggerInteraction.Ignore) ? hit.GetEntity() as DecayEntity : null;
+            var building = aimed?.GetBuilding();
+            if (building == null || !building.HasBuildingBlocks()) { UiKit.Toast(player, "Look at a building part", "triangle-alert", UiKit.Warn); return; }
+            string error;
+            var m = MakeModule(player, building, TeamOf(player.userID), out error);
+            if (m == null) { UiKit.Toast(player, error, "triangle-alert", UiKit.Warn); return; }
+            s.Capture = false;
+            ModuleHud(player, s, null);
+            AddModule(player.userID, m);
+            s.Code = m.Code;
+            s.Filter = "all";
+            OpenModules(player);
+            UiKit.Toast(player, "Module saved: " + PartsOf(m.Save) + " parts", "circle-check", UiKit.Success);
+        }
+
+        private Module MakeModule(BasePlayer player, BuildingManager.Building building, HashSet<ulong> owners, out string error)
+        {
+            error = null;
+            var parts = new HashSet<BaseEntity>();
+            foreach (var e in building.buildingBlocks) if (Savable(e)) parts.Add(e);
+            foreach (var e in building.decayEntities) if (Savable(e)) parts.Add(e);
+            if (parts.Count > ModuleMax) { error = "More than " + ModuleMax + " parts. Build the module on its own, apart from the base"; return null; }
+            var feet = parts.Where(e => IsFoundation(e as BuildingBlock)).ToList();
+            if (feet.Count == 0) { error = "A module needs at least one foundation"; return null; }
+            // what belongs to no building: high walls, barricades, a refinery
+            var near = new List<BaseEntity>();
+            foreach (var foot in feet)
+            {
+                near.Clear();
+                Vis.Entities(foot.transform.position, 4.5f, near);
+                foreach (var e in near)
+                {
+                    if (parts.Contains(e) || !owners.Contains(e.OwnerID) || e.GetParentEntity() != null || !Savable(e)) continue;
+                    var other = (e as DecayEntity)?.GetBuilding();
+                    if (other == null || !other.HasBuildingBlocks()) parts.Add(e);
+                }
+            }
+            var b = new BaseSave { Name = "module", Quick = true };
+            try
+            {
+                if (SavePhase(player, new Session { Base = b, Only = parts, Backup = true }, "Module", true, true, true) != Saved.Done) { error = "Nothing was saved"; return null; }
+            }
+            catch (Exception e) { PrintWarning("Module not saved: " + e); error = "Nothing was saved"; return null; }
+            b.Phases[0].Open = false;
+            int boxes = parts.Count(e => e is BoxStorage || e is Locker);
+            string kind = parts.Any(e => e is BuildingPrivlidge) ? "tc" : boxes >= 2 ? "loot" : parts.All(e => e is BuildingBlock || e is Door || e is BaseLock) ? "shell" : "other";
+            return new Module { Kind = kind, Save = b };
+        }
+
+        // ---------- where it goes ----------
+
+        private void GiveModule(BasePlayer player, Module m, ModuleState s)
+        {
+            var item = ItemManager.CreateByName(ToolItem, 1);
+            if (item == null) return;
+            item.name = ModulePrefix + m.Save.Name + "  " + m.Code;
+            item.MarkDirty();
+            foreach (var old in player.inventory.containerMain.itemList.Concat(player.inventory.containerBelt.itemList).Where(IsModuleTool).ToList()) { old.RemoveFromContainer(); old.Remove(); }
+            if (!item.MoveToContainer(player.inventory.containerBelt)) player.GiveItem(item);
+            s.Capture = false;
+            s.Turn = s.Tile = 0;
+            s.Key = null;
+            UiKit.Close(player);
+            SendReply(player, "Module '" + m.Save.Name + "' is in your hotbar. Take it in your hand and look at a foundation, a floor or the ground.");
+        }
+
+        private static bool IsModuleTool(Item item) => item != null && item.info.shortname == ToolItem && item.name != null && item.name.StartsWith(ModulePrefix);
+
+        private Module HeldModule(BasePlayer player)
+        {
+            var item = player.GetActiveItem();
+            if (!IsModuleTool(item)) return null;
+            string code = item.name.Substring(item.name.LastIndexOf(' ') + 1);
+            return ModulesOf(player.userID).FirstOrDefault(m => m.Code == code);
+        }
+
+        // true: the click belongs to a module
+        private bool ModuleInput(BasePlayer player, InputState input)
+        {
+            ModuleState s;
+            _moduleStates.TryGetValue(player.userID, out s);
+            bool left = input.WasJustPressed(BUTTON.FIRE_PRIMARY), right = input.WasJustPressed(BUTTON.FIRE_SECONDARY);
+            if (s != null && s.Capture)
+            {
+                if (!left && !right || UiKit.PageOf(player) != null) return false;
+                if (left && CanModule(player)) CaptureModule(player, s);
+                else { s.Capture = false; ModuleHud(player, s, null); }
+                return true;
+            }
+            bool turn = input.WasJustPressed(BUTTON.RELOAD), next = input.WasJustPressed(BUTTON.USE), middle = input.WasJustPressed(BUTTON.FIRE_THIRD);
+            if (!left && !right && !turn && !next && !middle || !IsModuleTool(player.GetActiveItem())) return false;
+            var m = HeldModule(player);
+            if (m == null || !CanModule(player) || UiKit.PageOf(player) != null) return true;
+            s = ModuleStateOf(player);
+            if (middle) { OpenModules(player); return true; }
+            if (left) { PlaceModule(player, m, s); return true; }
+            if (right) { s.Beside = !s.Beside; s.Turn = 0; }
+            else if (turn) s.Turn++;
+            else if (s.At != null && s.At.How == "ON") s.Tile++;
+            else s.Turn--;
+            s.Key = null;
+            return true;
+        }
+
+        private void ModuleTickAll()
+        {
+            float now = Time.realtimeSinceStartup;
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                if (player == null) continue;
+                bool held = IsModuleTool(player.GetActiveItem());
+                ModuleState s;
+                _moduleStates.TryGetValue(player.userID, out s);
+                if (s == null && !held) continue;
+                if (s != null && s.Capture) { if (!CanModule(player)) { s.Capture = false; ModuleHud(player, s, null); } continue; }
+                var m = held && CanModule(player) ? HeldModule(player) : null;
+                if (m == null) { if (s != null && s.Hud != null) ModuleHud(player, s, null); continue; }
+                if (s == null) s = ModuleStateOf(player);
+                RaycastHit hit;
+                if (!Physics.Raycast(player.eyes.HeadRay(), out hit, ModuleReach, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore))
+                {
+                    s.At = null; s.Key = null;
+                    ModuleHud(player, s, "<b>" + m.Save.Name + "</b>   Look at a foundation, a floor or the ground");
+                    continue;
+                }
+                var target = TargetTile(hit);
+                string key = m.Code + "|" + (target != null ? target.net.ID.Value : 0) + "|" + Mathf.RoundToInt(hit.point.x * 3f) + "|" + Mathf.RoundToInt(hit.point.z * 3f) + "|" + Mathf.RoundToInt(hit.point.y * 3f) + "|" +
+                    (target == null ? Mathf.RoundToInt(Yaw(player) / 4f) : 0) + "|" + s.Turn + "|" + s.Tile + "|" + s.Beside;
+                bool moved = key != s.Key;
+                if (!moved && now < s.NextDraw) continue;
+                s.Key = key;
+                s.At = SpotFor(player, m.Save, s, hit, target);
+                // moving: short lines; standing still: once a second, others build too
+                s.NextDraw = now + (moved ? ModuleTick : 1f);
+                AsAdmin(player, () => DrawModule(player, m.Save, s.At, moved ? ModuleTick * 2f : 1.2f));
+                ModuleHud(player, s, "<b>" + m.Save.Name + "</b>   " + (s.At.Why != null ? "<color=#ff5040>" + s.At.Why + "</color>" : "<color=#50e060>" + s.At.How + "</color>") +
+                    "\nLEFT CLICK place  ·  R " + (s.At.How == "BESIDE" ? "next edge" : "turn") + "  ·  E " + (s.At.How == "ON" ? "other tile" : "back") + "  ·  RIGHT CLICK on / beside / free  ·  MIDDLE menu");
+            }
+        }
+
+        private static void ModuleHud(BasePlayer player, ModuleState s, string text)
+        {
+            if (s.Hud == text) return;
+            s.Hud = text;
+            if (text == null) UiKit.Hide(player, ModuleUi);
+            else UiKit.Panel(player, ModuleUi, "Hud", 0.5f, 0f, 0, 168, 560, 46, false, ui => ui.Text(ui.Root, 8, 3, 544, 40, text, 12, ui.T.Text, TextAnchor.MiddleCenter), true);
+        }
+
+        private static bool IsTile(string shortName) => shortName == "foundation" || shortName == "foundation.triangle" || shortName == "floor" || shortName == "floor.triangle";
+        private static string ShortOf(string prefab) => System.IO.Path.GetFileNameWithoutExtension(prefab);
+
+        // the foundation or floor he means: the one he looks at, below the wall he looks at, or beside the ground he looks at
+        private BuildingBlock TargetTile(RaycastHit hit)
+        {
+            var block = hit.GetEntity() as BuildingBlock;
+            if (block != null && IsTile(block.ShortPrefabName)) return block;
+            var near = new List<BuildingBlock>();
+            Vis.Entities(hit.point, 5f, near, _constructionMask);
+            BuildingBlock best = null;
+            float least = block != null ? 2.6f : 3.2f;
+            foreach (var b in near)
+            {
+                if (b == null || b.IsDestroyed || !IsTile(b.ShortPrefabName)) continue;
+                float up = hit.point.y - b.transform.position.y;
+                if (block != null ? up < -0.3f || up > 3.2f : Mathf.Abs(up) > 3f) continue;
+                float d = Dist2D(CentreOf(b.ShortPrefabName, b.transform.position, b.transform.rotation), hit.point) + (block != null ? 0f : Mathf.Abs(up) * 0.2f);
+                if (d < least) { least = d; best = b; }
+            }
+            return best;
+        }
+
+        // on a building: on the tile or beside it. On the ground next to one: beside it or free
+        private Spot SpotFor(BasePlayer player, BaseSave b, ModuleState s, RaycastHit hit, BuildingBlock target)
+        {
+            bool ground = !(hit.GetEntity() is BuildingBlock);
+            var spot = FindSpot(b, ground && s.Beside ? null : target, hit.point, Yaw(player), ground || s.Beside, s.Turn, s.Tile);
+            CheckSpot(player, b, spot);
+            return spot;
+        }
+
+        private static List<Vector3> CornersAt(string shortName, Vector3 pos, Quaternion rot)
+        {
+            var flat = FloorCorners(shortName);
+            var list = new List<Vector3>();
+            for (int i = 0; flat != null && i < flat.Length; i += 2) list.Add(pos + rot * new Vector3(flat[i], 0f, flat[i + 1]));
+            return list;
+        }
+
+        private static Vector3 CentreOf(string shortName, Vector3 pos, Quaternion rot)
+        {
+            var c = CornersAt(shortName, pos, rot);
+            return c.Count == 0 ? pos : c.Aggregate(Vector3.zero, (a, b) => a + b) / c.Count;
+        }
+
+        private struct Edge { public Vector3 Mid, Out; }
+
+        private static IEnumerable<Edge> EdgesOf(string shortName, Vector3 pos, Quaternion rot)
+        {
+            var c = CornersAt(shortName, pos, rot);
+            var centre = CentreOf(shortName, pos, rot);
+            for (int i = 0; i < c.Count; i++)
+            {
+                var mid = (c[i] + c[(i + 1) % c.Count]) / 2f;
+                yield return new Edge { Mid = mid, Out = new Vector3(mid.x - centre.x, 0f, mid.z - centre.z).normalized };
+            }
+        }
+
+        private static float Heading(Vector3 v) => Mathf.Atan2(v.x, v.z) * Mathf.Rad2Deg;
+        private static int Wrap(int i, int n) => (i % n + n) % n;
+
+        private static Spot FindSpot(BaseSave b, BuildingBlock target, Vector3 aim, float view, bool beside, int turn, int tile)
+        {
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            Quaternion rot;
+            var feet = b.Ents.Where(e => e.Parent < 0 && ShortOf(e.Prefab).StartsWith("foundation") && IsTile(ShortOf(e.Prefab))).ToList();
+            var spot = new Spot { On = target };
+            if (target != null)
+            {
+                string shape = target.ShortPrefabName;
+                Vector3 at = target.transform.position;
+                bool tri = shape.Contains("triangle");
+                var same = feet.Where(e => ShortOf(e.Prefab).Contains("triangle") == tri).ToList();
+                if (!beside && same.Count > 0)
+                {
+                    // one tile of the module comes to lie on the target, turned by a quarter or a third
+                    var e = same[Wrap(tile, same.Count)];
+                    string own = ShortOf(e.Prefab);
+                    int sides = tri ? 3 : 4;
+                    var pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot);
+                    float want = target.transform.eulerAngles.y + Wrap(turn, sides) * 360f / sides;
+                    spot.Yaw = want - rot.eulerAngles.y;
+                    spot.O = CentreOf(shape, at, target.transform.rotation) - YawQ(spot.Yaw) * CentreOf(own, pos, rot);
+                    spot.O.y = at.y - pos.y;
+                    spot.How = "ON";
+                    return spot;
+                }
+                if (feet.Count > 0)
+                {
+                    // an outer edge of the module against the edge he looks at
+                    var edge = EdgesOf(shape, at, target.transform.rotation).OrderBy(x => Dist2D(x.Mid, aim)).First();
+                    var all = new List<Edge>();
+                    foreach (var e in feet) { var pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot); all.AddRange(EdgesOf(ShortOf(e.Prefab), pos, rot)); }
+                    var outer = all.Where(x => all.Count(y => (x.Mid - y.Mid).sqrMagnitude < 0.04f) == 1).OrderBy(x => Heading(x.Out)).ToList();
+                    if (outer.Count == 0) outer = all;
+                    var mine = outer[Wrap(turn, outer.Count)];
+                    spot.Yaw = Heading(-edge.Out) - Heading(mine.Out);
+                    spot.O = edge.Mid - YawQ(spot.Yaw) * mine.Mid;
+                    spot.O.y = at.y - mine.Mid.y;
+                    spot.How = "BESIDE";
+                    return spot;
+                }
+            }
+            spot.On = null;
+            spot.How = "FREE";
+            spot.Yaw = Mathf.Round(view / 5f) * 5f + turn * 45f;
+            var middle = Vector3.zero;
+            foreach (var e in feet) middle += CentreOf(ShortOf(e.Prefab), EntWorld(Vector3.zero, 0f, e, byEnt, out rot), rot) / feet.Count;
+            spot.O = aim - YawQ(spot.Yaw) * middle;
+            spot.O.y = aim.y;
+            return spot;
+        }
+
+        // what is there already, what has no ground, what is in the way
+        private void CheckSpot(BasePlayer player, BaseSave b, Spot spot)
+        {
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            var roots = b.Ents.Where(e => e.Parent < 0).ToList();
+            var pose = new Dictionary<int, KeyValuePair<Vector3, Quaternion>>();
+            Quaternion rot;
+            Action measure = () => { foreach (var e in roots) { var p = EntWorld(spot.O, spot.Yaw, e, byEnt, out rot); pose[e.Id] = new KeyValuePair<Vector3, Quaternion>(p, rot); } };
+            measure();
+            if (spot.How == "FREE")
+            {
+                // as low as it can stand without ground on top of a foundation
+                float lift = float.MinValue;
+                foreach (var e in roots.Where(e => IsTile(ShortOf(e.Prefab)) && ShortOf(e.Prefab).StartsWith("foundation")))
+                    foreach (var c in CornersAt(ShortOf(e.Prefab), pose[e.Id].Key, pose[e.Id].Value)) lift = Mathf.Max(lift, GroundAt(c) + 0.1f - c.y);
+                if (lift > float.MinValue) { spot.O.y += lift; measure(); }
+            }
+            Action<Ent, string> bad = (e, why) => { spot.Bad.Add(e.Id); if (spot.Why == null) spot.Why = why; };
+
+            var centre = pose.Values.Aggregate(Vector3.zero, (a, p) => a + p.Key) / Mathf.Max(1, pose.Count);
+            var near = new List<BuildingBlock>();
+            Vis.Entities(centre, pose.Values.Max(p => Vector3.Distance(p.Key, centre)) + 4f, near, _constructionMask);
+            near.RemoveAll(x => x == null || x.IsDestroyed);
+            string outside = Lobby?.Call("BasePlaceError", player, pose.Values.Select(p => p.Key).ToList()) as string;
+            if (outside != null) spot.Why = outside;
+            bool hasTc = spot.On != null && spot.On.GetBuilding()?.GetDominatingBuildingPrivilege() != null;
+            var filled = new List<KeyValuePair<Vector3, bool>>();       // shared walls and frames, and whether they are the same part as in the module
+            foreach (var e in roots)
+            {
+                string name = ShortOf(e.Prefab);
+                bool block = e.Prefab.Contains("/building core/");
+                Vector3 at = pose[e.Id].Key;
+                if (hasTc && e.Prefab.Contains("cupboard.tool")) { spot.Skip.Add(e.Id); continue; }
+                if (!block) continue;
+                bool floor = FloorCorners(name) != null, wall = name.StartsWith("wall");
+                var mid = floor ? CentreOf(name, at, pose[e.Id].Value) : at;
+                var there = !floor && !wall ? null : near.FirstOrDefault(x => floor
+                    ? FloorCorners(x.ShortPrefabName) != null && (CentreOf(x.ShortPrefabName, x.transform.position, x.transform.rotation) - mid).sqrMagnitude < 0.09f
+                    : x.ShortPrefabName.StartsWith("wall") && (x.transform.position - at).sqrMagnitude < 0.09f && Mathf.Abs(Mathf.DeltaAngle(0f, 2f * (x.transform.eulerAngles.y - pose[e.Id].Value.eulerAngles.y))) < 20f);
+                if (there != null)
+                {
+                    spot.Skip.Add(e.Id);
+                    if (wall || name.Contains("frame")) filled.Add(new KeyValuePair<Vector3, bool>(mid, there.ShortPrefabName == name));
+                    continue;
+                }
+                if (!name.StartsWith("foundation") || !IsTile(name)) continue;
+                var ground = CornersAt(name, at, pose[e.Id].Value).Concat(new[] { mid }).Select(GroundAt).ToArray();
+                float top = at.y + e.Top;
+                if (FootLevels.Supports(ground, top) > 0)
+                {
+                    if (spot.On == null) bad(e, "No ground under it");
+                    else spot.Swap[e.Id] = e.Prefab.Replace("foundation.triangle", "floor.triangle").Replace("foundation", "floor");
+                }
+                else if (FootLevels.Buried(ground, top) > 0.5f) bad(e, "In the ground");
+            }
+            foreach (var e in roots)
+            {
+                if (spot.Skip.Contains(e.Id)) continue;
+                string prefab;
+                if (!spot.Swap.TryGetValue(e.Id, out prefab)) prefab = e.Prefab;
+                string name = ShortOf(prefab);
+                Vector3 at = pose[e.Id].Key;
+                bool hit = InTheWay(prefab, at, pose[e.Id].Value);
+                if (!prefab.Contains("/building core/") && (name.Contains("door") || name.Contains("window") || name.Contains("shutter") || name.Contains("frame") || name.Contains("hatch") || name.Contains("grill")))
+                {
+                    // the part for a doorway that is already there: only into the same kind of doorway, and only an empty one
+                    var hole = filled.Where(f => Dist2D(f.Key, at) < 1f && Mathf.Abs(f.Key.y - at.y) < 1.6f).ToList();
+                    if (hole.Count > 0) { if (hit || !hole.Any(f => f.Value)) spot.Skip.Add(e.Id); continue; }
+                }
+                if (hit) bad(e, "Something is in the way");
+            }
+            if (spot.Why == null && roots.All(e => spot.Skip.Contains(e.Id))) spot.Why = "All of it stands here already";
+        }
+
+        // a box a bit smaller than the part: what only touches is not in the way
+        private bool InTheWay(string prefab, Vector3 pos, Quaternion rot)
+        {
+            var ent = GameManager.server.FindPrefab(prefab)?.GetComponent<BaseEntity>();
+            if (ent == null) return false;
+            var size = ent.bounds.extents;
+            bool block = ent is BuildingBlock;
+            for (int i = 0; i < 3; i++) size[i] = Mathf.Max(0.03f, block ? size[i] - 0.35f : size[i] * 0.6f);
+            var middle = ent.bounds.center;
+            if (block && FloorCorners(ent.ShortPrefabName) != null && ent.ShortPrefabName.Contains("triangle"))
+            {
+                // the box around a triangle reaches into its neighbours: a smaller one in its middle
+                middle.x = 0f; middle.z = 0.866f;
+                size.x = size.z = 0.55f;
+            }
+            foreach (var c in Physics.OverlapBox(pos + rot * middle, size, rot, LayerMask.GetMask("Construction", "Deployed"), QueryTriggerInteraction.Ignore))
+            {
+                var e = c.ToBaseEntity();
+                if (e != null && !e.IsDestroyed) return true;
+            }
+            return false;
+        }
+
+        private static void DrawModule(BasePlayer player, BaseSave b, Spot spot, float duration)
+        {
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            var drawn = new HashSet<Vector3Int>();
+            int left = 240;                           // lines, each is a message to the client
+            foreach (var e in b.Ents.OrderBy(e => spot.Bad.Contains(e.Id) ? 0 : e.Prefab.Contains("/building core/") ? 1 : 2))
+            {
+                if (e.Parent >= 0 || spot.Skip.Contains(e.Id)) continue;
+                Quaternion rot;
+                var pos = EntWorld(spot.O, spot.Yaw, e, byEnt, out rot);
+                string name = ShortOf(e.Prefab);
+                var c = CornersAt(name, pos, rot);
+                if (c.Count == 0 && name.StartsWith("wall") && e.Prefab.Contains("/building core/"))
+                {
+                    float h = name.Contains("half") ? 1.5f : name.Contains("low") || name.Contains("third") ? 1f : 3f;
+                    foreach (var v in new[] { new Vector3(0, 0, -1.5f), new Vector3(0, 0, 1.5f), new Vector3(0, h, 1.5f), new Vector3(0, h, -1.5f) }) c.Add(pos + rot * v);
+                }
+                else if (c.Count == 0)
+                {
+                    var ent = GameManager.server.FindPrefab(e.Prefab)?.GetComponent<BaseEntity>();
+                    if (ent == null) continue;
+                    Vector3 m = ent.bounds.center, x = ent.bounds.extents;
+                    foreach (var v in new[] { new Vector3(-x.x, -x.y, -x.z), new Vector3(x.x, -x.y, -x.z), new Vector3(x.x, x.y, x.z), new Vector3(-x.x, x.y, x.z) }) c.Add(pos + rot * (m + v));
+                }
+                bool red = spot.Bad.Contains(e.Id) || spot.Why != null && spot.Bad.Count == 0;
+                for (int i = 0; i < c.Count && left > 0; i++)
+                {
+                    Vector3 p = c[i], q = c[(i + 1) % c.Count];
+                    if (!drawn.Add(Vector3Int.RoundToInt((p + q) * 10f))) continue;
+                    Line(player, duration, red ? Red : e.Prefab.Contains("/building core/") ? Green : Cyan, p + Vector3.up * 0.05f, q + Vector3.up * 0.05f);
+                    left--;
+                }
+            }
+        }
+
+        // ---------- placing ----------
+
+        private void PlaceModule(BasePlayer player, Module m, ModuleState s)
+        {
+            RaycastHit hit;
+            if (!Physics.Raycast(player.eyes.HeadRay(), out hit, ModuleReach, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore)) { UiKit.Toast(player, "Look at a foundation, a floor or the ground"); return; }
+            var spot = SpotFor(player, m.Save, s, hit, TargetTile(hit));
+            string error = spot.Why;
+            var made = error == null ? BuildModule(player, m.Save, spot, out error) : null;
+            s.Key = null;
+            if (made == null) { UiKit.Toast(player, error, "triangle-alert", UiKit.Warn); return; }
+            s.Last = made;
+            AutoTrack(player);                        // a running recording takes the new parts in
+            if (IsTracking(player)) foreach (var e in made) TrackBuilt(player, e);
+            UiKit.Toast(player, m.Save.Name + " placed", "circle-check", UiKit.Success);
+        }
+
+        private void UndoModule(BasePlayer player, ModuleState s)
+        {
+            if (s.Last == null) return;
+            int n = 0;
+            for (int i = s.Last.Count - 1; i >= 0; i--) if (s.Last[i] != null && !s.Last[i].IsDestroyed) { Vanish(s.Last[i]); n++; }
+            s.Last = null;
+            UiKit.Toast(player, n + " parts removed", "rotate-ccw");
+        }
+
+        private static void Vanish(BaseEntity e)
+        {
+            InventoryOf(e)?.Clear();                  // nothing drops
+            e.Kill();
+        }
+
+        // null = nothing was left standing, error says why
+        private List<BaseEntity> BuildModule(BasePlayer player, BaseSave b, Spot spot, out string error)
+        {
+            error = null;
+            var byEnt = b.Ents.ToDictionary(e => e.Id, e =>
+            {
+                string prefab;
+                if (!spot.Swap.TryGetValue(e.Id, out prefab)) return e;
+                return new Ent { Id = e.Id, Prefab = prefab, X = e.X, Y = e.Y, Z = e.Z, RX = e.RX, RY = e.RY, RZ = e.RZ, Skin = e.Skin, Group = e.Group };
+            });
+            var job = new Job { Player = player, Owner = player.userID, Base = b, O = spot.O, Yaw = spot.Yaw, ByEnt = byEnt, S = new Session { Base = b }, XRay = false, Team = TeamOf(player.userID), Code = UnityEngine.Random.Range(1000, 10000).ToString() };
+            if (spot.On != null) foreach (int group in b.Ents.Select(e => e.Group).Where(g => g >= 0).Distinct()) job.Roots[group] = spot.On;
+            _quiet = true;
+            try
+            {
+                foreach (var ev in b.Events)
+                {
+                    Ent ent;
+                    if (!byEnt.TryGetValue(ev.E, out ent) || spot.Skip.Contains(ev.E)) continue;
+                    Apply(job.St, ev);
+                    if (ev.T == 0) Spawn(job, ent, ev);
+                }
+                var made = job.Live.OrderBy(p => p.Key).Select(p => p.Value).ToList();
+                Physics.SyncTransforms();
+                int loose = Loose(made.OfType<StabilityEntity>().Where(e => e.GetParentEntity() == null).ToList());
+                if (loose > 0 || made.Count == 0)
+                {
+                    for (int i = made.Count - 1; i >= 0; i--) if (made[i] != null && !made[i].IsDestroyed) { _reg.Remove(made[i].net.ID.Value); Vanish(made[i]); }
+                    error = made.Count == 0 ? "Nothing could be placed" : loose + (loose == 1 ? " part would" : " parts would") + " fall down here, no stability";
+                    return null;
+                }
+                // from here on they are like built by hand: their boxes belong to no save
+                Reg reg;
+                foreach (var e in made) if (_reg.TryGetValue(e.net.ID.Value, out reg)) reg.Base = null;
+                foreach (var phase in b.Phases) ApplyWires(job, phase);
+                if (player.IsConnected) PowerJob(job);
+                return made;
+            }
+            catch (Exception e)
+            {
+                PrintWarning("Module not placed: " + e);
+                foreach (var x in job.Live.Values.ToList()) if (x != null && !x.IsDestroyed) Vanish(x);
+                error = "It could not be placed";
+                return null;
+            }
+            finally { _quiet = false; }
+        }
+
+        // The game's own stability for parts that were just made (Spawn marks them all as standing on the ground): how many
+        // blocks would fall. The values rise from nothing until nothing changes. A door a hair off its socket is held, as in Settle.
+        private static int Loose(List<StabilityEntity> parts)
+        {
+            if (!ConVar.Server.stability) return 0;
+            parts = parts.OrderBy(p => p.transform.position.y).ToList();
+            foreach (var p in parts)
+            {
+                p.grounded = GroundedPrefab(p) || IsFoundation(p as BuildingBlock);
+                p.cachedStability = p.grounded ? 1f : 0f;
+                p.cachedDistanceFromGround = p.grounded ? 1 : int.MaxValue;
+            }
+            foreach (var p in parts) p.InitializeSupports();
+            // what stands on the ground there may be so new that the game has no value for it yet
+            foreach (var building in parts.Select(p => p.GetBuilding()).Where(x => x != null).Distinct().ToList())
+                foreach (var e in building.decayEntities)
+                {
+                    var p = e as StabilityEntity;
+                    if (p != null && p.grounded && p.cachedStability < 1f) { p.cachedStability = 1f; p.cachedDistanceFromGround = 1; }
+                }
+            bool moving = true;
+            for (int pass = 0; moving && pass < 60; pass++)
+            {
+                moving = false;
+                foreach (var p in parts)
+                {
+                    if (p.grounded) continue;
+                    StabilityEntity by;
+                    int distance = p.DistanceFromGround();
+                    float value = p.SupportValue(out by);
+                    if (distance == p.cachedDistanceFromGround && Mathf.Abs(value - p.cachedStability) < 0.0005f) continue;
+                    p.cachedDistanceFromGround = distance;
+                    p.cachedStability = value;
+                    moving = true;
+                }
+            }
+            int loose = 0;
+            foreach (var p in parts)
+            {
+                if (!p.grounded && p.cachedStability < ConVar.Stability.collapse + 0.01f)
+                {
+                    if (p is BuildingBlock) { loose++; continue; }
+                    p.grounded = true;
+                    p.cachedStability = 1f;
+                    p.cachedDistanceFromGround = 1;
+                    _held.Add(p);
+                }
+                p.stabilityStrikes = 0;
+                p.SendNetworkUpdate();
+            }
+            return loose;
+        }
+
+        // RCON: saves a small room and sets it on, beside and on top of others, high up where nobody is; everything is removed again
+        [ConsoleCommand("module.test")]
+        private void CcModuleTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var bad = new List<string>();
+            int passed = 0;
+            var all = new List<BaseEntity>();
+            var gone = new HashSet<BaseEntity>();     // removed by the test itself
+            string reason = null;
+            Action<bool, string> check = (ok, what) => { if (ok) passed++; else bad.Add(what); };
+            var bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", new Vector3(0f, 895f, -60f)) as BasePlayer;
+            if (bot == null) return;
+            bot.enableSaving = false;
+            bot.userID = 997;
+            bot.UserIDString = "997";
+            bot.displayName = "Module test";
+            bot.Spawn();
+            bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);
+            const string core = "assets/prefabs/building core/";
+            Func<string, Vector3, float, uint, BuildingBlock> put = (name, at, yaw, building) =>
+            {
+                var e = GameManager.server.CreateEntity(core + name + "/" + name + ".prefab", at, YawQ(yaw)) as BuildingBlock;
+                e.enableSaving = false;
+                e.OwnerID = bot.userID;
+                e.grounded = true;
+                e.Spawn();
+                e.AttachToBuilding(building);
+                ChangeGrade(e, BuildingGrade.Enum.Stone, 0, null);
+                all.Add(e);
+                return e;
+            };
+            // a square room: three walls, a doorway with a door, a roof, a box with 777 wood
+            Func<Vector3, bool, Module> room = (at, tri) =>
+            {
+                uint id = BuildingManager.server.NewBuildingID();
+                string kind = tri ? "foundation.triangle" : "foundation";
+                var foot = put(kind, at, 20f, id);
+                int side = 0;
+                foreach (var edge in EdgesOf(kind, foot.transform.position, foot.transform.rotation).ToList())
+                {
+                    var frame = put(side == 0 ? "wall.doorway" : "wall", edge.Mid, Heading(edge.Out) - 90f, id);
+                    if (side++ == 0)
+                    {
+                        var door = GameManager.server.CreateEntity("assets/prefabs/building/door.hinged/door.hinged.metal.prefab", frame.transform.position, frame.transform.rotation) as Door;
+                        if (door != null) { door.enableSaving = false; door.OwnerID = bot.userID; door.grounded = true; door.Spawn(); door.AttachToBuilding(id); all.Add(door); }
+                    }
+                }
+                put(tri ? "floor.triangle" : "floor", at + Vector3.up * 3f, 20f, id);
+                if (!tri)
+                {
+                    var box = GameManager.server.CreateEntity("assets/prefabs/deployable/woodenbox/woodbox_deployed.prefab", at, YawQ(20f)) as StorageContainer;
+                    box.enableSaving = false;
+                    box.OwnerID = bot.userID;
+                    box.Spawn();
+                    box.AttachToBuilding(id);
+                    box.inventory.AddItem(ItemManager.FindItemDefinition("wood"), 777);
+                    all.Add(box);
+                }
+                Physics.SyncTransforms();
+                string why;
+                var m = MakeModule(bot, foot.GetBuilding(), new HashSet<ulong> { bot.userID }, out why);
+                check(m != null, "capture: " + why);
+                return m;
+            };
+            Func<Module, BuildingBlock, Vector3, bool, int, List<BaseEntity>> place = (m, on, aim, beside, turn) =>
+            {
+                Physics.SyncTransforms();
+                var spot = FindSpot(m.Save, on, aim, 0f, beside, turn, 0);
+                CheckSpot(bot, m.Save, spot);
+                string why = spot.Why;
+                var made = why == null ? BuildModule(bot, m.Save, spot, out why) : null;
+                if (made != null) foreach (var e in made) { e.enableSaving = false; all.Add(e); }
+                else reason = why;
+                Physics.SyncTransforms();
+                return made;
+            };
+            Func<BuildingBlock, bool> doubled = on =>
+            {
+                var blocks = on.GetBuilding().buildingBlocks.Where(x => x != null && !x.IsDestroyed).ToList();
+                return blocks.Any(x => blocks.Any(y => x != y && x.ShortPrefabName.StartsWith("wall") && y.ShortPrefabName.StartsWith("wall") && (x.transform.position - y.transform.position).sqrMagnitude < 0.09f));
+            };
+            try
+            {
+                var square = room(new Vector3(0f, 900f, 0f), false);
+                var three = room(new Vector3(20f, 900f, 0f), true);
+                if (square != null && three != null)
+                {
+                    check(square.Save.Ents.Any(e => e.Items != null && e.Items.Count > 0), "contents not saved");
+                    for (int turn = 0; turn < 4; turn++)
+                    {
+                        var on = put("foundation", new Vector3(turn * 12f, 900f, 30f), 65f, BuildingManager.server.NewBuildingID());
+                        var made = place(square, on, on.transform.position, false, turn);
+                        check(made != null && made.OfType<BuildingBlock>().Count() == 5, "on, turn " + turn + ": " + (made == null ? reason : made.OfType<BuildingBlock>().Count() + " blocks"));
+                        if (made == null) continue;
+                        check(made.OfType<DecayEntity>().All(e => e.buildingID == on.buildingID), "on, turn " + turn + ": not in the building");
+                        check(made.OfType<Door>().Count() == 1, "on, turn " + turn + ": door missing");
+                        check(made.OfType<StorageContainer>().Any(x => x.inventory.GetAmount(ItemManager.FindItemDefinition("wood").itemid, false) == 777), "on, turn " + turn + ": box empty");
+                        check(!ConVar.Server.stability || made.OfType<BuildingBlock>().All(x => !x.grounded && x.cachedStability > 0.1f), "on, turn " + turn + ": no real stability");
+                        if (turn == 0)
+                        {
+                            // next to it there is no ground up here: refused. One on the roof, one beside that with a shared wall, one that is already there
+                            var aim = EdgesOf("foundation", on.transform.position, on.transform.rotation).First().Mid;
+                            check(!ConVar.Server.stability || place(square, on, aim, true, 0) == null && reason.Contains("fall"), "beside without ground: accepted");
+                            var roof = made.OfType<BuildingBlock>().First(x => x.ShortPrefabName == "floor");
+                            var top = place(square, roof, roof.transform.position, false, 1);
+                            check(top != null && top.OfType<BuildingBlock>().Count() == 5, "on the roof: " + reason);
+                            aim = EdgesOf("floor", roof.transform.position, roof.transform.rotation).First().Mid;
+                            var next = place(square, roof, aim, true, 0);
+                            check(next != null && next.OfType<BuildingBlock>().Count() == 5, "beside the roof: " + (next == null ? reason : next.OfType<BuildingBlock>().Count() + " blocks"));
+                            check(!doubled(on), "beside the roof: shared wall doubled");
+                            check(place(square, on, on.transform.position, false, 0) == null, "twice in the same place");
+                        }
+                    }
+                    var tri = put("foundation.triangle", new Vector3(60f, 900f, 30f), 10f, BuildingManager.server.NewBuildingID());
+                    for (int turn = 0; turn < 3; turn++)
+                    {
+                        var made = place(three, tri, tri.transform.position, false, turn);
+                        check(made != null && made.OfType<BuildingBlock>().Count() == 4, "triangle, turn " + turn + ": " + (made == null ? reason : "blocks missing"));
+                        if (made != null) for (int i = made.Count - 1; i >= 0; i--) { gone.Add(made[i]); Vanish(made[i]); }
+                    }
+                    {
+                        // a triangle room beside a triangle roof: they touch along one edge, neither is in the way of the other
+                        var low = place(three, tri, tri.transform.position, false, 0);
+                        var roof = low?.OfType<BuildingBlock>().First(x => x.ShortPrefabName == "floor.triangle");
+                        var next = roof == null ? null : place(three, roof, roof.transform.position, false, 0);
+                        check(next != null, "triangle on the roof: " + reason);
+                        foreach (var edge in roof == null ? new List<Edge>() : EdgesOf("floor.triangle", roof.transform.position, roof.transform.rotation).ToList())
+                        {
+                            next = place(three, roof, edge.Mid, true, 0);
+                            check(next != null && next.OfType<BuildingBlock>().Count() == 4 && !doubled(tri), "triangle beside: " + (next == null ? reason : next.OfType<BuildingBlock>().Count() + " blocks"));
+                        }
+                    }
+                    // on real, flat ground: free, then beside it on every side
+                    Vector3? flat = null;
+                    for (int i = 0; i < 4000 && flat == null; i++)
+                    {
+                        var p = TerrainMeta.Position + new Vector3(UnityEngine.Random.value * TerrainMeta.Size.x, 0f, UnityEngine.Random.value * TerrainMeta.Size.z);
+                        var h = new[] { new Vector3(0f, 0f, 0f), new Vector3(7f, 0f, 0f), new Vector3(-7f, 0f, 0f), new Vector3(0f, 0f, 7f), new Vector3(0f, 0f, -7f), new Vector3(5f, 0f, 5f), new Vector3(-5f, 0f, -5f) }.Select(o => GroundAt(p + o)).ToArray();
+                        if (h.Min() < TerrainMeta.WaterMap.GetHeight(p) + 1f || h.Max() - h.Min() > 0.15f || Physics.CheckSphere(new Vector3(p.x, h[0] + 9f, p.z), 8.5f, _constructionMask | LayerMask.GetMask("World", "Deployed"))) continue;
+                        flat = new Vector3(p.x, h[0], p.z);
+                    }
+                    check(flat != null, "no flat ground found");
+                    if (flat != null)
+                    {
+                        var made = place(square, null, flat.Value, false, 1);
+                        check(made != null && made.OfType<BuildingBlock>().Count() == 6, "free: " + (made == null ? reason : "blocks missing"));
+                        var foot = made?.OfType<BuildingBlock>().FirstOrDefault(x => x.ShortPrefabName == "foundation");
+                        if (foot != null)
+                            foreach (var edge in EdgesOf("foundation", foot.transform.position, foot.transform.rotation).ToList())
+                            {
+                                var next = place(square, foot, edge.Mid, true, 2);
+                                check(next != null && next.OfType<BuildingBlock>().Count() == 5 && next.OfType<BuildingBlock>().Any(x => x.ShortPrefabName == "foundation") && !doubled(foot), "beside on the ground: " + (next == null ? reason : next.OfType<BuildingBlock>().Count() + " blocks"));
+                            }
+                    }
+                    // stability itself: a room whose foundation became a floor with nothing around it
+                    var lost = FindSpot(square.Save, null, new Vector3(90f, 930f, 30f), 0f, false, 0, 0);
+                    foreach (var e in square.Save.Ents.Where(e => ShortOf(e.Prefab) == "foundation")) lost.Swap[e.Id] = core + "floor/floor.prefab";
+                    string fell;
+                    var hanging = BuildModule(bot, square.Save, lost, out fell);
+                    if (hanging != null) all.AddRange(hanging);
+                    check(!ConVar.Server.stability || hanging == null && fell != null && fell.Contains("fall"), "a floating room was accepted: " + fell);
+                }
+            }
+            catch (Exception e) { bad.Add(e.ToString()); }
+            timer.Once(6f, () =>
+            {
+                // the game had time to let something fall
+                int fallen = 0;
+                foreach (var e in all) if (e is BuildingBlock && e.IsDestroyed && !gone.Contains(e)) fallen++;
+                for (int i = all.Count - 1; i >= 0; i--) if (all[i] != null && !all[i].IsDestroyed) Vanish(all[i]);
+                if (!bot.IsDestroyed) bot.Kill();
+                _moduleStates.Remove(997);
+                _modules.Remove(997);
+                if (fallen > 0) bad.Add(fallen + " parts fell down");
+                Puts("module.test: " + (bad.Count == 0 ? "PASS " + passed : "FAIL " + string.Join("; ", bad.ToArray())));
+            });
+        }
+
         // offline pictures of the base menus: RCON "uikit.preview"; a copy of some BaseManager.json as UiKit_SampleBases.json gives them content
         private void OnUiPreview(BasePlayer bot, Action<string> snap)
         {
@@ -6775,10 +7728,19 @@ namespace Oxide.Plugins
             UiKit.Hide(bot, BuildHudUi);
             OpenBuildSettings(bot);
             snap("build-settings");
+            ShowModules(bot, new List<Module>(), new ModuleState());
+            snap("modules-empty");
+            ModuleHud(bot, new ModuleState(), "<b>lootroom</b>   <color=#50e060>ON</color>\nLEFT CLICK place  ·  R turn  ·  E other tile  ·  RIGHT CLICK on / beside / free  ·  MIDDLE menu");
+            snap("hud-module");
+            UiKit.Hide(bot, ModuleUi);
             var sample = (Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<BaseSave>>>("UiKit_SampleBases") ?? new Dictionary<ulong, List<BaseSave>>()).Values.FirstOrDefault(l => l.Any(b => b.Phases.Count > 0));
             if (sample == null) return;
             var big = sample.OrderByDescending(b => b.Phases.Count).First();
             foreach (var b in sample.Where(b => b.Phases.Count > 0)) _images[ViewKey(bot, b)] = UiKit.Store(BaseView.Draw(SolidsOf(b), 424, Mathf.RoundToInt(424 / ViewShare)));
+            var parts = sample.Where(b => b.Phases.Count > 0).OrderBy(b => b.Ents.Count).Take(3).Select((b, i) => new Module { Code = "AB2C" + (i + 3), Kind = i == 0 ? "loot" : "bunker", Save = b }).ToList();
+            if (parts.Count == 0) return;
+            ShowModules(bot, parts, new ModuleState { Code = parts[0].Code });
+            snap("modules");
             Action<string> bases = name => { ShowBases(bot, sample, state, false); snap(name); };
             state.Base = big.Name;
             bases("bases");

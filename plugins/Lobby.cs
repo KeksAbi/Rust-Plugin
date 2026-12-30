@@ -8,11 +8,11 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Lobby", "Alex", "2.0.0")]
+    [Info("Lobby", "Alex", "2.1.0")]
     [Description("Arena lobby: players create rooms, the owner picks mode, arena and kit; build rooms on flat plots")]
     public class Lobby : RustPlugin
     {
-        [PluginReference] private Plugin AdminChatCommands, BaseManager, ReactionTrainer, RaidSim, Loadout;
+        [PluginReference] private Plugin AdminChatCommands, BaseManager, ReactionTrainer, RaidSim, Loadout, SkyControl, BuildKeys;
 
         // ---------- knobs ----------
 
@@ -584,6 +584,7 @@ namespace Oxide.Plugins
             }
             foreach (var id in _solo.ToList()) { var p = BasePlayer.FindByID(id); if (p != null) SetSolo(p, false); }
             UiKit.Navigation = new UiKit.NavItem[0];
+            if (_painter != null && ServerMgr.Instance != null) ServerMgr.Instance.StopCoroutine(_painter);
             SaveStats();
         }
 
@@ -1038,6 +1039,7 @@ namespace Oxide.Plugins
         private void SetBuffs(BasePlayer player, object state)
         {
             if (AdminChatCommands != null) AdminChatCommands.Call("SetLobbyBuffs", player.userID, state);
+            SkyControl?.Call("ApplySky", player);       // his own time and weather only while he may build
         }
 
         private bool JoinRoom(BasePlayer player, Room room, string arenaKey = null, string modeKey = null)
@@ -1046,9 +1048,9 @@ namespace Oxide.Plugins
             if (_roomOf.TryGetValue(player.userID, out current))
             {
                 if (current == room) { OpenRoom(player); return true; }
-                LeaveRoom(player, false);
             }
-            if (room.Players.Count >= room.Max && room.Players.Count > 0) { Refuse(player, "Room " + room.Id + " is full."); return false; }
+            if (room.Players.Count >= room.Max && room.Players.Count > 0) { Refuse(player, "Room " + room.Id + " is full."); return false; }    // before he gives up the room he is in
+            if (current != null) LeaveRoom(player, false);
 
             if (room.Players.Count == 0)
             {
@@ -1333,7 +1335,7 @@ namespace Oxide.Plugins
         // X is the game's key for "swap seats" and reaches the server as a command; on foot in a build room it switches flying
         private object OnServerCommand(ConsoleSystem.Arg arg)
         {
-            if (arg?.cmd == null || arg.cmd.FullName != "vehicle.swapseats") return null;
+            if (arg?.cmd == null || arg.cmd.FullName != "vehicle.swapseats" || BuildKeys != null && BuildKeys.IsLoaded) return null;     // BuildKeys has X as a key he can change
             var player = arg.Player();
             Room room;
             if (player == null || player.IsDead() || player.isMounted || !_roomOf.TryGetValue(player.userID, out room) || !Builds(room)) return null;
@@ -2726,7 +2728,7 @@ namespace Oxide.Plugins
             var arena = _arenas.FirstOrDefault(a => a.Key == arenaKey && a.Build);
             if (arena == null) return;
             var claim = ClaimOf(arena);
-            if (claim != null) { JoinRoom(player, claim); return; }
+            if (claim != null) { if (!_roomOf.ContainsKey(player.userID) || _roomOf[player.userID] != claim) JoinNumber(player, claim.Id); else OpenRoom(player); return; }
             JoinRoom(player, NewRoom(), arena.Key, "build");
         }
 
@@ -2998,6 +3000,254 @@ namespace Oxide.Plugins
             if (bases) ToolCard(ui, 506, 466, "folder-open", "Saved bases", tools ? "Place, record and plan your bases" : "Look at your bases and place one", "base.ui open");
         }
 
+        // ---------- build menu, page "Biomes": all islands with a picture ----------
+
+        private void OpenBiomes(BasePlayer player)
+        {
+            UiKit.ShowBuild(player, "biomes", false, true, ui => DrawBiomes(ui, player));
+            StartPictures(false);
+        }
+
+        private string ClaimText(Room claim) => claim == null ? "Free" : Raids(claim) ? "Raid room " + claim.Id : Short(NameOf(claim.Owner), 14) + " · " + claim.Players.Count + " building";
+
+        private void DrawBiomes(UiKit.Ui ui, BasePlayer player)
+        {
+            Room room;
+            var here = _roomOf.TryGetValue(player.userID, out room) ? ArenaOf(room) : null;
+            if (here != null && !here.Build) here = null;
+
+            const float left = 290f, photo = left * 9f / 16f, page = UiKit.BoardPage;
+            string now = ui.Strip(ui.Root, 0, 0, left, 72 + photo, "Current island");
+            if (here == null) ui.Text(now, 14, 24, left - 28, photo + 40, "You are not on an island.\nClick one to build there.", 14, ui.T.Muted, TextAnchor.MiddleCenter);
+            else
+            {
+                IslandPicture(ui, now, here, 0, 24, left, photo);
+                ui.Text(now, 10, 26 + photo, 150, 24, here.Name, 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(now, 130, 26 + photo, left - 140, 24, SizeText(here), 12, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
+                ui.Text(now, 10, 46 + photo, left - 20, 20, ClaimText(ClaimOf(here)), 12, ui.T.Accent);
+            }
+            ui.Outline(now, 0, 0, left, 72 + photo, ui.T.Accent, 0, 2);
+
+            float top = 80 + photo;
+            var caves = _arenas.Where(a => a.Build && a.Category == "Caves").ToList();
+            string list = ui.Strip(ui.Root, 0, top, left, page - top, "Caves");
+            float row = Mathf.Min(30f, (page - top - 34f) / Mathf.Max(1, caves.Count));
+            for (int i = 0; i < caves.Count; i++)
+            {
+                var claim = ClaimOf(caves[i]);
+                bool on = caves[i] == here;
+                string line = on ? ui.Panel(list, 8, 29 + i * row, left - 16, row - 3, ui.T.Accent) : ui.Tap(list, 8, 29 + i * row, left - 16, row - 3, "lobby.ui build " + caves[i].Key, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 0);
+                ui.Text(line, 10, 0, 110, row - 3, caves[i].Name, 13, on ? UiKit.Hex("#160A02") : ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(line, 110, 0, left - 136, row - 3, on ? "You are here" : ClaimText(claim), 12, on ? UiKit.Hex("#160A02") : claim == null ? ui.T.Muted : ui.T.Accent, TextAnchor.MiddleRight);
+            }
+
+            const float x0 = left + 8f, w = 216f, gap = 8f, h = w * 9f / 16f + 44f, head = 30f;
+            var groups = new[] { new[] { "Biome", "Flat islands" }, new[] { "Godrocks", "Godrock islands" } }
+                .Select(g => new { Title = g[1], List = _arenas.Where(a => a.Build && a.Category == g[0]).ToList() }).Where(g => g.List.Count > 0).ToList();
+            string grid = ui.Scroll(x0, 0, UiKit.BoardW - x0, page, groups.Sum(g => head + (g.List.Count + 3) / 4 * (h + gap)));
+            float y = 0f;
+            foreach (var g in groups)
+            {
+                ui.Text(ui.Panel(grid, 0, y, 4 * w + 3 * gap, head - 6, ui.T.Window), 10, 0, 400, head - 6, g.Title.ToUpperInvariant(), 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                y += head;
+                for (int i = 0; i < g.List.Count; i++)
+                {
+                    var a = g.List[i];
+                    var claim = ClaimOf(a);
+                    float x = i % 4 * (w + gap), at = y + i / 4 * (h + gap);
+                    string card = a == here ? ui.Panel(grid, x, at, w, h, ui.T.Quiet) : ui.Tap(grid, x, at, w, h, "lobby.ui build " + a.Key, ui.T.Quiet, ui.T.CardHover, ui.T.CardPressed, 0);
+                    IslandPicture(ui, card, a, 0, 0, w, w * 9f / 16f);
+                    ui.Text(card, 10, h - 42, 130, 20, a.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                    ui.Text(card, 126, h - 42, w - 136, 20, SizeText(a), 11, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
+                    ui.Text(card, 10, h - 23, w - 20, 18, a == here ? "You are here" : ClaimText(claim), 12, a == here || claim != null ? ui.T.Accent : ui.T.Muted);
+                    ui.Outline(card, 0, 0, w, h, a == here ? ui.T.Accent : ui.T.Edge, 0, a == here ? 2 : 1);
+                }
+                y += (g.List.Count + 3) / 4 * (h + gap);
+            }
+        }
+
+        private static string SizeText(Arena a) => a.Lazy ? "Cave" : 2 * PlotHalf + " × " + 2 * PlotHalf + " m";
+
+        private void IslandPicture(UiKit.Ui ui, string parent, Arena a, float x, float y, float w, float h)
+        {
+            uint crc;
+            if (_pictures.TryGetValue(a.Key, out crc)) ui.Photo(parent, crc, x, y, w, h, 0);
+            else ui.Icon(ui.Panel(parent, x, y, w, h, ui.T.Card), a.Lazy ? "flag" : "map", w / 2f - 14, h / 2f - 14, 28, ui.T.Faint);
+        }
+
+        // ---------- pictures of the islands: rays from a camera on the server, a few per frame, kept as files ----------
+
+        private const int PictureW = 288, PictureH = 162;
+        private const double PictureBudget = 3.5;      // milliseconds per frame
+        private readonly Dictionary<string, uint> _pictures = new Dictionary<string, uint>();
+        private Coroutine _painter;
+
+        private static bool HasPicture(Arena a) => a.Build && !a.Lazy;
+
+        // the place is part of the name: another map gets its own pictures
+        private static string PictureFile(Arena a) => System.IO.Path.Combine(Interface.Oxide.DataDirectory, "Lobby_Pictures",
+            string.Format(CultureInfo.InvariantCulture, "{0}_{1:0}_{2:0.0}_{3:0}.jpg", a.Key, a.Center.x, a.Center.y, a.Center.z));
+
+        private bool LoadPicture(Arena a)
+        {
+            if (_pictures.ContainsKey(a.Key)) return true;
+            string file = PictureFile(a);
+            if (!System.IO.File.Exists(file)) return false;
+            _pictures[a.Key] = UiKit.Store(System.IO.File.ReadAllBytes(file));
+            return true;
+        }
+
+        private bool StartPictures(bool again)
+        {
+            if (_painter != null) return false;
+            var todo = _arenas.Where(a => HasPicture(a) && (again || !_pictures.ContainsKey(a.Key))).ToList();
+            if (todo.Count > 0) _painter = ServerMgr.Instance.StartCoroutine(PaintAll(todo, again));
+            return true;
+        }
+
+        private System.Collections.IEnumerator PaintAll(List<Arena> todo, bool again)
+        {
+            yield return null;      // all from files = done in one go, _painter has to be set before that
+            float start = Time.realtimeSinceStartup;
+            double longest = 0;
+            var watch = new System.Diagnostics.Stopwatch();
+            for (int i = 0; i < todo.Count; i++)
+            {
+                if (again || !LoadPicture(todo[i]))
+                {
+                    var job = Paint(todo[i]);
+                    while (true)
+                    {
+                        watch.Restart();
+                        bool more = false;
+                        try { more = job.MoveNext(); }
+                        catch (System.Exception e) { PrintError("Picture of " + todo[i].Key + ": " + e.Message); }     // the others still get theirs
+                        longest = System.Math.Max(longest, watch.Elapsed.TotalMilliseconds);
+                        yield return null;
+                        if (!more) break;
+                    }
+                }
+                if (i % 4 != 3 && i != todo.Count - 1) continue;
+                foreach (var p in BasePlayer.activePlayerList) if (UiKit.PageOf(p) == "biomes") UiKit.ShowBuild(p, "biomes", false, true, ui => DrawBiomes(ui, p));
+            }
+            _painter = null;
+            if (again) Puts("lobby.pictures: " + todo.Count(a => _pictures.ContainsKey(a.Key)) + " of " + todo.Count + " pictures, longest frame " + longest.ToString("0.0") + " ms, " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s");
+        }
+
+        // RCON: makes every picture again and says how long it took
+        [ConsoleCommand("lobby.pictures")]
+        private void CmdPictures(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection == null && !StartPictures(true)) Puts("lobby.pictures: already at work");
+        }
+
+        private static readonly Vector3 PictureSun = new Vector3(-0.55f, 0.7f, -0.2f).normalized;
+
+        private System.Collections.IEnumerator Paint(Arena a)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            int solid = LayerMask.GetMask("Terrain", "World");
+            var eye = a.Center + new Vector3(-0.62f * PlotHalf, 34f, -0.72f * PlotHalf);
+            eye.y = Mathf.Max(eye.y, TerrainMeta.HeightMap.GetHeight(eye) + 14f);
+            var turn = Quaternion.LookRotation(a.Center + Vector3.up * 7f - eye);
+            var back = Quaternion.Inverse(turn);
+            float zoom = PictureH / 2f / Mathf.Tan(29f * Mathf.Deg2Rad);
+            var px = new Color[PictureW * PictureH];
+            var depth = new float[px.Length];
+            int biome = TerrainMeta.BiomeMap.GetBiomeMaxType(a.Center);
+            for (int i = 0; i < px.Length; i++)
+            {
+                if ((i & 31) == 0 && watch.Elapsed.TotalMilliseconds > PictureBudget) { yield return null; watch.Restart(); }
+                var dir = turn * new Vector3(i % PictureW - PictureW / 2f, i / PictureW - PictureH / 2f, zoom).normalized;
+                var sky = Color.Lerp(new Color(0.74f, 0.83f, 0.9f), new Color(0.33f, 0.53f, 0.78f), Mathf.Clamp01(dir.y * 2.2f));
+                RaycastHit hit;
+                bool ground = Physics.Raycast(eye, dir, out hit, 900f, solid, QueryTriggerInteraction.Ignore);
+                float far = ground ? hit.distance : 1200f, sea = dir.y < 0f ? -eye.y / dir.y : float.MaxValue;
+                Color c;
+                if (sea < far || ground && TerrainMeta.WaterMap.GetHeight(hit.point) > hit.point.y + 0.1f)
+                {
+                    far = Mathf.Min(far, sea);
+                    c = Color.Lerp(new Color(0.12f, 0.27f, 0.36f), sky, 0.3f + 0.4f * (1f + dir.y));
+                }
+                else if (!ground) { px[i] = sky; depth[i] = 1200f; continue; }
+                else
+                {
+                    c = hit.collider is TerrainCollider ? GroundColour(hit.point) : RockColour(hit.point, hit.normal);
+                    float light = Mathf.Max(0f, Vector3.Dot(hit.normal, PictureSun));
+                    if (light > 0f && Physics.Raycast(hit.point + hit.normal * 0.15f, PictureSun, 120f, solid, QueryTriggerInteraction.Ignore)) light = 0f;
+                    c *= 0.5f + 0.62f * light;
+                }
+                px[i] = Color.Lerp(c, sky, Mathf.Clamp01((far - 120f) / 700f));
+                depth[i] = far;
+            }
+
+            // trees have no leaves on the server: a cone or a ball in front of what is behind them
+            var trees = new List<TreeEntity>();
+            Vis.Entities(a.Center, 220f, trees, LayerMask.GetMask("Tree"));
+            foreach (var tree in trees.Distinct().Where(t => t != null && !t.IsDestroyed).OrderByDescending(t => (t.transform.position - eye).sqrMagnitude).ToList())
+            {
+                if (watch.Elapsed.TotalMilliseconds > PictureBudget) { yield return null; watch.Restart(); }
+                if (tree == null || tree.IsDestroyed) continue;
+                string kind = tree.ShortPrefabName;
+                bool cone = kind.Contains("pine") || kind.Contains("douglas") || kind.Contains("fir") || kind.Contains("spruce"), palm = kind.Contains("palm");
+                float tall = Mathf.Clamp(tree.bounds.size.y, 5f, 24f), wide = cone ? tall * 0.2f : palm ? 2.6f : tall * 0.32f;
+                float low = cone ? 0.12f : palm ? 0.72f : 0.3f;
+                var foot = back * (tree.transform.position + Vector3.up * tall * low - eye);
+                var tip = back * (tree.transform.position + Vector3.up * tall - eye);
+                if (foot.z < 6f || tip.z < 6f) continue;
+                var leaf = kind.Contains("dead") || kind.Contains("snag") ? new Color(0.38f, 0.33f, 0.28f) : palm ? new Color(0.36f, 0.46f, 0.2f) : cone ? new Color(0.17f, 0.27f, 0.17f) : new Color(0.29f, 0.4f, 0.17f);
+                if (biome == TerrainBiome.ARCTIC) leaf = Color.Lerp(leaf, new Color(0.86f, 0.9f, 0.94f), 0.45f);
+                float x = PictureW / 2f + tip.x / tip.z * zoom, y0 = PictureH / 2f + foot.y / foot.z * zoom, y1 = PictureH / 2f + tip.y / tip.z * zoom, r = wide / foot.z * zoom;
+                for (int y = Mathf.Max(0, (int)y0); y <= Mathf.Min(PictureH - 1, (int)y1); y++)
+                {
+                    float t = Mathf.Clamp01((y - y0) / Mathf.Max(1f, y1 - y0));
+                    float half = cone ? r * (1f - t) * (y % 3 == 0 ? 0.75f : 1f) : r * Mathf.Sqrt(Mathf.Max(0f, 1f - (2f * t - 1f) * (2f * t - 1f)));
+                    for (int at = Mathf.Max(0, Mathf.CeilToInt(x - half)); at <= Mathf.Min(PictureW - 1, (int)(x + half)); at++)
+                    {
+                        int i = y * PictureW + at;
+                        if (depth[i] < foot.z - wide) continue;
+                        px[i] = leaf * (0.72f + 0.25f * t - 0.22f * (at - x) / Mathf.Max(1f, half) + 0.16f * Mathf.PerlinNoise(at * 0.7f, y * 0.7f));
+                    }
+                }
+            }
+            yield return null;
+
+            var image = new Texture2D(PictureW, PictureH, TextureFormat.RGB24, false);
+            image.SetPixels(px);
+            var bytes = image.EncodeToJPG(88);
+            UnityEngine.Object.Destroy(image);
+            string file = PictureFile(a);
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file));
+            System.IO.File.WriteAllBytes(file, bytes);
+            _pictures[a.Key] = UiKit.Store(bytes);
+        }
+
+        private static Color GroundColour(Vector3 p)
+        {
+            int biome = TerrainMeta.BiomeMap.GetBiomeMaxType(p);
+            bool arid = biome == TerrainBiome.ARID;
+            Color c;
+            switch (TerrainMeta.SplatMap.GetSplatMaxType(p))
+            {
+                case TerrainSplat.SNOW: c = new Color(0.88f, 0.91f, 0.95f); break;
+                case TerrainSplat.SAND: c = arid ? new Color(0.76f, 0.57f, 0.38f) : new Color(0.78f, 0.7f, 0.53f); break;
+                case TerrainSplat.ROCK: c = arid ? new Color(0.62f, 0.45f, 0.32f) : new Color(0.46f, 0.44f, 0.42f); break;
+                case TerrainSplat.GRASS: c = arid ? new Color(0.62f, 0.5f, 0.3f) : biome == TerrainBiome.TUNDRA ? new Color(0.5f, 0.46f, 0.25f) : new Color(0.36f, 0.45f, 0.19f); break;
+                case TerrainSplat.FOREST: c = biome == TerrainBiome.TUNDRA ? new Color(0.44f, 0.35f, 0.2f) : new Color(0.29f, 0.34f, 0.17f); break;
+                case TerrainSplat.STONES: case TerrainSplat.GRAVEL: c = new Color(0.52f, 0.49f, 0.45f); break;
+                default: c = arid ? new Color(0.66f, 0.47f, 0.31f) : new Color(0.42f, 0.34f, 0.24f); break;
+            }
+            return c * (0.84f + 0.2f * Mathf.PerlinNoise(p.x * 0.11f + 500f, p.z * 0.11f + 500f) + 0.12f * Mathf.PerlinNoise(p.x * 1.3f + 500f, p.z * 1.3f + 500f));
+        }
+
+        private static Color RockColour(Vector3 p, Vector3 normal)
+        {
+            int biome = TerrainMeta.BiomeMap.GetBiomeMaxType(p);
+            if (biome == TerrainBiome.ARCTIC && normal.y > 0.62f) return new Color(0.86f, 0.89f, 0.93f);
+            var c = biome == TerrainBiome.ARID ? new Color(0.68f, 0.5f, 0.35f) : new Color(0.47f, 0.45f, 0.43f);
+            return c * (0.85f + 0.3f * Mathf.PerlinNoise((p.x + p.z) * 0.35f + 500f, p.y * 0.9f + 500f));
+        }
+
         private static void ToolCard(UiKit.Ui ui, float x, float w, string icon, string title, string text, string command)
         {
             string card = command == null ? ui.Panel(ui.Root, x, 412, w, 92, ui.T.Quiet, 16) : ui.CardTap(ui.Root, x, 412, w, 92, command);
@@ -3242,6 +3492,7 @@ namespace Oxide.Plugins
                 string page = UiKit.PageOf(p);
                 if (page == "rooms" || page == "build" || page == "play" || page == "match" || page == "raid") OpenMenu(p, page);
                 else if (page == "room") OpenRoom(p);
+                else if (page == "biomes") OpenBiomes(p);
             }
         }
 
@@ -3438,6 +3689,10 @@ namespace Oxide.Plugins
                 _rooms[0].ModeKey = "ffa"; _rooms[0].Owner = 101; OpenRoom(bot); snap("lobby-room-guest");
                 _rooms[0].Owner = 998;
                 _roomOf[bot.userID] = plot; OpenRoom(bot); snap("lobby-room-build");
+                foreach (var a in _arenas.Where(HasPicture).GroupBy(a => a.Category).SelectMany(g => g.Take(2)).Concat(new[] { ArenaOf(plot) }))
+                    if (HasPicture(a) && !LoadPicture(a)) for (var job = Paint(a); job.MoveNext();) { }
+                UiKit.ShowBuild(bot, "biomes", false, true, ui => DrawBiomes(ui, bot)); snap("biomes");
+                UiKit.Close(bot);
                 _roomOf.Remove(bot.userID);
                 ShowHud(bot); Reply(bot, "Back in the lobby.", "check", UiKit.Success); snap("hud-lobby");
                 _roomOf[bot.userID] = _rooms[0];

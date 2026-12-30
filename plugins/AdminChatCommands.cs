@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.24.1")]
+    [Info("Admin Chat Commands", "Alex", "1.25.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -49,7 +49,7 @@ namespace Oxide.Plugins
         private const float HammerRemoveRange = 30f;      // hammer + R removes, hammer + Ctrl+E honeycombs, this far
         private const string HarmonyId = "alex.adminchatcommands";
 
-        [PluginReference] private Plugin Lobby, BaseManager, Loadout;
+        [PluginReference] private Plugin Lobby, BaseManager, Loadout, BuildKeys, SkyControl;
         private static AdminChatCommands _instance;
         private Harmony _harmony;
         private int _removeMask, _entityMask;       // building parts and deployables; for hammer + R also vehicles, items, corpses
@@ -172,6 +172,7 @@ namespace Oxide.Plugins
             _keep.Remove(id);
             _rambo.Remove(id);
             _keysHinted.Remove(id);
+            _brushes.Remove(id);
         }
 
         // Admins get creative mode unless they switched it off (the Lobby plugin turns it on for build rooms);
@@ -231,6 +232,7 @@ namespace Oxide.Plugins
                 _rambo.Remove(id);
                 _speed.Remove(id);
             }
+            SkyControl?.Call("ApplySky", player);
         }
 
         private bool HasBuffs(BasePlayer player)
@@ -320,8 +322,8 @@ namespace Oxide.Plugins
                 "Map marker", "teleport there" },
             new[] { "build", "Build",
                 "/menu", "build menu (middle-click with hammer/plan if switched on there)",
-                "F1: bind rightarrow grade.next", "arrow keys change the grade you build in (also: bind leftarrow grade.prev, bind uparrow grade.skin)",
-                "/bgrade hammer", "on/off: hammer left click = one grade up, right click = one down, with your skins",
+                "F, Ctrl + F", "next and last grade you build in, with hammer or plan in hand (every key can be changed: build menu, Keybinds)",
+                "/bgrade hammer", "on/off: hold left click with the hammer and sweep over parts = your chosen grade and skin, right click = one grade down",
                 "/bgrade all 1-4|skin [force]", "your parts within 100 m to this grade, force = better ones too",
                 "/showtc", "building blocked zones as spheres, hammer on a tool cupboard: only its building stays visible",
                 "Hammer + R", "remove what you look at: building parts, deployables, vehicles, items, corpses",
@@ -397,6 +399,7 @@ namespace Oxide.Plugins
             SaveLegit();
             if (nowLegit) { _godPlayers.Remove(id); _speed.Remove(id); }
             ApplyMode(player);
+            SkyControl?.Call("ApplySky", player);
             SendReply(player, nowLegit
                 ? "Legit mode: creative and admin buffs OFF. Turn off noclip with /noclip first if needed."
                 : "Creative mode: admin buffs ON.");
@@ -1679,38 +1682,51 @@ namespace Oxide.Plugins
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
             if (input == null) return;
-            // hammer + Ctrl+E on a foundation or floor: walls on all its edges and a floor on top (a honeycomb cell)
-            if (input.IsDown(BUTTON.DUCK) && input.WasJustPressed(BUTTON.USE) && HasBuffs(player))
-            {
-                var held = player.GetActiveItem();
-                if (held != null && held.info.shortname == "hammer") { Honeycomb(player); return; }
-            }
-            bool up = input.WasJustPressed(BUTTON.FIRE_PRIMARY), down = input.WasJustPressed(BUTTON.FIRE_SECONDARY);
-            if (up || down)
+            bool down = input.WasJustPressed(BUTTON.FIRE_SECONDARY);
+            if (down || input.IsDown(BUTTON.FIRE_PRIMARY))
             {
                 // not while the hammer does something else: picking a pattern, kept foundations, the named ones of /easybox and /easylocker
                 BuildState mine;
                 var held = _build.TryGetValue(player.userID, out mine) && mine.GradeHammer && mine.Pick == null && !_keep.ContainsKey(player.userID) && HasBuffs(player) ? player.GetActiveItem() : null;
-                if (held != null && held.info.shortname == "hammer" && string.IsNullOrEmpty(held.name)) { GradeClick(player, up ? 1 : -1); return; }
+                if (held != null && held.info.shortname == "hammer" && string.IsNullOrEmpty(held.name))
+                {
+                    if (down) GradeClick(player, -1);
+                    else Paint(player, mine, input.WasJustPressed(BUTTON.FIRE_PRIMARY));
+                    return;
+                }
             }
-            bool reload = input.WasJustPressed(BUTTON.RELOAD);
-            bool middle = input.WasJustPressed(BUTTON.FIRE_THIRD);
-            if ((!reload && !middle) || !HasBuffs(player)) return;
-            var item = player.GetActiveItem();
-            string shortname = item != null ? item.info.shortname : null;
+            if (BuildKeys != null) return;      // there every player has his own keys, it calls the methods below
+            if (input.IsDown(BUTTON.DUCK) && input.WasJustPressed(BUTTON.USE)) KeyHoneycomb(player);
+            else if (input.WasJustPressed(BUTTON.FIRE_THIRD)) KeyMenu(player, true);
+            else if (input.WasJustPressed(BUTTON.RELOAD)) KeyRemove(player);
+        }
 
-            // middle mouse with hammer or building plan: on a build island always these tools (with a tab for the phases of the base),
-            // elsewhere the build menu if that is switched on; again = closed
-            bool island = middle && Lobby?.Call("InBuildRoom", player) is true;
-            if (middle && (shortname == "hammer" || shortname == "building.planner") && (StateOf(player).MiddleMenu || island))
-            {
-                if (island && UiKit.PageOf(player) != null) UiKit.Close(player);
-                else if (UiKit.PageOf(player) == ToolsPage) CloseMenu(player);
-                else ShowMenu(player);
-                return;
-            }
-            if (!reload || shortname != "hammer") return;
+        // ---------- what a key does (called by BuildKeys) ----------
 
+        private bool Hammers(BasePlayer player) => HasBuffs(player) && player.GetActiveItem()?.info.shortname == "hammer";
+
+        // on a foundation or floor: walls on all its edges and a floor on top (a honeycomb cell)
+        private void KeyHoneycomb(BasePlayer player) { if (Hammers(player)) Honeycomb(player); }
+
+        // The build menu, again = closed. plain = middle mouse alone: only with hammer or building plan in hand, on a build island always,
+        // elsewhere if that is switched on.
+        private void KeyMenu(BasePlayer player, bool plain)
+        {
+            if (!HasBuffs(player)) return;
+            bool island = Lobby?.Call("InBuildRoom", player) is true;
+            if (plain && (!BuildsWith(player.GetActiveItem()) || !StateOf(player).MiddleMenu && !island)) return;
+            if ((island || !plain) && UiKit.PageOf(player) != null) UiKit.Close(player);
+            else if (UiKit.PageOf(player) == ToolsPage) CloseMenu(player);
+            else ShowMenu(player);
+        }
+
+        private bool KeyGrade(BasePlayer player, int step) => ChangeGradeOf(player, s => StepGrade(s, step));
+
+        private bool KeySkin(BasePlayer player) => ChangeGradeOf(player, StepSkin);
+
+        private void KeyRemove(BasePlayer player)
+        {
+            if (!Hammers(player)) return;
             var entity = Aimed(player.eyes.HeadRay());
             if (entity == null) return;
             if (BaseManager?.Call("HiddenFor", player, entity) is true) { SendReply(player, "A part hidden by /showtc is in the way. Show everything first: hit the tool cupboard again, or /showtc."); return; }
@@ -1915,16 +1931,68 @@ namespace Oxide.Plugins
             });
         }
 
+        // The modes of the symmetry. BuildState.Orders holds them: 2, 3, 4, 6 = turned that often, the ones below are mirrored
+        private const int MirrorA = 101, MirrorB = 102, Quad = 104;      // over the axis, square to it, both
+
+        private static string ModeName(int mode) => mode == MirrorA || mode == MirrorB ? "SINGLE" : mode == Quad ? "QUAD" : mode + "-WAY";
+
+        private static string ModeList(List<int> modes) => string.Join(", ", modes.Select(n => n == MirrorA ? "single" : n == MirrorB ? "single across" : n == Quad ? "quad" : n + "-way").ToArray());
+
+        // one copy: turned around the centre, or mirrored over an upright plane through it
+        private struct Move
+        {
+            public bool Mirror;
+            public Quaternion Turn;
+            public Vector3 Normal;
+            public Vector3 Of(Vector3 v) => Mirror ? Vector3.Reflect(v, Normal) : Turn * v;
+        }
+
+        private static Move Turned(float angle) => new Move { Turn = Quaternion.Euler(0f, angle, 0f) };
+        private static Move Mirrored(float axis) => new Move { Mirror = true, Normal = Quaternion.Euler(0f, axis, 0f) * Vector3.right };
+
+        // every copy of the active mode, without the original
+        private static List<Move> Moves(BuildState state) => Moves(state.ActiveOrder, state.Axis);
+
+        private static List<Move> Moves(int mode, float axis)
+        {
+            var moves = new List<Move>();
+            if (mode == MirrorA || mode == Quad) moves.Add(Mirrored(axis));
+            if (mode == MirrorB || mode == Quad) moves.Add(Mirrored(axis + 90f));
+            if (mode == Quad) moves.Add(Turned(180f));
+            if (mode < MirrorA) for (int k = 1; k < mode; k++) moves.Add(Turned(360f * k / mode));
+            return moves;
+        }
+
+        private static Vector3 PlaceOf(BaseEntity source, Vector3 center, Move move)
+        {
+            var at = center + move.Of(source.transform.position - center);
+            at.y = source.transform.position.y;
+            return at;
+        }
+
+        // Nothing can really be mirrored, only turned. Most parts look the same mirrored left to right, so their front is mirrored.
+        // Walls and what fills them run along their forward axis and have the soft side left: there the right side is mirrored.
+        // Hinged doors and gates have a hinge: it goes to the mirrored spot, so the door opens to the other side.
+        // L and U stairs only exist in one direction: they start at the mirrored edge and turn the same way as the original.
+        private static Quaternion TurnOf(BaseEntity source, Move move)
+        {
+            var t = source.transform;
+            if (!move.Mirror) return move.Turn * t.rotation;
+            string name = source.ShortPrefabName;
+            bool side = (name.StartsWith("wall") || name.StartsWith("shutter") || name.StartsWith("door.double") || !(source is BuildingBlock) && name.StartsWith("floor.triangle"))
+                && !IsHighWall(source) && !name.Contains(".gate");
+            return Quaternion.LookRotation(side ? -move.Of(t.forward) : move.Of(t.forward), move.Of(t.up));
+        }
+
+        // where the middle of the copy is
+        private static Vector3 SlotOf(BaseEntity source, Vector3 center, Move move) => PlaceOf(source, center, move) + TurnOf(source, move) * source.bounds.center;
+
         private List<BuildingBlock> SymmetricTwins(BuildingBlock source, BuildState state)
         {
             var twins = new List<BuildingBlock>();
-            int order = state.ActiveOrder;
-            if (order == 0) return twins;
-            Vector3 sourceCenter = WorldCenter(source);
-            for (int k = 1; k < order; k++)
+            foreach (var move in Moves(state))
             {
-                Vector3 slot = state.Center + Quaternion.Euler(0f, 360f * k / order, 0f) * (sourceCenter - state.Center);
-                slot.y = sourceCenter.y;
+                Vector3 slot = SlotOf(source, state.Center, move);
                 var found = new List<BuildingBlock>();
                 Vis.Entities(slot, 2f, found, LayerMask.GetMask("Construction"));
                 foreach (var block in found)
@@ -1962,34 +2030,33 @@ namespace Oxide.Plugins
 
         // Where the copies of a deployable belong. A high wall stands around the whole base: it follows the symmetry the foundations
         // really have (not a 4x the base has outgrown), and where the base is mirrored it is mirrored too.
-        private static List<KeyValuePair<Vector3, Quaternion>> Spots(BaseEntity source, BuildState state)
+        private struct Spot { public Vector3 Key; public Quaternion Value; public bool Mirror; }
+
+        private static List<Spot> Spots(BaseEntity source, BuildState state)
         {
-            var spots = new List<KeyValuePair<Vector3, Quaternion>>();
+            var spots = new List<Spot>();
             int order = state.ActiveOrder;
             if (order == 0 || source.GetParentEntity() != null) return spots;
             Vector3 center = state.Center, position = source.transform.position;
-            var start = new List<KeyValuePair<Vector3, Quaternion>> { new KeyValuePair<Vector3, Quaternion>(position, source.transform.rotation) };
-            if (IsHighWall(source))
+            bool high = IsHighWall(source);
+            var moves = Moves(state);
+            if (high && order < MirrorA)
             {
-                Vector3 axis;
-                order = RealSymmetry(center, state, out axis);
-                if (axis != Vector3.zero)
-                {
-                    System.Func<Vector3, Vector3> mirror = v => Vector3.Reflect(v, axis);
-                    start.Add(new KeyValuePair<Vector3, Quaternion>(center + mirror(position - center), Quaternion.LookRotation(mirror(source.transform.forward), mirror(source.transform.up))));
-                }
+                Vector3 normal;
+                order = RealSymmetry(center, state, out normal);
+                moves = Moves(order, 0f);
+                // a mirrored and turned copy is mirrored over another plane, half the angle further
+                if (normal != Vector3.zero)
+                    for (int k = 0; k < order; k++) moves.Add(new Move { Mirror = true, Normal = Quaternion.Euler(0f, 180f * k / order, 0f) * normal });
             }
-            foreach (var from in start)
-                for (int k = 0; k < order; k++)
-                {
-                    var turn = Quaternion.Euler(0f, 360f * k / order, 0f);
-                    Vector3 spot = center + turn * (from.Key - center);
-                    spot.y = position.y;
-                    // a wall across the mirror axis is its own mirror image
-                    float own = start.Count > 1 ? 2f : 0.3f;
-                    if (Dist2D(spot, position) < own || spots.Any(x => Dist2D(x.Key, spot) < own)) continue;
-                    spots.Add(new KeyValuePair<Vector3, Quaternion>(spot, turn * from.Value));
-                }
+            foreach (var move in moves)
+            {
+                Vector3 spot = PlaceOf(source, center, move);
+                // what stands on the mirror axis is its own mirror image; a copy that would stick in the original is none either
+                float own = !moves.Any(m => m.Mirror) ? 0.3f : high ? 2f : Mathf.Max(0.3f, Mathf.Min(source.bounds.size.x, source.bounds.size.z) * 0.8f);
+                if (Dist2D(spot, position) < own || spots.Any(x => Dist2D(x.Key, spot) < own)) continue;
+                spots.Add(new Spot { Key = spot, Value = TurnOf(source, move), Mirror = move.Mirror });
+            }
             return spots;
         }
 
@@ -2008,7 +2075,7 @@ namespace Oxide.Plugins
                 points.Count(p => { var to = move(p.Value); return points.Any(q => q.Key == p.Key && Dist2D(q.Value, to) < SymmetryTolerance); }) / (float)points.Count;
             System.Func<int, bool> turns = n => share(v => Quaternion.Euler(0f, 360f / n, 0f) * v) >= SymmetryShare;
             int order = state.ActiveOrder;
-            if (!turns(order)) order = state.Orders.OrderByDescending(n => n).Where(turns).DefaultIfEmpty(order).First();
+            if (!turns(order)) order = state.Orders.Where(n => n < MirrorA).OrderByDescending(n => n).Where(turns).DefaultIfEmpty(order).First();
             // mirror planes run along or across the foundations, or in the steps of triangles
             float best = SymmetryShare;
             foreach (int yaw in foundations.Select(b => Mathf.RoundToInt(b.transform.eulerAngles.y * 2f) % 30).Distinct())
@@ -2044,11 +2111,13 @@ namespace Oxide.Plugins
             public int GradeType = -1;      // BuildingGrade.Enum as int, -1 = no auto-upgrade
             public ulong SkinId;
             public Dictionary<int, ulong> Skins = new Dictionary<int, ulong>();   // grade -> skin last picked for it
-            public bool GradeHammer;        // /bgrade hammer: left click one grade up, right click one down
+            public bool GradeHammer;        // /bgrade hammer: left mouse held paints the chosen grade, right click one grade down
             public bool HasCenter;
             public float CenterX, CenterY, CenterZ;
             public string CenterInfo = "";
-            public List<int> Orders = new List<int>(); // symmetry orders the base around the center allows
+            public List<int> Orders = new List<int>(); // symmetry modes the base around the center allows
+            public float Axis;              // yaw of the mirror axis of SINGLE and QUAD
+            public List<float> Shape = new List<float>();   // outline of the foundations at the center, x/y pairs with the axis up, for the pictures
             public int Order;               // index into Orders
             public bool Enabled;            // "Toggle Symmetry" keeps the centre but pauses copying
             public uint ContainerColour;    // locked container colour, 0 = not decided yet
@@ -2152,7 +2221,7 @@ namespace Oxide.Plugins
             else CmdMenu(player, command, args);
         }
 
-        // ---------- /bgrade hammer: left click one grade up, right click one down ----------
+        // ---------- /bgrade hammer: left mouse held paints the chosen grade, right click one grade down ----------
 
         private void ToggleGradeHammer(BasePlayer player)
         {
@@ -2161,8 +2230,108 @@ namespace Oxide.Plugins
             state.GradeHammer = !state.GradeHammer;
             SaveBuildStates();
             SendReply(player, state.GradeHammer
-                ? "<color=#40ff40>Grade hammer on.</color> Look at a part with your hammer: <color=#ffd966>left click</color> one grade up, <color=#ffd966>right click</color> one grade down, with your skins and symmetry. Off: /bgrade hammer"
+                ? "<color=#40ff40>Grade hammer on.</color> <color=#ffd966>Hold left click</color> with your hammer and sweep over parts: they get exactly the grade and skin you picked. <color=#ffd966>Right click</color> one grade down. Symmetry counts. Off: /bgrade hammer"
                 : "Grade hammer off.");
+        }
+
+        private const float PaintInterval = 0.08f;
+
+        private class Brush { public float Next; public ulong Last; public readonly HashSet<BuildingBlock> Done = new HashSet<BuildingBlock>(); }
+        private readonly Dictionary<ulong, Brush> _brushes = new Dictionary<ulong, Brush>();
+
+        // every tick while the left mouse is held; first = just pressed, only then it answers what does not work
+        private void Paint(BasePlayer player, BuildState state, bool first)
+        {
+            Brush brush;
+            if (!_brushes.TryGetValue(player.userID, out brush)) _brushes[player.userID] = brush = new Brush();
+            if (first) brush.Last = 0;
+            else if (Time.realtimeSinceStartup < brush.Next) return;
+            brush.Next = Time.realtimeSinceStartup + PaintInterval;
+            RaycastHit hit;
+            if (!Physics.Raycast(player.eyes.HeadRay(), out hit, HammerRemoveRange, _removeMask, QueryTriggerInteraction.Ignore)) return;
+            var block = hit.GetEntity() as BuildingBlock;
+            if (block == null || block.IsDestroyed || block.net == null || block.net.ID.Value == brush.Last) return;
+            if (ChosenGrade(state) == null) { if (first) UiKit.Toast(player, "Pick a grade first", "circle-alert", UiKit.Warn); return; }
+            if (BaseManager?.Call("HiddenFor", player, block) is true) { if (first) UiKit.Toast(player, "A part hidden by /showtc is in the way", "circle-alert", UiKit.Warn); return; }
+            brush.Last = block.net.ID.Value;
+            var changed = PaintBlock(player, block, state);
+            if (changed.Count == 0) return;
+            // one message and one entry in the recording for a whole sweep, not one per part
+            if (brush.Done.Count == 0) timer.Once(0.6f, () => Painted(player, brush));
+            brush.Done.UnionWith(changed);
+        }
+
+        private void Painted(BasePlayer player, Brush brush)
+        {
+            var done = brush.Done.Where(b => b != null && !b.IsDestroyed).ToList();
+            brush.Done.Clear();
+            if (player == null || done.Count == 0) return;
+            var look = ChosenGrade(StateOf(player));
+            UiKit.Toast(player, done.Count + (done.Count == 1 ? " part" : " parts") + (look != null ? ": " + (look.Skin != 0 ? GradeName(look) : GradeWords[(int)look.Grade]) : ""), "circle-check", UiKit.Success);
+            foreach (var building in done.GroupBy(b => b.buildingID)) BaseManager?.Call("OnStructureUpgrade", building.First(), player);
+        }
+
+        // The part and its symmetric twins in exactly the chosen look, up or down; returns what was changed. A part without that skin
+        // gets the plain grade.
+        private List<BuildingBlock> PaintBlock(BasePlayer player, BuildingBlock block, BuildState state)
+        {
+            var changed = new List<BuildingBlock>();
+            var chosen = ChosenGrade(state);
+            if (chosen == null || block.blockDefinition == null) return changed;
+            ulong skin = block.blockDefinition.GetGrade(chosen.Grade, chosen.Skin) != null ? chosen.Skin : 0;
+            if (skin == 0 && block.blockDefinition.GetGrade(chosen.Grade, 0) == null) return changed;
+            uint colour = skin != 0 ? ResolveColour(player, block, state, skin) : 0;
+            foreach (var b in new[] { block }.Concat(SymmetricTwins(block, state)))
+            {
+                if (b.grade == chosen.Grade && b.skinID == skin && (colour == 0 || ColourOf(b) == 0 || ColourOf(b) == colour)) continue;
+                ChangeGrade(b, chosen.Grade, skin, colour > 0 ? (uint?)colour : null);
+                b.SetHealthToMax();
+                b.SendNetworkUpdate();
+                changed.Add(b);
+                if (colour == 0 && skin != 0 && ColourOf(b) > 0) state.ContainerColour = colour = ColourOf(b);      // the game rolled one: it stays
+            }
+            return changed;
+        }
+
+        // RCON: stone, metal, HQM, wood and twig all become the picked skin, once; twig picked = nothing
+        [ConsoleCommand("paint.test")]
+        private void ConPaintTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            if (_grades.Count == 0) LoadGradeOptions();
+            var bad = new List<string>();
+            var made = new List<BuildingBlock>();
+            var at = new Vector3(0f, 900f, 200f);
+            try
+            {
+                for (int i = 0; i < 10; i++)        // two rows, each the half turn of the other
+                {
+                    int n = i < 5 ? i : 9 - i;
+                    var b = (BuildingBlock)GameManager.server.CreateEntity(FoundationPrefab, at + new Vector3(i < 5 ? 6f * (n - 2) : -6f * (n - 2), 0f, i < 5 ? 6f : -6f));
+                    b.grounded = true;
+                    b.enableSaving = false;
+                    b.Spawn();
+                    b.AttachToBuilding(BuildingManager.server.NewBuildingID());
+                    if (n > 0) ChangeGrade(b, (BuildingGrade.Enum)n, _skins[(BuildingGrade.Enum)n].Last().Skin, 1);
+                    made.Add(b);
+                }
+                Physics.SyncTransforms();
+                foreach (var grade in new[] { BuildingGrade.Enum.Stone, BuildingGrade.Enum.Metal, BuildingGrade.Enum.Wood })
+                {
+                    var state = new BuildState { GradeType = (int)grade, SkinId = _skins[grade].Last().Skin, ContainerColour = 2, HasCenter = true, Enabled = true, Center = at };
+                    state.Orders.Add(2);
+                    int first = 0, again = 0;
+                    foreach (var b in made.Take(5)) first += PaintBlock(null, b, state).Count;
+                    foreach (var b in made) again += PaintBlock(null, b, state).Count;
+                    int wrong = made.Count(b => b.grade != grade || b.skinID != state.SkinId);
+                    if (first < 8 || again > 0 || wrong > 0) bad.Add(grade + ": " + first + " painted, " + again + " again, " + wrong + " wrong");
+                    state.BgradeOn = false;
+                    if (PaintBlock(null, made[0], state).Count > 0) bad.Add("twig painted");
+                }
+            }
+            catch (System.Exception e) { bad.Add(e.ToString()); }
+            finally { foreach (var b in made) if (!b.IsDestroyed) b.Kill(); }
+            Puts("paint.test: " + (bad.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", bad.ToArray())));
         }
 
         private void GradeClick(BasePlayer player, int step)
@@ -2337,6 +2506,15 @@ namespace Oxide.Plugins
             GradeBar(player, player.GetActiveItem());
         }
 
+        // after a menu command: a key can send it too, then the page stays closed and a toast says what changed
+        private void Refresh(BasePlayer player, string told = null)
+        {
+            if (UiKit.PageOf(player) == ToolsPage) { ShowMenu(player); return; }
+            SaveBuildStates();
+            GradeBar(player, player.GetActiveItem());
+            if (told != null) UiKit.Toast(player, told, "circle-check", UiKit.Success);
+        }
+
         // answers go to the chat, and on top of the build menu while that covers the chat
         private new void SendReply(BasePlayer player, string text)
         {
@@ -2377,8 +2555,9 @@ namespace Oxide.Plugins
         // a cell of a strip: { label, command } = button, with a third word "on"/"off" = switch
         private void DrawStrips(UiKit.Ui ui, BasePlayer player, BuildState state)
         {
-            bool admin = player.IsAdmin;
-            float row = Mathf.Min((UiKit.BoardPage - (admin ? 4 * 40f - 8f : 3 * 40f - 8f)) / (admin ? 13f : 12f), 39f), y = 0f;
+            // everybody has a time of his own with SkyControl, without it only admins set the one of the server
+            bool sky = SkyControl != null, time = sky || player.IsAdmin;
+            float row = Mathf.Min((UiKit.BoardPage - (time ? 4 * 40f - 8f : 3 * 40f - 8f)) / (time ? 13f : 12f), 39f), y = 0f;
             var bases = BaseManager?.Call("MenuState", player) as bool[] ?? new bool[2];
             System.Func<bool, string> sw = on => on ? "on" : "off";
 
@@ -2420,8 +2599,8 @@ namespace Oxide.Plugins
                 ui.Secondary(card, 134, 28 + 2 * row, 118, row - 4, "Keep", "menu.run clear cancel");
             }
 
-            if (admin) Strip(ui, ref y, row, 1, "Time", new List<string[]>
-                { new[] { "Dawn", "menu.run time 6:00" }, new[] { "Noon", "menu.run time 12:00" }, new[] { "Dusk", "menu.run time 19:00" }, new[] { "Night", "menu.run time 0:00" } }, 4);
+            if (time) Strip(ui, ref y, row, 1, sky ? "Your time" : "Time", new[] { "Dawn 6", "Noon 12", "Dusk 19", "Night 0" }
+                .Select(t => t.Split(' ')).Select(t => new[] { t[0], sky ? "sky.ui time " + t[1] : "menu.run time " + t[1] + ":00" }).ToList(), 4);
         }
 
         private static string Strip(UiKit.Ui ui, ref float y, float row, int rows, string title, List<string[]> cells, int columns = 2)
@@ -2471,55 +2650,75 @@ namespace Oxide.Plugins
             }
         }
 
-        private static readonly int[] Sides = { 2, 3, 4, 6 };
-
         private void DrawSymmetryTile(UiKit.Ui ui, BuildState state)
         {
             bool set = state.HasCenter && state.Orders.Count > 0, on = state.HasCenter && state.Enabled;
             int shown = set ? state.Orders[Mathf.Clamp(state.Order, 0, state.Orders.Count - 1)] : 0;
             string card = ui.Tile(ui.Root, Col(2), Row(0), TileW, TileH, "Symmetry", state.HasCenter ? null : "No center set", "menu.toggle", on);
-            for (int i = 0; i < Sides.Length; i++)
+            var modes = set ? state.Orders : new List<int> { MirrorA, Quad, 2, 4 };
+            bool two = modes.Count > 4;         // two rows leave no room for the text
+            int columns = two ? (modes.Count + 1) / 2 : 4;
+            float w = (206f - (columns - 1) * 4f) / columns, h = two ? 44f : 60f;
+            if (state.Pick != null) ui.Text(card, 10, 32, 206, 88, "Hit the foundations of the center with the hammer: one, two triangles, a square of four, or the whole pattern. Then finish here.", 12, ui.T.Muted, TextAnchor.UpperLeft);
+            else
             {
-                int n = Sides[i];
-                bool can = set && state.Orders.Contains(n);
-                string cell = ui.Pick(card, 10 + i * 52, 32, 50, 60, can && n == shown, can ? "menu.symset " + n : null);
-                DrawSymmetryShape(ui, cell, n, can, can && n == shown && on);
-                ui.Text(cell, 0, 42, 50, 16, n + "-WAY", 11, can ? ui.T.Text : ui.T.Faint, TextAnchor.MiddleCenter, UiKit.Strong);
+                for (int i = 0; i < modes.Count; i++)
+                {
+                    int mode = modes[i];
+                    bool chosen = set && mode == shown;
+                    string cell = ui.Pick(card, 10 + i % columns * (w + 4f), 31 + i / columns * (h + 3f), w, h, chosen, set ? "menu.symset " + mode : null);
+                    DrawSymmetryShape(ui, cell, state, mode, w, h - 15f, set ? ui.T.Muted : ui.T.FillPressed, !set ? ui.T.FillPressed : chosen && on ? ui.T.Accent : ui.T.Text);
+                    ui.Text(cell, 0, h - 16f, w, 14, ModeName(mode), 10, set ? ui.T.Text : ui.T.Faint, TextAnchor.MiddleCenter, UiKit.Strong);
+                }
+                if (!two) ui.Text(card, 10, 94, 206, 30, set ? state.CenterInfo : "Stand on the center, or hit its foundations with the hammer.", 11, ui.T.Muted);
             }
-            ui.Text(card, 10, 94, 206, 30, state.Pick != null ? "Hit the pattern foundations with the hammer, then finish here." : state.HasCenter ? state.CenterInfo : "Set the center, then hit the symmetric foundations with the hammer.", 11, ui.T.Muted);
             if (state.Pick != null) ui.Primary(card, 10, 126, 206, 24, "Finish pattern (" + state.Pick.Count + ")", "menu.center", ui.T.Accent, null, 13);
             else ui.Secondary(card, 10, 126, 206, 24, "SET CENTER", "menu.center", null, 13);
             ui.Secondary(card, 10, 153, 100, 22, "Copy nearby", "menu.copysym", null, 12);
             ui.Danger(card, 116, 153, 100, 22, "Delete", state.HasCenter ? "menu.delete" : null, null, 12);
         }
 
-        // a small regular outline, the edges that repeat are marked
-        private static void DrawSymmetryShape(UiKit.Ui ui, string parent, int sides, bool can, bool active)
+        // the foundations at the centre from above: one edge and all its copies are marked, the mirror axes dotted
+        private static void DrawSymmetryShape(UiKit.Ui ui, string parent, BuildState state, int mode, float w, float h, string line, string mark)
         {
-            const float cx = 25f, cy = 23f, radius = 15f;
             var v = new List<Vector2>();
-            float hx = sides == 2 ? 17f : 12.5f, hy = sides == 2 ? 9f : 12.5f;
-            if (sides == 2 || sides == 4) v.AddRange(new[] { new Vector2(cx - hx, cy - hy), new Vector2(cx + hx, cy - hy), new Vector2(cx + hx, cy + hy), new Vector2(cx - hx, cy + hy) });
-            else
-                for (int i = 0; i < sides; i++)
-                {
-                    float angle = (90f - 360f * i / sides) * Mathf.Deg2Rad;
-                    v.Add(new Vector2(cx + radius * Mathf.Cos(angle), cy - radius * Mathf.Sin(angle) + (sides == 3 ? 3f : 0f)));
-                }
-            int every = v.Count / sides;
-            for (int e = 0; e < v.Count; e++)
+            for (int i = 0; i + 1 < state.Shape.Count; i += 2) v.Add(new Vector2(state.Shape[i], state.Shape[i + 1]));
+            if (v.Count < 3)       // no center, or one of an older version
             {
-                Vector2 a = v[e], b = v[(e + 1) % v.Count];
-                ui.Line(parent, a.x, a.y, b.x, b.y, 1.5f, can ? ui.T.Muted : ui.T.FillPressed);
-                if (active && e % every == 0) { Vector2 half = Vector2.Lerp(a, b, 0.5f); ui.Line(parent, a.x, a.y, half.x, half.y, 3f, ui.T.Accent); }
+                v.Clear();
+                int sides = mode == 3 || mode == 6 ? mode : 4;
+                for (int i = 0; i < sides; i++) { float angle = (i + (sides == 4 ? 0.5f : 0f)) * 2f * Mathf.PI / sides; v.Add(new Vector2(Mathf.Sin(angle), Mathf.Cos(angle))); }
             }
+            float cx = w / 2f, cy = h / 2f + 1f, scale = Mathf.Min((w - 14f) / 2f / v.Max(p => Mathf.Abs(p.x)), (h - 12f) / 2f / v.Max(p => Mathf.Abs(p.y)));
+            System.Action<Vector2, Vector2, float, string> draw = (a, b, width, color) => ui.Line(parent, cx + a.x * scale, cy - a.y * scale, cx + b.x * scale, cy - b.y * scale, width, color);
+            var ray = new Vector2(0.02f, 1f);       // just right of the axis: the edge there is the marked one
+            Vector2 from = Vector2.zero, to = Vector2.zero;
+            for (int i = 0; i < v.Count; i++)
+            {
+                Vector2 a = v[i], b = v[(i + 1) % v.Count], along = b - a;
+                draw(a, b, 1.5f, line);
+                float turn = Cross(along, ray), t = Mathf.Abs(turn) < 0.0001f ? -1f : -Cross(a, ray) / turn;
+                if (t < 0f || t > 1f || (a + along * t).y <= 0f) continue;
+                // an edge across the axis is its own mirror image: only its right half
+                if (a.x * b.x < -0.01f) { Vector2 middle = a + along * (-a.x / along.x); if (a.x < 0f) a = middle; else b = middle; }
+                from = a;
+                to = b;
+            }
+            draw(from, to, 3f, mark);
+            foreach (var move in Moves(mode, 0f))
+            {
+                Vector3 a = move.Of(new Vector3(from.x, 0f, from.y)), b = move.Of(new Vector3(to.x, 0f, to.y));
+                draw(new Vector2(a.x, a.z), new Vector2(b.x, b.z), 3f, mark);
+            }
+            if (mode == MirrorA || mode == Quad) for (float y = 2f; y < h; y += 5f) ui.Panel(parent, cx - 0.5f, y, 1, 2, mark);
+            if (mode == MirrorB || mode == Quad) for (float x = 4f; x < w - 4f; x += 5f) ui.Panel(parent, x, cy - 0.5f, 2, 1, mark);
         }
 
         private void DrawUpgradeTile(UiKit.Ui ui, BuildState state)
         {
             string card = ui.Tile(ui.Root, Col(3), Row(0), TileW, TileH, "Upgrade");
             ui.Switch(card, 10, 32, 206, "Grade hammer", state.GradeHammer, "menu.run bgrade hammer");
-            ui.Text(card, 10, 55, 206, 16, "Left click one up, right click one down", 11, ui.T.Muted);
+            ui.Text(card, 10, 55, 206, 16, "Hold left: your grade. Right: one down", 11, ui.T.Muted);
             GradeOption ask = state.AskGrade > 0 ? FindGrade(state.AskGrade.ToString()) : null;
             if (ask != null)
             {
@@ -2668,7 +2867,7 @@ namespace Oxide.Plugins
                 else if (what == "off" || parts.TryGetValue(host, out now) && now == word) parts.Remove(host);
                 else if (PartPrefab(word) != null) parts[host] = word;
             }
-            ShowMenu(player);
+            Refresh(player);
         }
 
         private static string PartPrefab(string item) => ItemManager.FindItemDefinition(item)?.GetComponent<ItemModDeployable>()?.entityPrefab?.resourcePath;
@@ -2749,7 +2948,7 @@ namespace Oxide.Plugins
             if (!BuildsWith(held) || !HasBuffs(player)) { UiKit.Hide(player, GradeBarUi); return; }
             var state = StateOf(player);
             DrawGradeBar(player, state);
-            if (NeedsKeyHint(player.userID, state)) base.SendReply(player, KeyHint);
+            if (BuildKeys == null && NeedsKeyHint(player.userID, state)) base.SendReply(player, KeyHint);
         }
 
         private const string KeyHint = "<color=#FF6B12>Grade keys are not bound yet.</color> Press F1 and enter once:\n<color=#ffd966>bind rightarrow grade.next</color>\n<color=#ffd966>bind leftarrow grade.prev</color>\nThen the arrow keys change the grade you build in.";
@@ -2764,7 +2963,7 @@ namespace Oxide.Plugins
             if (player == null) return;
             var state = StateOf(player);
             if (!state.GradeKeys) { state.GradeKeys = true; SaveBuildStates(); }
-            ChangeGradeOf(arg, s => StepGrade(s, step));
+            KeyGrade(player, step);
         }
 
         private void DrawGradeBar(BasePlayer player, BuildState state)
@@ -2808,20 +3007,19 @@ namespace Oxide.Plugins
         private void StepGrade(BuildState state, int step) => SetGrade(state, Cycle(ChosenGrade(state) == null ? 0 : state.GradeType, step, 0, GradeWords.Length - 1));
 
         // from a key or the bar; does nothing without plan or hammer in the hand, he would not see what changes
-        private void ChangeGradeOf(ConsoleSystem.Arg arg, System.Action<BuildState> change)
+        private bool ChangeGradeOf(BasePlayer player, System.Action<BuildState> change)
         {
-            var player = MenuPlayer(arg);
-            if (player == null || !BuildsWith(player.GetActiveItem())) return;
+            if (player == null || !HasBuffs(player) || !BuildsWith(player.GetActiveItem())) return false;
             if (_grades.Count == 0) LoadGradeOptions();
             change(StateOf(player));
-            if (UiKit.PageOf(player) == ToolsPage) ShowMenu(player);
-            else GradeBar(player, player.GetActiveItem());
+            Refresh(player);
+            return true;
         }
 
         [ConsoleCommand("grade.next")] private void ConGradeNext(ConsoleSystem.Arg arg) => KeyStep(arg, 1);
         [ConsoleCommand("grade.prev")] private void ConGradePrev(ConsoleSystem.Arg arg) => KeyStep(arg, -1);
-        [ConsoleCommand("grade.set")] private void ConGradeSet(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, s => SetGrade(s, Mathf.Clamp(arg.GetInt(0, 0), 0, GradeWords.Length - 1)));
-        [ConsoleCommand("grade.skin")] private void ConGradeSkin(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, StepSkin);
+        [ConsoleCommand("grade.set")] private void ConGradeSet(ConsoleSystem.Arg arg) => ChangeGradeOf(arg.Player(), s => SetGrade(s, Mathf.Clamp(arg.GetInt(0, 0), 0, GradeWords.Length - 1)));
+        [ConsoleCommand("grade.skin")] private void ConGradeSkin(ConsoleSystem.Arg arg) => ChangeGradeOf(arg.Player(), StepSkin);
 
         private void StepSkin(BuildState state)
         {
@@ -2910,7 +3108,7 @@ namespace Oxide.Plugins
             var player = MenuPlayer(arg);
             if (player == null) return;
             StateOf(player).AskGrade = arg.GetInt(0, 0);
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.symset")]
@@ -2921,7 +3119,7 @@ namespace Oxide.Plugins
             var state = StateOf(player);
             int at = state.Orders.IndexOf(arg.GetInt(0, 0));
             if (at >= 0) { state.Order = at; state.Enabled = state.HasCenter; }
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.guntab")]
@@ -2930,7 +3128,7 @@ namespace Oxide.Plugins
             var player = MenuPlayer(arg);
             if (player == null) return;
             StateOf(player).GunTab = arg.GetString(0, "rifle");
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.turretgun")]
@@ -2944,7 +3142,7 @@ namespace Oxide.Plugins
                 : GunTabs.Any(t => TurretGuns(t[0]).Contains(name)) ? new GunKind { Name = name } : null;
             if (kind == null) SendReply(player, "No gun in your hotbar that works in an auto turret.");
             else SetTurretGun(player, kind);
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.bring")]
@@ -2964,7 +3162,7 @@ namespace Oxide.Plugins
                 last.SendNetworkUpdateImmediate();
                 SendReply(player, "Here it is.");
             }
-            ShowMenu(player);
+            Refresh(player);
         }
 
         private void OnUiPreview(BasePlayer bot, System.Action<string> snap)
@@ -2983,8 +3181,9 @@ namespace Oxide.Plugins
             state.ContainerColour = 3;
             state.HasCenter = state.Enabled = state.AutoLock = true;
             state.LockCode = "4821";
-            state.CenterInfo = "Center between 8 foundations";
-            state.Orders.AddRange(new[] { 2, 3, 6 });
+            state.CenterInfo = "8 foundations: single, single across, quad, 2-way";
+            state.Orders.AddRange(new[] { MirrorA, MirrorB, Quad, 2 });
+            state.Shape.AddRange(new[] { 0f, 1.5f, 2.6f, 0f, 0f, -1.5f, -2.6f, 0f });
             state.Order = 2;
             state.AutoParts["wall.doorway"] = "door.hinged.metal";
             state.AutoParts["wall.window"] = "shutter.metal.embrasure.a";
@@ -3026,7 +3225,7 @@ namespace Oxide.Plugins
             var state = StateOf(player);
             state.BgradeOn = !state.BgradeOn;
             if (state.BgradeOn && state.GradeType < 0 && _grades.Count > 0) state.GradeType = (int)_grades[0];
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.gradeset")]
@@ -3040,7 +3239,7 @@ namespace Oxide.Plugins
             if (state.GradeType != grade) state.SkinId = 0;
             state.GradeType = grade;
             state.BgradeOn = true;
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.skinset")]
@@ -3053,7 +3252,7 @@ namespace Oxide.Plugins
             ulong skin;
             if (selected == null || !ulong.TryParse(arg.GetString(0, ""), out skin)) return;
             foreach (var option in _skins[selected.Grade]) if (option.Skin == skin) state.SkinId = state.Skins[(int)selected.Grade] = skin;
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.colour")]
@@ -3066,7 +3265,7 @@ namespace Oxide.Plugins
             uint index = (uint)arg.GetInt(0, 0);
             if (palette == null || index < 1 || index > palette.Length) return;
             state.ContainerColour = index;
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.sym")]
@@ -3076,7 +3275,7 @@ namespace Oxide.Plugins
             if (player == null) return;
             var state = StateOf(player);
             if (state.HasCenter && state.Orders.Count > 0) state.Order = Cycle(state.Order, arg.GetInt(0, 1), 0, state.Orders.Count - 1);
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.toggle")]
@@ -3086,8 +3285,8 @@ namespace Oxide.Plugins
             if (player == null) return;
             var state = StateOf(player);
             if (state.HasCenter) state.Enabled = !state.Enabled;
-            else SendReply(player, "Press Set Symmetry first.");
-            ShowMenu(player);
+            else SendReply(player, "Set the center first.");
+            Refresh(player, state.HasCenter ? "Symmetry " + (state.Enabled ? "on: " + ModeName(state.ActiveOrder) : "off") : null);
         }
 
         [ConsoleCommand("menu.delete")]
@@ -3100,7 +3299,7 @@ namespace Oxide.Plugins
             state.Enabled = false;
             state.Orders.Clear();
             state.Order = 0;
-            ShowMenu(player);
+            Refresh(player);
         }
 
         // takes over the symmetry of another player whose centre is closest to you (their base, within CopyRange)
@@ -3130,11 +3329,13 @@ namespace Oxide.Plugins
             state.CenterInfo = from.CenterInfo;
             state.Orders = new List<int>(from.Orders);
             state.Order = Mathf.Clamp(from.Order, 0, from.Orders.Count - 1);
+            state.Axis = from.Axis;
+            state.Shape = new List<float>(from.Shape);
             state.HasCenter = true;
             state.Enabled = true;
             var owner = BasePlayer.FindByID(fromId) ?? BasePlayer.FindSleeping(fromId);
-            SendReply(player, "Symmetry copied from " + (owner != null ? owner.displayName : fromId.ToString()) + ": " + state.ActiveOrder + "-sided.");
-            ShowMenu(player);
+            SendReply(player, "Symmetry copied from " + (owner != null ? owner.displayName : fromId.ToString()) + ": " + ModeName(state.ActiveOrder) + ".");
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.center")]
@@ -3155,7 +3356,7 @@ namespace Oxide.Plugins
             state.Pick = null;
             pick.RemoveWhere(f => f == null || f.IsDestroyed);
             SetCenter(player, state, pick.Count > 0 ? pick : null);
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.open")]
@@ -3184,7 +3385,7 @@ namespace Oxide.Plugins
             if (player == null) return;
             var state = StateOf(player);
             state.AutoLock = !state.AutoLock;
-            ShowMenu(player);
+            Refresh(player, "Auto code lock " + (state.AutoLock ? "on" : "off"));
         }
 
         [ConsoleCommand("menu.middle")]
@@ -3193,7 +3394,7 @@ namespace Oxide.Plugins
             var player = MenuPlayer(arg);
             if (player == null) return;
             StateOf(player).MiddleMenu = !StateOf(player).MiddleMenu;
-            ShowMenu(player);
+            Refresh(player);
         }
 
         [ConsoleCommand("menu.autopower")]
@@ -3203,7 +3404,7 @@ namespace Oxide.Plugins
             if (player == null) return;
             var state = StateOf(player);
             state.AutoPower = !state.AutoPower;
-            ShowMenu(player);
+            Refresh(player, "Electricity " + (state.AutoPower ? "on" : "off"));
         }
 
         // ---------- auto power: electrics run without wiring; turrets get a Python and ammo, SAM sites and shotgun traps ammo ----------
@@ -3659,12 +3860,7 @@ namespace Oxide.Plugins
             }
             if (foundations.Count == 0) foundations.Add(anchor);
             var centers = new List<Vector3>(foundations.Count);
-            var corners = new List<List<Vector3>>(foundations.Count);
-            foreach (var f in foundations)
-            {
-                centers.Add(FoundationCenter(f));
-                corners.Add(FoundationCorners(f));
-            }
+            foreach (var f in foundations) centers.Add(FoundationCenter(f));
 
             // candidate centres: foundation centres plus every socket (corners and edge midpoints) near the player
             // with a picked pattern: all of its sockets, nearest to the pattern's centroid first (the player may stand anywhere)
@@ -3687,24 +3883,7 @@ namespace Oxide.Plugins
             }
             candidates.Sort((a, b) => Dist2D(a, aim).CompareTo(Dist2D(b, aim)));
 
-            // nearest candidate the base is actually symmetric around wins; this snaps small standing offsets
-            foreach (var candidate in candidates)
-            {
-                var orders = ValidOrders(candidate, foundations, centers, corners);
-                if (orders.Count == 0) continue;
-                state.HasCenter = true;
-                state.Enabled = true;
-                // a base symmetric around a point has its foundation centroid exactly there; the socket candidate
-                // may be off by up to the tolerance, which would shift every copy and leave roofs hanging
-                Vector3 sum = Vector3.zero;
-                foreach (var c in centers) sum += c;
-                Vector3 exact = sum / centers.Count;
-                Vector3 chosen = Dist2D(exact, candidate) < SymmetryTolerance ? exact : candidate;
-                state.Center = new Vector3(chosen.x, anchor.transform.position.y, chosen.z);
-                state.Orders = orders;
-                state.Order = orders.Count - 1;
-                break;
-            }
+            FindCenter(state, foundations, candidates, anchor.transform.position.y, player.eyes.rotation.eulerAngles.y);
 
             if (!state.HasCenter)
             {
@@ -3712,11 +3891,14 @@ namespace Oxide.Plugins
                     : "The base is not symmetric around this point. Stand closer to the center.");
                 return;
             }
-            var names = new List<string>();
-            foreach (var n in state.Orders) names.Add(n + "x");
-            state.CenterInfo = string.Format("Center {0:0.0} / {1:0.0}\n{2} foundations, possible: {3}", state.Center.x, state.Center.z, foundations.Count, string.Join(", ", names.ToArray()));
+            state.CenterInfo = string.Format("{0} foundations: {1}", foundations.Count, ModeList(state.Orders));
             player.SendConsoleCommand("ddraw.sphere", 15f, Color.green, state.Center + Vector3.up * 0.3f, 0.35f);
-            SendReply(player, "Center set. Symmetry: " + string.Join(", ", names.ToArray()));
+            if (state.Orders.Contains(MirrorA))
+            {
+                Vector3 along = Quaternion.Euler(0f, state.Axis, 0f) * Vector3.forward * 8f, low = state.Center + Vector3.up * 0.3f;
+                player.SendConsoleCommand("ddraw.line", 15f, Color.green, low - along, low + along);
+            }
+            SendReply(player, "Center set. Symmetry: " + ModeList(state.Orders));
         }
 
         private const float MergeRadius = 40f;
@@ -3747,42 +3929,106 @@ namespace Oxide.Plugins
             return result;
         }
 
-        // n-fold symmetry holds when rotating every foundation by 360/n lands exactly on a foundation of the
-        // same kind, corners included: a lone triangle turned by 60° keeps its centre but not its corners, so it only allows 3x
-        private static List<int> ValidOrders(Vector3 center, List<BuildingBlock> foundations, List<Vector3> centers, List<List<Vector3>> corners)
+        // The nearest candidate the base is symmetric around wins; this snaps small standing offsets. look: of several mirror axes the
+        // one the player looks along becomes the first. False: neither turned nor mirrored it fits.
+        private static bool FindCenter(BuildState state, List<BuildingBlock> foundations, List<Vector3> candidates, float height, float look)
         {
-            var result = new List<int>();
-            foreach (int n in SymmetryOrders)
+            var centers = foundations.Select(FoundationCenter).ToList();
+            var corners = foundations.Select(FoundationCorners).ToList();
+            // a base symmetric around a point has its foundation centroid exactly there; the socket candidate
+            // may be off by up to the tolerance, which would shift every copy and leave roofs hanging
+            Vector3 exact = centers.Aggregate(Vector3.zero, (a, b) => a + b) / centers.Count;
+            Vector3 chosen = exact;         // and on every mirror axis too, so without a turn it is the centre as well
+            var orders = new List<int>();
+            foreach (var candidate in candidates)
             {
-                var rotation = Quaternion.Euler(0f, 360f / n, 0f);
-                bool symmetric = true;
-                for (int i = 0; i < foundations.Count && symmetric; i++)
-                {
-                    Vector3 rotated = center + rotation * (centers[i] - center);
-                    bool match = false;
-                    for (int j = 0; j < foundations.Count && !match; j++)
-                        match = foundations[j].prefabID == foundations[i].prefabID
-                                && Dist2D(centers[j], rotated) < SymmetryTolerance
-                                && Mathf.Abs(centers[j].y - centers[i].y) < 1f
-                                && CornersMatch(corners[i], corners[j], center, rotation);
-                    symmetric = match;
-                }
-                if (symmetric) result.Add(n);
+                orders = SymmetryOrders.Where(n => Fits(candidate, Turned(360f / n), foundations, centers, corners)).ToList();
+                if (orders.Count == 0) continue;
+                chosen = Dist2D(exact, candidate) < SymmetryTolerance ? exact : candidate;
+                break;
             }
-            return result;
+            float axis;
+            bool across, mirrored = FindAxis(chosen, foundations, centers, corners, look, out axis, out across);
+            if (mirrored) orders.InsertRange(0, across ? new[] { MirrorA, MirrorB, Quad } : new[] { MirrorA });
+            if (orders.Count == 0) return false;
+            state.HasCenter = state.Enabled = true;
+            state.Center = new Vector3(chosen.x, height, chosen.z);
+            state.Orders = orders;
+            state.Order = orders.Count - 1;
+            state.Axis = mirrored ? axis : foundations[0].transform.eulerAngles.y;
+            state.Shape = ShapeOf(state, centers, corners);
+            return true;
         }
 
-        private static bool CornersMatch(List<Vector3> source, List<Vector3> target, Vector3 center, Quaternion rotation)
+        // Mirror axes run along the edges of a square, else in the steps of triangles (a rhombus of two: its diagonals). One with a
+        // second axis square to it is better, that gives the quad.
+        private static bool FindAxis(Vector3 center, List<BuildingBlock> foundations, List<Vector3> centers, List<List<Vector3>> corners, float look, out float axis, out bool across)
         {
-            foreach (var corner in source)
+            axis = 0f;
+            across = false;
+            foreach (bool edges in new[] { true, false })
             {
-                Vector3 rotated = center + rotation * (corner - center);
-                bool hit = false;
-                foreach (var t in target) if (Dist2D(rotated, t) < SymmetryTolerance) { hit = true; break; }
-                if (!hit) return false;
+                float best = float.MaxValue;
+                // the exact yaw counts, rounding it would shift copies far out
+                var yaws = foundations.Where(b => !edges || b.ShortPrefabName == "foundation").Select(b => Mathf.Repeat(b.transform.eulerAngles.y, edges ? 90f : 15f)).GroupBy(y => Mathf.RoundToInt(y * 2f)).Select(g => g.First());
+                foreach (float yaw in yaws)
+                    for (float a = yaw; a < 180f; a += edges ? 90f : 15f)
+                    {
+                        if (!Fits(center, Mirrored(a), foundations, centers, corners)) continue;
+                        bool two = Fits(center, Mirrored(a + 90f), foundations, centers, corners);
+                        float off = Mathf.Abs(Mathf.DeltaAngle(a, look));
+                        off = Mathf.Min(off, 180f - off) + (two ? 0f : 1000f);
+                        if (off >= best) continue;
+                        best = off;
+                        axis = Mathf.Abs(Mathf.DeltaAngle(a, look)) > 90f ? a + 180f : a;       // up in the pictures = ahead of him
+                        across = two;
+                    }
+                if (best < float.MaxValue) return true;
+            }
+            return false;
+        }
+
+        // the symmetry holds when the move takes every foundation exactly onto one of the same kind, corners included:
+        // a lone triangle turned by 60° keeps its centre but not its corners, so it only allows 3x
+        private static bool Fits(Vector3 center, Move move, List<BuildingBlock> foundations, List<Vector3> centers, List<List<Vector3>> corners)
+        {
+            for (int i = 0; i < foundations.Count; i++)
+            {
+                Vector3 moved = center + move.Of(centers[i] - center);
+                bool match = false;
+                for (int j = 0; j < foundations.Count && !match; j++)
+                    match = foundations[j].prefabID == foundations[i].prefabID
+                            && Dist2D(centers[j], moved) < SymmetryTolerance
+                            && Mathf.Abs(centers[j].y - centers[i].y) < 1f
+                            && corners[i].All(c => corners[j].Any(t => Dist2D(center + move.Of(c - center), t) < SymmetryTolerance));
+                if (!match) return false;
             }
             return true;
         }
+
+        // outline around the foundations next to the centre, seen from above with the mirror axis up
+        private static List<float> ShapeOf(BuildState state, List<Vector3> centers, List<List<Vector3>> corners)
+        {
+            var back = Quaternion.Euler(0f, -state.Axis, 0f);
+            float near = centers.Min(c => Dist2D(c, state.Center)) + 0.3f;
+            var points = Enumerable.Range(0, centers.Count).Where(i => Dist2D(centers[i], state.Center) < near).SelectMany(i => corners[i])
+                .Select(p => back * (p - state.Center)).Select(p => new Vector2(p.x, p.z)).OrderBy(p => Mathf.Round(p.x * 20f)).ThenBy(p => p.y).ToList();
+            var hull = new List<Vector2>();
+            for (int side = 0; side < 2; side++)
+            {
+                int from = hull.Count;
+                foreach (var p in points)
+                {
+                    while (hull.Count >= from + 2 && Cross(hull[hull.Count - 1] - hull[hull.Count - 2], p - hull[hull.Count - 1]) < 0.3f) hull.RemoveAt(hull.Count - 1);
+                    hull.Add(p);
+                }
+                hull.RemoveAt(hull.Count - 1);
+                points.Reverse();
+            }
+            return hull.SelectMany(p => new[] { p.x, p.y }).ToList();
+        }
+
+        private static float Cross(Vector2 a, Vector2 b) => a.x * b.y - a.y * b.x;
 
         private static float Dist2D(Vector3 a, Vector3 b)
         {
@@ -3815,6 +4061,7 @@ namespace Oxide.Plugins
             var chosen = ChosenGrade(state);
             int order = state.ActiveOrder;
             Vector3 center = state.Center;
+            float axis = state.Axis;
             if (state.AutoParts.Count > 0) timer.Once(0.15f, () => AutoPart(planner, player, block));      // after the symmetric copies of the wall
             if (chosen == null && order == 0) return;
 
@@ -3838,7 +4085,7 @@ namespace Oxide.Plugins
                 // copies take the exact colour of the player's piece
                 uint colour = ColourOf(block);
                 var reserved = new List<Vector3> { WorldCenter(block) };
-                for (int k = 1; k < order; k++) SpawnCopy(block, center, 360f * k / order, ownerId, colour, reserved);
+                foreach (var move in Moves(order, axis)) SpawnCopy(block, center, move, ownerId, colour, reserved);
             });
         }
 
@@ -3907,16 +4154,12 @@ namespace Oxide.Plugins
             SendReply(player, changed + " container pieces set to one color.");
         }
 
-        private void SpawnCopy(BuildingBlock source, Vector3 center, float angle, ulong ownerId, uint colour, List<Vector3> reserved)
+        private void SpawnCopy(BuildingBlock source, Vector3 center, Move move, ulong ownerId, uint colour, List<Vector3> reserved)
         {
-            var rotation = Quaternion.Euler(0f, angle, 0f);
-            Vector3 position = center + rotation * (source.transform.position - center);
-            position.y = source.transform.position.y;
-            Vector3 copyCenter = center + rotation * (WorldCenter(source) - center);
-            copyCenter.y = WorldCenter(source).y;
+            Vector3 copyCenter = SlotOf(source, center, move);
             if (SlotTaken(copyCenter, reserved)) return;
 
-            var copy = GameManager.server.CreateEntity(source.PrefabName, position, rotation * source.transform.rotation, true) as BuildingBlock;
+            var copy = GameManager.server.CreateEntity(source.PrefabName, PlaceOf(source, center, move), TurnOf(source, move), true) as BuildingBlock;
             if (copy == null) return;
             copy.OwnerID = ownerId;
             copy.Spawn();
@@ -4025,7 +4268,7 @@ namespace Oxide.Plugins
             try
             {
                 var source = found(15f);
-                for (int k = 1; k < 3; k++) SpawnCopy(source, at, 120f * k, id, 0, new List<Vector3>());
+                for (int k = 1; k < 3; k++) SpawnCopy(source, at, Turned(120f * k), id, 0, new List<Vector3>());
                 if (all().Count != 3 || all().Select(b => b.buildingID).Distinct().Count() != 3) problems.Add("3 arms: " + all().Count + " parts in " + all().Select(b => b.buildingID).Distinct().Count() + " buildings");
                 var state = new BuildState { HasCenter = true, Center = at, Enabled = true };
                 state.Orders.Add(3);
@@ -4050,7 +4293,7 @@ namespace Oxide.Plugins
                 if (string.Join(" ", seen) != want || count != 24) problems.Add("grade hammer: " + string.Join(" ", seen) + " instead of " + want + ", " + count + " changes");
                 mate.Kill();
                 var next = found(18f);
-                for (int k = 1; k < 3; k++) SpawnCopy(next, at, 120f * k, id, 0, new List<Vector3>());
+                for (int k = 1; k < 3; k++) SpawnCopy(next, at, Turned(120f * k), id, 0, new List<Vector3>());
                 if (all().Count != 6 || all().GroupBy(b => b.buildingID).Any(g => g.Count() != 2) || next.buildingID != source.buildingID) problems.Add("grown arms: " + string.Join(" ", all().GroupBy(b => b.buildingID).Select(g => g.Count())) + " instead of 2 2 2");
                 var left = found(30f);
                 cupboard(next);
@@ -4095,6 +4338,7 @@ namespace Oxide.Plugins
             catch (System.Exception e) { problems.Add(e.ToString()); }
             finally
             {
+                MirrorTest(problems);
                 foreach (var e in cupboards) if (!e.IsDestroyed) e.Kill();
                 foreach (var b in all()) b.Kill();
                 clear();
@@ -4102,7 +4346,113 @@ namespace Oxide.Plugins
             Puts("symmetry.test: " + (problems.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", problems)));
         }
 
-        // deployables (doors, boxes, furnaces, ...) rotated around the symmetry centre like blocks; parented ones (on vehicles etc.)
+        // Every kind of part around two triangles, a square and a single triangle, in every mode: each copy stands on its mirrored or
+        // turned spot, front and soft side too, is found again as a twin, and is not doubled on an axis.
+        private void MirrorTest(List<string> problems)
+        {
+            const ulong id = 2UL;
+            var at = new Vector3(300f, 760f, -400f);
+            const string core = "assets/prefabs/building core/";
+            System.Func<List<BaseEntity>> all = () => BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => !e.IsDestroyed && e.OwnerID == id && Vector3.Distance(e.transform.position, at) < 60f).ToList();
+            System.Func<string, Vector3, float, BaseEntity> make = (path, spot, yaw) =>
+            {
+                var e = GameManager.server.CreateEntity(path, spot, Quaternion.Euler(0f, yaw, 0f));
+                if (e == null) return null;
+                e.OwnerID = id;
+                e.enableSaving = false;
+                if (e is BuildingBlock) ((BuildingBlock)e).grounded = true;
+                e.Spawn();
+                (e as DecayEntity)?.AttachToBuilding(BuildingManager.server.NewBuildingID());
+                return e;
+            };
+            // points of a part that, as a set, are the same mirrored; the first ones say where its front or its hard side is
+            var front = new[] { new Vector3(1f, 0f, 1f), new Vector3(-1f, 0f, 1f) };
+            var hard = new[] { new Vector3(1f, 0f, 1f), new Vector3(1f, 0f, -1f) };
+            var hinge = new[] { new Vector3(0f, 0f, 1f) };
+            var triangle = new[] { new Vector3(-1.5f, 0f, 0f), new Vector3(1.5f, 0f, 0f), new Vector3(0f, 0f, 2.598f) };
+            var kinds = new Dictionary<string, Vector3[]>
+            {
+                { core + "foundation/foundation.prefab", front }, { core + "foundation.triangle/foundation.triangle.prefab", triangle }, { core + "wall/wall.prefab", hard },
+                { core + "wall.doorway/wall.doorway.prefab", hard }, { core + "wall.window/wall.window.prefab", hard }, { core + "roof/roof.prefab", front }, { core + "roof.triangle/roof.triangle.prefab", front },
+                { core + "ramp/ramp.prefab", front }, { core + "foundation.steps/foundation.steps.prefab", front }, { core + "stairs.l/block.stair.lshape.prefab", front },
+                { PartPrefab("box.wooden.large"), front }, { PartPrefab("door.hinged.metal"), hinge }, { PartPrefab("wall.frame.garagedoor"), hard }
+            };
+            const float turned = 37f;
+            var modes = new Dictionary<string, string> { { "rhombus", "101 102 104 2" }, { "square", "101 102 104 2 4" }, { "triangle", "101 3" } };
+            try
+            {
+                foreach (var shape in modes)
+                {
+                    var middle = new List<BaseEntity>();
+                    if (shape.Key == "square") middle.Add(make(FoundationPrefab, at, turned));
+                    else middle.Add(make(core + "foundation.triangle/foundation.triangle.prefab", at, turned));
+                    if (shape.Key == "rhombus") middle.Add(make(core + "foundation.triangle/foundation.triangle.prefab", at, turned + 180f));
+                    var foundations = middle.Cast<BuildingBlock>().ToList();
+                    var state = new BuildState { AutoLock = false, AutoPower = false };
+                    var center = foundations.Select(FoundationCenter).Aggregate(Vector3.zero, (a, b) => a + b) / foundations.Count;
+                    FindCenter(state, foundations, new List<Vector3> { center }, at.y, turned + 5f);
+                    string got = string.Join(" ", state.Orders.Select(n => n.ToString()).ToArray());
+                    float askew = Mathf.Abs(Mathf.DeltaAngle(state.Axis, turned));
+                    int outline = shape.Key == "triangle" ? 6 : 8;
+                    if (got != shape.Value || askew > 0.1f || state.Shape.Count != outline) problems.Add(shape.Key + ": modes " + got + ", axis " + askew.ToString("0.0") + " off, outline " + state.Shape.Count);
+                    for (state.Order = 0; state.Order < state.Orders.Count; state.Order++)
+                    {
+                        // the expected spots, by plain arithmetic: distance along and across the axis
+                        int mode = state.ActiveOrder;
+                        Vector3 along = Quaternion.Euler(0f, turned, 0f) * Vector3.forward, across = Quaternion.Euler(0f, turned, 0f) * Vector3.right;
+                        var want = new List<System.Func<Vector3, Vector3>>();
+                        System.Func<float, float, System.Func<Vector3, Vector3>> flip = (x, z) => p => { var d = p - state.Center; return state.Center + Vector3.up * d.y + across * Vector3.Dot(d, across) * x + along * Vector3.Dot(d, along) * z; };
+                        if (mode == MirrorA || mode == Quad) want.Add(flip(-1f, 1f));
+                        if (mode == MirrorB || mode == Quad) want.Add(flip(1f, -1f));
+                        if (mode == Quad || mode == 2) want.Add(flip(-1f, -1f));
+                        if (mode == 3 || mode == 4) for (int k = 1; k < mode; k++) { var turn = Quaternion.Euler(0f, 360f * k / mode, 0f); want.Add(p => state.Center + turn * (p - state.Center)); }
+
+                        foreach (var kind in kinds)
+                        {
+                            string name = shape.Key + " " + ModeName(mode) + (mode == MirrorB ? " across " : " ") + kind.Key.Substring(kind.Key.LastIndexOf('/') + 1).Replace(".prefab", "");
+                            var source = make(kind.Key, state.Center + new Vector3(12f, 0f, 3f), 25f);
+                            if (source == null) { problems.Add(name + " missing"); continue; }
+                            Physics.SyncTransforms();
+                            Copy(source, state);
+                            Physics.SyncTransforms();
+                            Copy(source, state);        // the second time everything is taken
+                            Physics.SyncTransforms();
+                            var copies = all().Where(e => e != source && e.prefabID == source.prefabID && !middle.Contains(e)).ToList();
+                            int right = want.Count(to => copies.Count(c => kind.Value.All(p => kind.Value.Any(q => Vector3.Distance(c.transform.TransformPoint(q), to(source.transform.TransformPoint(p))) < 0.03f))) == 1);
+                            int twins = source is BuildingBlock ? SymmetricTwins((BuildingBlock)source, state).Count : DeployableTwins(source, state).Count;
+                            if (copies.Count != want.Count || right != want.Count || twins != want.Count) problems.Add(name + ": " + copies.Count + " copies, " + right + " right, " + twins + " twins of " + want.Count);
+                            foreach (var e in copies) e.Kill();
+                            source.Kill();
+                        }
+
+                        // on the axis: a foundation, a wall across it and a wall along it
+                        if (mode != MirrorA && mode != Quad) continue;
+                        foreach (var part in new[] { new { Path = FoundationPrefab, Yaw = 0f }, new { Path = WallPrefab, Yaw = 90f }, new { Path = WallPrefab, Yaw = 0f } })
+                        {
+                            var source = make(part.Path, state.Center + along * 9f, turned + part.Yaw);
+                            Physics.SyncTransforms();
+                            Copy(source, state);
+                            int copies = all().Count(e => e != source && e.prefabID == source.prefabID && !middle.Contains(e));
+                            if (copies != (mode == Quad ? 1 : 0)) problems.Add(shape.Key + " " + ModeName(mode) + ": " + source.ShortPrefabName + " on the axis has " + copies + " copies");
+                            foreach (var e in all()) if (!middle.Contains(e)) e.Kill();
+                        }
+                    }
+                    foreach (var e in middle) e.Kill();
+                }
+            }
+            catch (System.Exception e) { problems.Add(e.ToString()); }
+            finally { foreach (var e in all()) e.Kill(); }
+        }
+
+        private void Copy(BaseEntity source, BuildState state)
+        {
+            var block = source as BuildingBlock;
+            if (block == null) { CopyDeployable(null, source, state); return; }
+            var reserved = new List<Vector3> { WorldCenter(block) };
+            foreach (var move in Moves(state)) SpawnCopy(block, state.Center, move, block.OwnerID, 0, reserved);
+        }
+
+        // deployables (doors, boxes, furnaces, ...) copied around the symmetry centre like blocks; parented ones (on vehicles etc.)
         // are left alone, a tool cupboard is only copied into buildings that have none
         private void CopyDeployable(BasePlayer player, BaseEntity source, BuildState state)
         {
@@ -4130,7 +4480,12 @@ namespace Oxide.Plugins
                 if (copy is Door && state.AutoLock) AutoLockDoor(player, copy);
                 if (copy is Elevator) ((Elevator)copy).OnDeployed(null, null, null);    // finds the floor below and gets the lift
                 if (state.AutoPower) AutoPower(player, copy);
-                if (copy is Elevator && ButtonOf((Elevator)source) != null) CallButton(player, (Elevator)copy, spot.Value * Quaternion.Inverse(source.transform.rotation) * ButtonSide((Elevator)source));
+                if (copy is Elevator && ButtonOf((Elevator)source) != null)
+                {
+                    var side = source.transform.InverseTransformDirection(ButtonSide((Elevator)source));
+                    if (spot.Mirror) side.x = -side.x;
+                    CallButton(player, (Elevator)copy, spot.Value * side);
+                }
                 if (player != null) BaseManager?.Call("TrackCopy", player, copy);
             }
         }
