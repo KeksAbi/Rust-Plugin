@@ -413,7 +413,7 @@ namespace Oxide.Plugins
         {
             var l = LiveOf(player);
             var prefs = UiKit.PrefsOf(player);
-            if (plot == null || !prefs.CostPanel || prefs.NoOverlay || UiKit.PageOf(player) != null || BusyPanels.Any(x => UiKit.IsShown(player, x)))
+            if (plot == null || _sample == null && (!prefs.CostPanel || prefs.NoOverlay || UiKit.PageOf(player) != null || BusyPanels.Any(x => UiKit.IsShown(player, x))))
             {
                 if (l.Shown != null) UiKit.Hide(player, CostUi);
                 l.Shown = null;

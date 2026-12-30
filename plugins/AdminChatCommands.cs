@@ -630,7 +630,7 @@ namespace Oxide.Plugins
         {
             if (_testIsland.HasValue) return Closed(player.userID, e.transform.position);
             ulong id = player.userID;
-            return Lobby?.Call("MayChange", id, e) is false;
+            return id.IsSteamId() && Lobby?.Call("MayChange", id, e) is false;      // the bots of the self-checks are in no room
         }
 
         private List<T> Mine<T>(BasePlayer player, List<T> parts) where T : BaseEntity
@@ -4927,7 +4927,7 @@ namespace Oxide.Plugins
             ui.Text(hatch, 18, 388, w - 36, 34, "Goes into every floor frame you place.", 12, ui.T.Muted);
 
             string window = AutoCard(ui, id, 668, w, "window", "Auto window", s);
-            ui.Text(window, 18, 388, w - 36, 34, "Window and embrasure can be used together. Tap a picked one again to leave it out.", 12, ui.T.Muted);
+            ui.Text(window, 18, 388, w - 36, 34, "Both kinds work together. Tap a picked one again = off.", 12, ui.T.Muted);
         }
 
         private void DrawPowerPage(UiKit.Ui ui, ulong id, BuildState s)

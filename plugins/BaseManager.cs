@@ -422,7 +422,7 @@ namespace Oxide.Plugins
         // ---------- /undo and /redo: the last eight states of the island a player builds on, and up to eight that a step of AdminChatCommands names ----------
 
         private const string UndoFile = "BaseManager_undo";
-        private class UndoState { public BaseSave Save; public Dictionary<int, ulong> Owners = new Dictionary<int, ulong>(); public float X, Z; public string Why, Time; public long Id; public bool Pinned; }
+        private class UndoState { public BaseSave Save; public Dictionary<int, ulong> Owners = new Dictionary<int, ulong>(); public float X, Z; public string Why, Time; public long Id, Used; public bool Pinned; }     // Used: when a step named it last
         private class UndoList
         {
             public List<UndoState> List = new List<UndoState>();                 // newest first
@@ -538,11 +538,12 @@ namespace Oxide.Plugins
                 if (pin)
                 {
                     u.List[u.At].Pinned = true;
+                    u.List[u.At].Used = NextUndoId();
                     u.Mark = u.List[u.At].Id;
                 }
                 var stands = u.List[u.At];
-                foreach (var kind in u.List.Where(x => x != stands).OrderByDescending(x => x.Id).ToLookup(x => x.Pinned))
-                    foreach (var old in kind.Skip(kind.Key == stands.Pinned ? BackupsKept - 1 : BackupsKept)) u.List.Remove(old);
+                foreach (var kind in u.List.Where(x => x != stands).OrderByDescending(x => Math.Max(x.Id, x.Used)).ToLookup(x => x.Pinned))
+                    foreach (var old in kind.Skip((kind.Key ? BackupsKept + 1 : BackupsKept) - (kind.Key == stands.Pinned ? 1 : 0))) u.List.Remove(old);      // pinned: one more, going back pins what stands
                 u.At = u.List.IndexOf(stands);
                 return true;
             }
@@ -10244,7 +10245,7 @@ namespace Oxide.Plugins
                     var bare = new UndoList { List = Enumerable.Range(0, 3).Select(i => new UndoState()).ToList() };
                     GiveIds(bare);
                     if (bare.List[0].Id <= bare.List[1].Id || bare.List[1].Id <= bare.List[2].Id || bare.List[2].Id == 0) problems.Add("goto: the newest state of an old file does not get the highest id");
-                    if (_undo[TestId].List.Count > 2 * BackupsKept) problems.Add("goto: " + _undo[TestId].List.Count + " states kept");
+                    if (_undo[TestId].List.Count > 2 * BackupsKept + 1) problems.Add("goto: " + _undo[TestId].List.Count + " states kept");
                     _undo.Remove(TestId);
                     root = PartsOn(plot, out look).OfType<BuildingBlock>().First(e => e.ShortPrefabName == "foundation");
                     tc = PartsOn(plot, out look).OfType<BuildingPrivlidge>().First();

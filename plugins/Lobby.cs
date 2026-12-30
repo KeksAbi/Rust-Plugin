@@ -1957,7 +1957,9 @@ namespace Oxide.Plugins
                 if (fight != null) return Outsider(fight, info) ? (object)true : null;
                 var pos = entity.transform.position;
                 var attacker = info?.InitiatorPlayer;
-                if (attacker == null) return entity.OwnerID != 0 || _arenas.Any(a => Covers(a, pos)) ? (object)true : null;   // fire, decay
+                bool outside;
+                if (attacker == null) return _arenas.Any(a => Covers(a, pos)) || Built(entity) && IslandOf(entity, out outside) != null ? (object)true : null;   // fire, decay, the turret of a neighbour
+                if (!_roomOf.ContainsKey(attacker.userID)) return attacker.IsAdmin ? null : (object)true;
                 return MayChange(attacker.userID, entity) ? null : (object)true;
             }
             return null;
