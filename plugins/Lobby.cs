@@ -25,7 +25,7 @@ namespace Oxide.Plugins
         private const float PlotHalf = 80f;
         private const float FightGap = 60f;         // nobody builds closer to an arena or a raid
         private const float PlotEdge = 3f;          // a part of the plot may stand this far over its edge, as in BaseManager
-        private const float AdminReach = 130f;      // farther from every island an admin without a plot builds on the map, not on a base
+        private const float AdminReach = 130f;      // farther from his island (without one: the nearest) an admin builds on the map, not on a base
         private const float StationReach = 60f, StationSide = 25f;      // the boat station in the water behind the east edge (LobbyWorld puts it there)
         private const float LobbyRadius = 73f;      // half a map grid (146 m) from the lobby spawn, measured flat
         private const float FenceWidth = 10f;       // walking into this ring outside LobbyRadius = back to spawn; beyond it you are free
@@ -2045,11 +2045,14 @@ namespace Oxide.Plugins
         private object CanBuild(Planner planner, Construction prefab, Construction.Target target)
         {
             var player = planner?.GetOwnerPlayer();
-            if (player == null) return null;
+            return player == null ? null : BuildAt(player, prefab, target.entity != null ? target.entity.transform.position : target.position);
+        }
+
+        private object BuildAt(BasePlayer player, Construction prefab, Vector3 pos)
+        {
             Room room;
             if (!_roomOf.TryGetValue(player.userID, out room)) return player.IsAdmin ? null : (object)false;
             var arena = ArenaOf(room);
-            var pos = target.entity != null ? target.entity.transform.position : target.position;
             if (room.ModeKey != "build" && !Raids(room)) return CanWall(room, prefab, pos) ? null : (object)false;
             if (arena == null) return false;
             // in the raid everybody builds by the rules of the game: with the material from the boxes and where the cupboard lets him
@@ -2373,7 +2376,7 @@ namespace Oxide.Plugins
             (e is BuildingBlock || e is GrowableEntity || _deployed.Contains(e.prefabID)) && !e.HasParent();
 
         // The island a part belongs to. Beyond every plot (outside): the nearest island that its builder is on or owns, else the nearest one.
-        // Null = none: lobby, arenas, caves, and what an admin without a plot builds far out on the map
+        // Null = none: lobby, arenas, caves, and what an admin builds far out on the map
         private Arena IslandOf(BaseEntity e, out bool outside)
         {
             var p = e.transform.position;
@@ -2394,8 +2397,9 @@ namespace Oxide.Plugins
                 ulong holder;
                 if (d < bestOwn && (a.Key == on || _owners.TryGetValue(a.Key, out holder) && holder == e.OwnerID)) { bestOwn = d; own = a; }
             }
-            if (own != null) return own;
-            return near == null || near.Lazy || AdminLevel(e.OwnerID) > 0 && !InSquare(near, p, PlotHalf + AdminReach) ? null : near;
+            var island = own ?? near;
+            // farther out an admin builds on the map, also when he has a plot
+            return island == null || island.Lazy || AdminLevel(e.OwnerID) > 0 && !InSquare(island, p, PlotHalf + AdminReach) ? null : island;
         }
 
         private static float Flat(Vector3 a, Vector3 b) => new Vector2(a.x - b.x, a.z - b.z).magnitude;
@@ -2634,7 +2638,7 @@ namespace Oxide.Plugins
             team.AddPlayer(mate);
             System.Func<BasePlayer, Arena> at = b => { Room r; return _roomOf.TryGetValue(b.userID, out r) ? ArenaOf(r) : null; };
             System.Func<BasePlayer, Arena, bool> pushed = (b, a) => { _landing.Remove(b.userID); b.Teleport(a.Center + new Vector3(20f, 3f, -60f)); Wall(b); return !InSquare(a, b.transform.position, PlotHalf + WallGap) && !AtStation(a, b.transform.position); };
-            System.Func<Arena, int> parts = a => BaseNetworkable.serverEntities.OfType<DecayEntity>().Count(e => !(e is BoatBuildingStation) && InSquare(a, e.transform.position, PlotHalf));
+            System.Func<Arena, int> parts = a => BaseNetworkable.serverEntities.OfType<DecayEntity>().Count(e => !e.IsDestroyed && !(e is BoatBuildingStation) && InSquare(a, e.transform.position, PlotHalf));
             System.Func<string, int, int> carries = (item, slot) => { var i = host.inventory.containerMain.GetSlot(slot); return i != null && i.info.shortname == item ? i.amount : 0; };
             System.Func<BasePlayer, Vector3, BuildingBlock> found = (b, spot) =>
             {
@@ -2645,13 +2649,7 @@ namespace Oxide.Plugins
                 block.AttachToBuilding(BuildingManager.server.NewBuildingID());
                 return block;
             };
-            var plan = ItemManager.CreateByName("building.planner", 1);
-            System.Func<BasePlayer, Vector3, bool> may = (b, spot) =>
-            {
-                var planner = plan.GetHeldEntity() as Planner;
-                planner.SetOwnerPlayer(b);
-                return !(CanBuild(planner, null, new Construction.Target { position = spot }) is bool);
-            };
+            System.Func<BasePlayer, Vector3, bool> may = (b, spot) => !(BuildAt(b, null, spot) is bool);
             var beyond = new Vector3(-PlotHalf - 20f, 0.5f, 7f);
             BuildingBlock far = null;
             Arena snow = null, desert = null;       // the two places, whatever biomes they are
@@ -2696,6 +2694,19 @@ namespace Oxide.Plugins
                     var outside = OutsideParts((Vector4)BuildPlot(host));
                     if (outside.Count != 1 || !outside.Contains(far) || OutsideParts(empty.Center).Contains(far)) problems.Add("the part beyond the edge is not found: " + outside.Count);
                     if (!MayChange(host.userID, far) || !MayChange(mate.userID, far) || MayChange(stranger.userID, far)) problems.Add("the wrong people may change a part beyond the edge");
+                    // far out: still his, but what an admin builds there belongs to the map, also when he has a plot
+                    var spots = from r in Enumerable.Range(0, 20) from way in new[] { Vector3.left, Vector3.back, Vector3.right, Vector3.forward } select snow.Center + way * (PlotHalf + AdminReach + 20f + r * 20f) + Vector3.up * 0.5f;
+                    var away = found(host, spots.First(x => Flat(x, _lobbySpawn.Pos) > LobbyRadius + FenceWidth + 5f && _arenas.All(a => a.Build && !a.Lazy ? !InSquare(a, x, PlotHalf + 10f) : Flat(x, a.Center) > a.Radius + 10f)));
+                    bool beyondIt;
+                    if (IslandOf(away, out beyondIt) != snow) problems.Add("a part far out is lost for the plot of its builder");
+                    ServerUsers.Set(host.userID, ServerUsers.UserGroup.Owner, host.displayName, "plottest");
+                    try
+                    {
+                        if (IslandOf(away, out beyondIt) != null) problems.Add("what an admin builds far out counts for his plot");
+                        if (IslandOf(far, out beyondIt) != snow) problems.Add("what an admin builds next to his plot does not count for it");
+                    }
+                    finally { ServerUsers.Remove(host.userID); }
+                    away.Kill();
                     // the guest builds there too, and has an old base of his own somewhere else
                     var his = found(mate, snow.Center + beyond + Vector3.forward * 9f);
                     _owners[empty.Key] = mate.userID;
@@ -2725,7 +2736,7 @@ namespace Oxide.Plugins
                 {
                     if (parts(snow) != 0) problems.Add("the old plot still has " + parts(snow) + " parts");
                     if (far != null && !far.IsDestroyed) problems.Add("the part beyond the edge stays behind");
-                    if (OutsideParts((Vector4)BuildPlot(host)).Count != 2) problems.Add("the part beyond the edge did not come along");
+                    if (OutsideParts(desert.Center).Count != 2) problems.Add("of 2 parts beyond the edge came along: " + OutsideParts(desert.Center).Count);
                     var moved = BaseNetworkable.serverEntities.OfType<BuildingBlock>().FirstOrDefault(e => InSquare(desert, e.transform.position, PlotHalf));
                     if (moved == null || parts(desert) != 1) problems.Add("the build did not come along: " + parts(desert));
                     else if (Vector3.Distance(moved.transform.position - desert.Center, new Vector3(12f, 0.5f, 7f)) > 0.1f) problems.Add("the build stands somewhere else: " + (moved.transform.position - desert.Center));
@@ -2742,7 +2753,8 @@ namespace Oxide.Plugins
                 () =>
                 {
                     snow = at(host);
-                    if (snow == null || parts(snow) != 1) problems.Add("coming back later does not bring the build back");
+                    if (snow == null) throw new System.Exception("coming back later leads to no plot");
+                    if (parts(snow) != 1) problems.Add("coming back later does not bring the build back: " + parts(snow));
                     if (carries("scrap", 5) != 77) problems.Add("coming back later does not bring the bag back");
                     LeaveRoom(host, false);
                     // bases from before the islands had owners: two of one player, a single part of somebody else between them
@@ -2797,12 +2809,12 @@ namespace Oxide.Plugins
             {
                 try { if (n < steps.Length) { steps[n](); timer.Once(1.5f, () => run(n + 1)); return; } }
                 catch (System.Exception e) { problems.Add("step " + n + ": " + e); }
-                foreach (var b in bots) LeaveRoom(b, false);
+                foreach (var b in bots) try { LeaveRoom(b, false); } catch (System.Exception e) { problems.Add("leaving: " + e); _roomOf.Remove(b.userID); }
                 // after a failure: nothing of the test may stay as an old base of somebody
                 foreach (var e in BaseNetworkable.serverEntities.OfType<BuildingBlock>().Where(e => bots.Any(b => b.userID == e.OwnerID)).ToList()) e.Kill();
                 foreach (var key in _owners.Where(x => bots.Any(b => b.userID == x.Value)).Select(x => x.Key).ToList()) Free(key);
                 SavePlots();
-                plan.Remove();
+                if (desert != null) _raids.Remove(desert.Key);
                 if (_open.Remove(host.userID)) Interface.Oxide.DataFileSystem.WriteObject("Lobby_OpenPlots", _open);
                 team.Disband();
                 forget();

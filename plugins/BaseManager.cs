@@ -156,6 +156,8 @@ namespace Oxide.Plugins
             public string On;                         // the island it was saved on ("build_..." flat, "godrock_..."), null = somewhere else
             public float RX, RY, RZ, RYaw;            // the anchor seen from the middle of that island
             [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public float PX, PY, PZ;      // before that: the middle of the island, see Init
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Auto;             // a copy the server made by itself: only the newest few are kept
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public HashSet<int> LeftOut;        // parts the last load did not put up (somebody else's plot): missing, not torn down
             [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Waiting;          // a saved plot that is not standing completely yet: a half built island never replaces it
             public bool Empty;                        // a saved plot: its owner left an empty island, nothing comes back by itself
         }
@@ -207,7 +209,7 @@ namespace Oxide.Plugins
             _undo = ReadSafe<Dictionary<ulong, UndoList>>(UndoFile) ?? new Dictionary<ulong, UndoList>();
             foreach (var u in _undo.Values)
             {
-                foreach (var x in u.List) if (x.Id == 0) x.Id = NextUndoId();
+                GiveIds(u);
                 u.List.RemoveAll(x => x.Id < DateTime.UtcNow.AddDays(-3).Ticks);     // the file must not grow with everybody who ever built here
             }
             foreach (ulong id in _undo.Where(p => p.Value.List.Count == 0).Select(p => p.Key).ToList()) _undo.Remove(id);
@@ -266,6 +268,15 @@ namespace Oxide.Plugins
         private void Unload()
         {
             WriteSafe(UndoFile, _undo);
+            // real look and roofs first, or the recording below counts as unfinished and false grades stay in the world
+            foreach (var job in _jobs.Values.ToList())
+            {
+                if (job.Room != 0 && !job.Closed && !job.Restore) { FinishJob(job); continue; }
+                job.XRay = false;
+                XRay(job);
+                RealLook(job);
+                if (job.AtOnce) job.Closed = true;    // BuildNow ends; what it was putting up stays the valid save (Waiting)
+            }
             foreach (var id in _showTc.Keys.ToList()) EndZones(id);
             foreach (var player in BasePlayer.activePlayerList)
             {
@@ -273,8 +284,9 @@ namespace Oxide.Plugins
                 if (preview != null && preview.Restore && !Interface.Oxide.IsShuttingDown) RestoreBase(player, preview);
                 SaveRunning(player, SessionOf(player));   // the recording lives in memory only
             }
-            SaveData();
-            foreach (var job in _jobs.Values.ToList()) if (job.Room != 0 && !job.Closed) FinishJob(job); else { job.XRay = false; XRay(job); }
+            _dirty = true;
+            Flush();
+            _dirty = false;                           // nothing may write over what the next one reads
             foreach (var player in BasePlayer.activePlayerList)
             {
                 HideBuildHud(player);
@@ -288,17 +300,32 @@ namespace Oxide.Plugins
             }
         }
 
+        private bool _dirty, _queued;                 // the bases have changed since they were written; a write comes on the next tick
+
+        // written once on the next tick, however often it is called: the file has several MB
         private void SaveData()
         {
-            WriteSafe(Name, _bases);
+            _dirty = true;
+            if (_queued) return;
+            _queued = true;
+            NextTick(() => { _queued = false; Flush(); });
+        }
+
+        // Now. Whoever takes away what stands in the world calls this first and goes on only with true: the copy is on the disk
+        private bool Flush()
+        {
+            if (!_dirty) return true;
+            if (!WriteSafe(Name, _bases)) return false;
+            _dirty = false;
             KeepHistory();
+            return true;
         }
 
         // ---------- files that survive a crash: written beside the old one, swapped in when complete, the one before stays as .bak ----------
 
         private static string FileOf(string name) => System.IO.Path.Combine(Interface.Oxide.DataDirectory, name + ".json");
 
-        private void WriteSafe<T>(string name, T data)
+        private bool WriteSafe<T>(string name, T data)
         {
             string file = FileOf(name), fresh = FileOf(name + "_new");
             try
@@ -306,12 +333,11 @@ namespace Oxide.Plugins
                 Interface.Oxide.DataFileSystem.WriteObject(name + "_new", data);
                 if (System.IO.File.Exists(file)) System.IO.File.Replace(fresh, file, file + ".bak");
                 else System.IO.File.Move(fresh, file);
+                return true;
             }
-            catch (Exception e)
-            {
-                PrintWarning("Safe write of " + name + " failed, writing directly: " + e.Message);
-                Interface.Oxide.DataFileSystem.WriteObject(name, data);
-            }
+            catch (Exception e) { PrintWarning("Safe write of " + name + " failed, writing directly: " + e.Message); }
+            try { Interface.Oxide.DataFileSystem.WriteObject(name, data); return true; }
+            catch (Exception e) { PrintWarning("Could not write " + name + ": " + e.Message); return false; }
         }
 
         // a broken file is put aside and the one before it is used, so nothing gets overwritten with an empty list
@@ -454,6 +480,12 @@ namespace Oxide.Plugins
         private long _lastUndoId;
         private long NextUndoId() => _lastUndoId = Math.Max(_lastUndoId + 1, DateTime.UtcNow.Ticks);
 
+        // states from before they had ids: newest first in the list, so the last one gets the lowest
+        private void GiveIds(UndoList u)
+        {
+            foreach (var x in Enumerable.Reverse(u.List)) if (x.Id == 0) x.Id = NextUndoId();
+        }
+
         // the empty island is a state too, but nothing has to be kept for it. Far below any id made from the time
         private static long EmptyId(Vector4 plot) => (Mathf.RoundToInt(plot.x) + 100000L) * 1000000L + Mathf.RoundToInt(plot.z) + 100000L;
         private static bool Here(UndoState x, Vector4 plot) => Mathf.Abs(x.X - plot.x) <= 1f && Mathf.Abs(x.Z - plot.z) <= 1f;
@@ -552,6 +584,8 @@ namespace Oxide.Plugins
             return new object[] { text, left };
         }
 
+        private const string NotWritten = "Not done: the bases could not be written to the disk, so nothing was changed.";
+
         private string GoTo(BasePlayer player, Vector4 plot, long id, out long left)
         {
             left = 0;
@@ -565,6 +599,7 @@ namespace Oxide.Plugins
             u = _undo[player.userID];
             left = u.Mark;
             int missing = Swap(player, plot, parts, u, snap);
+            if (missing < 0) { left = 0; return NotWritten; }
             u.Cleared = parts.Count == 0 && u.At == 0;
             if (snap == null) return "Your island is empty again.";
             snap.Pinned = false;                      // its step is used up. The next one names it again if it still stands then
@@ -595,21 +630,20 @@ namespace Oxide.Plugins
             }
             var snap = to < 0 ? null : u.List[to];
             int missing = Swap(player, plot, parts, u, snap);
+            if (missing < 0) return NotWritten;
             if (snap == null) return "Cleared again. /undo brings it back.";
             return "<color=#40ff40>State " + (to + 1) + " of " + u.List.Count + "</color> (" + snap.Time + ", " + snap.Why + "): " + snap.Save.Phases[0].Blocks + " parts" + (missing > 0 ? ", " + missing + " could not be built" : "") +
                 "\n" + (to + 1 < u.List.Count ? "/undo = older" : "This is the oldest") + (to > 0 || u.Cleared ? "  ·  /redo = newer" : "");
         }
 
-        // takes away what stands on the island and builds this state, null = the empty island; how many parts are missing
+        // takes away what stands on the island and builds this state, null = the empty island; how many parts are missing, -1 = nothing was changed
         private int Swap(BasePlayer player, Vector4 plot, HashSet<BaseEntity> parts, UndoList u, UndoState snap)
         {
             // the recording goes on with what is built now, see ScanIsland; what it has so far is saved first
             var s = SessionOf(player);
-            if (s != null)
-            {
-                if (s.Tracking) SaveRunning(player, s);
-                _sessions.Remove(player.userID);
-            }
+            if (s != null && s.Tracking) SaveRunning(player, s);
+            if (!Flush()) return -1;
+            _sessions.Remove(player.userID);
             Job old;
             if (_jobs.TryGetValue(player.userID, out old)) { old.XRay = false; old.Closed = true; _jobs.Remove(player.userID); UiKit.Hide(player, BuildUi); }
             _quiet = true;
@@ -659,7 +693,11 @@ namespace Oxide.Plugins
             return b.Ents.Count - job.Live.Values.Count(e => e != null && !e.IsDestroyed);
         }
 
-        private void OnServerSave() => WriteSafe(UndoFile, _undo);
+        private void OnServerSave()
+        {
+            Flush();
+            WriteSafe(UndoFile, _undo);
+        }
 
         // /base backup: list; /base backup now; /base backup 1: that one joins the list of bases and can be loaded
         private void BackupCommand(BasePlayer player, string arg)
@@ -1045,6 +1083,7 @@ namespace Oxide.Plugins
             var b = SelectedBase(player);
             if (b == null) { SendReply(player, "Pick a base in the menu (/base) first."); return; }
             b.Desc = (text ?? "").Trim();
+            b.Auto = false;
             if (b.Desc.Length > 200) b.Desc = b.Desc.Substring(0, 200);
             SaveData();
             SendReply(player, "Description saved.");
@@ -1392,7 +1431,10 @@ namespace Oxide.Plugins
             var ui = UiOf(player);
             if (ui.Base == b.Name) ui.Base = name;
             Unlock(PreviewOf(player));
+            bool copy = IsSlot(b.Name) && name.StartsWith(EarlierName);      // PlotTools puts a slot aside
             b.Name = name;
+            b.Auto = false;                           // a name from the player: it is his now
+            if (copy) KeepNewest(player, b);
             SaveData();
             SavePhotos();
             UiKit.Toast(player, "The base is now called '" + name + "'", "circle-check", UiKit.Success);
@@ -1407,15 +1449,19 @@ namespace Oxide.Plugins
 
         private void Autosave()
         {
-            foreach (var player in BasePlayer.activePlayerList.ToList()) UndoPoint(player, "autosave");
-            if (++_backupRound % 3 == 0) foreach (var player in BasePlayer.activePlayerList.ToList()) BackupIsland(player, Building);
-            foreach (var player in BasePlayer.activePlayerList.ToList())
-            {
-                var s = SessionOf(player);
-                // right after tearing something down it is probably about to be replaced: wait, then both count as one change
-                if (s == null || !s.Tracking && !s.Base.Finished || _noAutosave.Contains(player.userID) || Time.realtimeSinceStartup - s.Removed < 100f) continue;
-                if (SaveRunning(player, s)) UiKit.Toast(player, "Autosaved: phase " + Running(s.Base) + " of '" + s.Base.Name + "'", "circle-check", UiKit.Success);
-            }
+            bool backup = ++_backupRound % 3 == 0;
+            float wait = 0f;
+            foreach (var player in BasePlayer.activePlayerList.ToList()) timer.Once(wait += 0.2f, () => { if (player != null && player.IsConnected) Autosave(player, backup); });     // each one reads a whole island: not all in one frame
+        }
+
+        private void Autosave(BasePlayer player, bool backup)
+        {
+            UndoPoint(player, "autosave");
+            if (backup) BackupIsland(player, Building);
+            var s = SessionOf(player);
+            // right after tearing something down it is probably about to be replaced: wait, then both count as one change
+            if (s == null || !s.Tracking && !s.Base.Finished || _noAutosave.Contains(player.userID) || Time.realtimeSinceStartup - s.Removed < 100f) return;
+            if (SaveRunning(player, s)) UiKit.Toast(player, "Autosaved: phase " + Running(s.Base) + " of '" + s.Base.Name + "'", "circle-check", UiKit.Success);
         }
 
         // the running phase into the file without ending it: an open phase, which the next save takes back and replaces
@@ -1461,7 +1507,7 @@ namespace Oxide.Plugins
             HideBuildHud(player);
             var job = JobOf(player);
             bool coming = job != null && job.AtOnce && IsSlot(job.Base.Name);        // half of his last save: that one stays the valid one, see PlotStore
-            if (job != null && !job.Closed && !coming) { if (job.Restore) RestoreBase(player, job); else FinishJob(job); }
+            if (job != null && (!job.Closed || Halfway(job)) && !coming) { if (job.Restore) RestoreBase(player, job); else FinishJob(job); }
             BackupIsland(player, player.IsConnected ? "left the island" : "connection lost");
             var s = SessionOf(player);
             if (s == null) return;
@@ -1586,12 +1632,12 @@ namespace Oxide.Plugins
             {
                 job.XRay = false;
                 XRay(job);
-                if (job.Fake) { job.Fake = false; RepaintAll(job); }
+                RealLook(job);
                 job.Closed = true;
                 UiKit.Hide(player, BuildUi);
             }
             b.Before = before;
-            b.Finished = b.Quick = false;
+            b.Finished = b.Quick = b.Auto = false;
             b.From = null;                            // his own work now: the browser does not write over it
             b.Phases[b.Phases.Count - 1].Open = true;
             s.Tracking = true;
@@ -2368,14 +2414,17 @@ namespace Oxide.Plugins
             // parts that are no longer there (only inside the box when an area is used). What was left out of a load because the spot
             // is on somebody else's plot now was not torn down, it stays in the base
             bool island = Builds(player);
+            b.LeftOut?.ExceptWith(seen);              // he has built it himself
             foreach (var pair in st.ToList())
             {
                 if (!pair.Value.Built || seen.Contains(pair.Key)) continue;
                 Ent ent;
                 if (!byEnt.TryGetValue(pair.Key, out ent)) continue;
+                if (b.LeftOut != null && b.LeftOut.Contains(pair.Key)) continue;
                 Quaternion rot;
                 var spot = EntWorld(s.O, s.Yaw, ent, byEnt, out rot);
-                if (area != null && !area.Inside(spot) || island && Foreign(player.userID, spot)) continue;
+                if (area != null && !area.Inside(spot)) continue;
+                if (island && Foreign(player.userID, spot)) { (b.LeftOut ?? (b.LeftOut = new HashSet<int>())).Add(pair.Key); continue; }
                 var ev = new Ev { E = pair.Key, T = 2, G = -1 };
                 events.Add(ev);
                 Apply(st, ev);
@@ -3290,11 +3339,10 @@ namespace Oxide.Plugins
         // what is left of a build at once, with its real look and nothing left out; the job is over
         private void FinishJob(Job job)
         {
-            bool fake = job.Fake;
-            job.Fake = job.XRay = false;
-            while (job.Cursor < job.Target) Step(job, true);
+            RealLook(job);
+            job.XRay = false;
+            while (!job.Closed && job.Cursor < job.Target) Step(job, true);      // closed: it stays as he left it
             XRay(job);
-            if (fake) RepaintAll(job);
             EndJob(job);
         }
 
@@ -3375,12 +3423,14 @@ namespace Oxide.Plugins
             var foreign = shift.x == 0f && shift.z == 0f ? new List<BaseEntity>() : parts.Where(e => Foreign(player.userID, e.transform.position + shift)).ToList();
             if (foreign.Count > 0)
             {
-                var whole = StoreAs(player, PlotParts(plot, plot.w), MoveName);
+                var whole = StoreAs(player, PlotParts(plot, plot.w), FreeName(player, MoveName));
                 if (whole == null) return "It could not be saved, so nothing was moved.";
-                whole.Desc = "Safety copy from before the last move";
+                whole.Desc = "Safety copy from before a move";
+                string kept = KeepCopy(player, whole, MoveName);
+                if (!Flush()) return "It could not be saved, so nothing was moved.";
                 Wipe(foreign);
                 parts.RemoveAll(foreign.Contains);
-                SendReply(player, "<color=#ff8040>" + foreign.Count + (foreign.Count == 1 ? " part was" : " parts were") + " left out:</color> on a plot of somebody else. '" + MoveName + "' in your bases still has them.");
+                SendReply(player, "<color=#ff8040>" + foreign.Count + (foreign.Count == 1 ? " part was" : " parts were") + " left out:</color> on a plot of somebody else. '" + kept + "' in your bases still has them.");
             }
             // who stands in the build goes along, or he is in the floor or falls
             var riders = new List<BasePlayer>();
@@ -3607,6 +3657,7 @@ namespace Oxide.Plugins
 
         private void EndJob(Job job)
         {
+            RealLook(job);
             RegroupJob(job);
             job.Closed = true;
             Job now;
@@ -3640,6 +3691,7 @@ namespace Oxide.Plugins
                 if (saved == Saved.Failed) return;
             }
             else if (ReadContents(s, true)) SaveData();
+            if (!Flush()) { SendReply(player, NotWritten); return; }
             if (b.Phases.Count == 0) { SendReply(player, "Nothing is saved yet."); return; }
             var live = new Dictionary<int, BaseEntity>();
             foreach (var pair in s.Map)
@@ -3780,6 +3832,12 @@ namespace Oxide.Plugins
             while (job.Wired < b.Phases.Count && job.Cursor >= b.Phases[job.Wired].End)
                 ApplyWires(job, b.Phases[job.Wired++]);
             if (job.Cursor != job.Target) return;
+            if (job.Room == 0)
+            {
+                var never = job.St.Where(p => p.Value.Built && job.ByEnt.ContainsKey(p.Key) && !job.Live.ContainsKey(p.Key) && !job.Hidden.Contains(p.Key)).Select(p => p.Key).ToList();
+                if (never.Count > 0 || b.LeftOut != null) SaveData();
+                b.LeftOut = never.Count > 0 ? new HashSet<int>(never) : null;
+            }
             PowerJob(job);
             if (job.Room == 0 && job.Player != null && job.Player.IsConnected) AdminChatCommands?.Call("PowerAgain", job.Player);
             TellLeft(job);
@@ -3909,6 +3967,14 @@ namespace Oxide.Plugins
             int phase;
             if (job.UpPhase.TryGetValue(id, out phase) && phase == job.PhaseIndex) return job.UpFailed.Contains(id) ? ColourWarn : ColourUp;
             return job.PhaseOf.TryGetValue(id, out phase) && phase == job.PhaseIndex ? ColourPhase : ColourOld;
+        }
+
+        // the phase colours are real grades: they have to go before anything is saved
+        private void RealLook(Job job)
+        {
+            if (!job.Fake) return;
+            job.Fake = false;
+            RepaintAll(job);
         }
 
         private void RepaintAll(Job job)
@@ -4194,6 +4260,7 @@ namespace Oxide.Plugins
                     job.Closed = true;
                     job.Paused = true;
                     XRay(job);
+                    RealLook(job);
                     UiKit.Hide(player, BuildUi);
                     AutoTrack(player);                // the whole base stands: building goes on as its next phase
                     return;
@@ -4845,7 +4912,7 @@ namespace Oxide.Plugins
         }
 
         // the own saves, newest first; what the server writes by itself is replaced by itself
-        private List<BaseSave> Overridable(BasePlayer player) => BasesOf(player).Where(b => !IsSlot(b.Name) && b.Name != MoveName && b.Name != LoadName)
+        private List<BaseSave> Overridable(BasePlayer player) => BasesOf(player).Where(b => !IsSlot(b.Name) && !b.Auto && b.Name != LoadName)
             .OrderByDescending(b => b.Phases.Count > 0 ? b.Phases[b.Phases.Count - 1].Saved : "").ToList();
 
         private static void DrawPickPage(UiKit.Ui ui, Draft d, List<BaseSave> saves)
@@ -5036,6 +5103,7 @@ namespace Oxide.Plugins
             b.Desc = d.Desc;
             b.Tags = d.Tags.ToList();
             b.Public = d.Public;
+            b.Auto = false;
             b.Author = player.displayName;
             SaveData();
         }
@@ -5302,7 +5370,7 @@ namespace Oxide.Plugins
                 if (!OnPlot(job.O, center, half) && !job.Live.Values.Any(parts.Contains)) continue;
                 if (job.Owner == player.userID && job.AtOnce && (job.Base.Name == name || IsSlot(job.Base.Name))) return 2;
                 var at = Lobby?.Call("BuildPlot", job.Player);
-                if (at is Vector4 && Dist2D((Vector4)at, center) < 1f || job.Restore && job.Player == null) { _stored.Remove(player.userID); return -1; }      // he is still at it: a preview is not the build
+                if (!job.Closed && at is Vector4 && Dist2D((Vector4)at, center) < 1f || job.Restore && job.Player == null) { _stored.Remove(player.userID); return -1; }      // he is still at it: a preview is not the build
                 if (job.Restore) RestoreBase(job.Player, job); else FinishJob(job);
                 parts = PlotParts(center, half);
             }
@@ -5318,14 +5386,15 @@ namespace Oxide.Plugins
             {
                 old.Waiting = false;
                 old.Desc = "Your build from " + SavedAt(old);
-                Rename(player, old, FreeName(player, WholeName));
-                if (player.IsConnected) SendReply(player, "Your build from before is kept as '" + old.Name + "' in your bases.");
+                string kept = KeepCopy(player, old, WholeName);
+                if (player.IsConnected) SendReply(player, "Your build from before is kept as '" + kept + "' in your bases.");
             }
             var b = StoreAs(player, parts, name);
             if (b == null) { _stored.Remove(player.userID); return -1; }
             b.Desc = "Saved by itself";
             Relate(b, name.StartsWith(AutoName + "-") ? name.Substring(AutoName.Length + 1) : "build_", center);
             SaveData();
+            if (!Flush()) { _stored.Remove(player.userID); return -1; }
             return 1;
         }
 
@@ -5350,7 +5419,7 @@ namespace Oxide.Plugins
             return name + "-" + n;
         }
 
-        private const string WholeName = "whole-build";
+        private const string WholeName = "whole-build", FoundName = "found-build", EarlierName = "earlier-build";
         private long _restoreMs = 12;
 
         // puts that save onto an island, at the same place as on the one it comes from; a few milliseconds of work per frame
@@ -5361,9 +5430,14 @@ namespace Oxide.Plugins
             if (b != null) b.Waiting = true;          // written with BeginJob or below, taken back when all of it stands
             // an island is given away empty. Should something stand there all the same, it is kept
             var found = PlotParts(center, half);
-            if (found.Count > 0 && StoreAs(player, found, FreeName(player, "found-build")) == null) { SaveData(); return false; }
-            ClearIsland(player, IslandAt(center, half));
-            if (b == null) return false;
+            if (found.Count > 0)
+            {
+                var copy = StoreAs(player, found, FreeName(player, FoundName));
+                if (copy == null) { SaveData(); return false; }
+                copy.Desc = "Stood on the island when you got it";
+                SendReply(player, "Something still stood on this island. It is kept as '" + KeepCopy(player, copy, FoundName) + "' in your bases.");
+            }
+            if (ClearIsland(player, IslandAt(center, half)) < 0 || b == null) return false;
             if (_onArrival.ContainsKey(player.userID))
             {
                 SaveData();
@@ -5381,19 +5455,94 @@ namespace Oxide.Plugins
                 {
                     own.AX = center.x + own.RX; own.AY = center.y + own.RY; own.AZ = center.z + own.RZ;
                 }
-                if (job.Left.Count > 0)
-                {
-                    // the next save of the island is made without them
-                    var whole = Clone(b);
-                    whole.Name = FreeName(player, WholeName);
-                    whole.Desc = "As it was before some parts did not fit on the new island";
-                    BasesOf(player).Add(whole);
-                    if (player.IsConnected) SendReply(player, "The whole build is kept as '" + whole.Name + "'.");
-                }
+                int missing = KeepWhole(player, job);
                 SaveData();
-                if (player != null && player.IsConnected) UiKit.Toast(player, "Your build is back: " + b.Phases[b.Phases.Count - 1].Blocks + " parts.", "circle-check", UiKit.Success);
+                if (player != null && player.IsConnected) UiKit.Toast(player, "Your build is back" + (missing > 0 ? ", " + missing + " parts are missing." : ": " + b.Phases[b.Phases.Count - 1].Blocks + " parts."), missing > 0 ? "triangle-alert" : "circle-check", missing > 0 ? UiKit.Warn : UiKit.Success);
             });
             return true;
+        }
+
+        // parts that should stand after this load and do not: left out, or the game did not make them
+        private static int Missing(Job job)
+        {
+            BaseEntity e;
+            return job.St.Count(p => p.Value.Built && job.ByEnt.ContainsKey(p.Key) && !(job.Live.TryGetValue(p.Key, out e) && e != null && !e.IsDestroyed));
+        }
+
+        // the next save of the island is made without them, so the whole build gets a name of its own
+        private int KeepWhole(BasePlayer player, Job job)
+        {
+            int missing = Missing(job);
+            if (missing == 0) return 0;
+            var whole = Clone(job.Base);
+            whole.Name = FreeName(player, WholeName);
+            whole.Desc = "As it was before some parts did not come up on the new island";
+            whole.LeftOut = null;
+            BasesOf(player).Add(whole);
+            string name = KeepCopy(player, whole, WholeName);
+            if (player.IsConnected) SendReply(player, missing + (missing == 1 ? " part does" : " parts do") + " not stand here. The whole build is kept as '" + name + "' in your bases.");
+            return missing;
+        }
+
+        private const int CopiesKept = 5;
+
+        // A copy the server makes by itself. When a base of the player already has all of it that one is enough, else the copy
+        // stays under this name, or this name with a number. Returns the name to tell him
+        private string KeepCopy(BasePlayer player, BaseSave b, string name)
+        {
+            var list = BasesOf(player);
+            int blocks = b.Phases[b.Phases.Count - 1].Blocks;
+            string look = LookOf(b);
+            // slots and "before-load" are replaced by themselves, an open base changes: they do not count
+            var same = list.Find(x => x != b && x.Finished && x.Before == null && !IsSlot(x.Name) && x.Name != LoadName && x.Phases.Count > 0 && x.Phases[x.Phases.Count - 1].Blocks == blocks && LookOf(x) == look);
+            if (same != null)
+            {
+                InvalidateCaches(b);
+                Forget(player, b);
+                list.Remove(b);
+                if (same.Auto) KeepNewest(player, same);
+                SaveData();
+                return same.Name;
+            }
+            if (!b.Name.StartsWith(name)) Rename(player, b, FreeName(player, name));
+            KeepNewest(player, b);
+            return b.Name;
+        }
+
+        private void KeepNewest(BasePlayer player, BaseSave b)
+        {
+            var list = BasesOf(player);
+            b.Auto = true;
+            list.Remove(b);
+            list.Add(b);
+            string[] wish;
+            _onArrival.TryGetValue(player.userID, out wish);
+            var old = list.Where(x => x.Auto).Reverse().Skip(CopiesKept).Where(x => !x.Waiting && (wish == null || wish[1] != x.Name) && !_jobs.Values.Any(j => j.Base == x) && !_sessions.Values.Any(s => s.Base == x)).ToList();
+            foreach (var x in old) { InvalidateCaches(x); Forget(player, x); list.Remove(x); }
+            SaveData();
+        }
+
+        // the finished build as text, wherever it stands: equal = the same parts with the same things in them and the same wires
+        private static string LookOf(BaseSave b)
+        {
+            var st = Replay(b, b.Events.Count);
+            State x;
+            var built = b.Ents.Where(e => st.TryGetValue(e.Id, out x) && x.Built).ToDictionary(e => e.Id);
+            var roots = built.Values.Where(e => e.Parent < 0).ToList();
+            if (roots.Count == 0) return "";
+            var low = new Vector3(roots.Min(e => e.X), roots.Min(e => e.Y), roots.Min(e => e.Z));
+            Func<float, int> tenth = v => Mathf.RoundToInt(v * 10f), turn = v => (Mathf.RoundToInt(v) % 360 + 360) % 360;
+            Func<Ent, string> place = null;
+            place = e =>
+            {
+                Ent parent;
+                string on = e.Parent >= 0 && built.TryGetValue(e.Parent, out parent) ? place(parent) + ">" : "";
+                var from = e.Parent < 0 ? low : Vector3.zero;
+                return on + e.Prefab + " " + tenth(e.X - from.x) + " " + tenth(e.Y - from.y) + " " + tenth(e.Z - from.z);
+            };
+            var lines = built.Values.Select(e => place(e) + " " + turn(e.RX) + " " + turn(e.RY) + " " + turn(e.RZ) + " " + st[e.Id].Grade + " " + st[e.Id].Skin + " " + st[e.Id].Colour + " " + e.Skin + " " + e.On + " " + e.Num + " " + JsonConvert.SerializeObject(e.Items))
+                .Concat(b.Phases.SelectMany(p => p.Wires).Where(w => built.ContainsKey(w.From) && built.ContainsKey(w.To)).Select(w => place(built[w.From]) + " " + w.Out + " - " + place(built[w.To]) + " " + w.In));
+            return string.Join("\n", lines.OrderBy(l => l, StringComparer.Ordinal));
         }
 
         // the whole build without the animation, a few milliseconds of work per frame
@@ -5402,6 +5551,7 @@ namespace Oxide.Plugins
             job.XRay = false;
             job.AtOnce = job.Paused = true;          // the ticker with its menu and messages leaves this one alone
             job.Target = job.Base.Phases[job.PhaseIndex].End;
+            if (!job.Base.Finished) job.Base.LeftOut = new HashSet<int>(job.ByEnt.Keys);      // cut off by a crash: what is missing was not torn down. Step sets it right at the end
             Action next = null;
             next = () =>
             {
@@ -5461,6 +5611,7 @@ namespace Oxide.Plugins
                     kept = copy.Name;
                 }
                 Release(player, island);
+                if (!Flush()) { UiKit.Toast(player, "Your build could not be saved, so nothing was changed.", "triangle-alert", UiKit.Warn); return true; }
                 Wipe(parts);
             }
             UiKit.Close(player);
@@ -5468,11 +5619,12 @@ namespace Oxide.Plugins
             BuildNow(job, () =>
             {
                 _loaded[player.userID] = Sign(PlotParts(center, half));
+                int missing = IsSlot(b.Name) ? KeepWhole(player, job) : Missing(job);       // a slot is written over with what stands here
                 if (undo && player.IsConnected) AdminChatCommands?.Call("IslandStep", player, mark);
                 if (EditNow(player, job)) return;
                 if (b.Phases.Count > 1 && player.IsConnected) { job.Paused = false; ShowBuildUi(player, job); }      // steps through the phases
                 else EndJob(job);
-                if (player.IsConnected) UiKit.Toast(player, "'" + b.Name + "' loaded." + (kept != null ? " Your last build is kept as '" + kept + "'." : ""), "circle-check", UiKit.Success);
+                if (player.IsConnected) UiKit.Toast(player, "'" + b.Name + "' loaded." + (missing > 0 ? " " + missing + " parts are missing." : "") + (kept != null ? " Your last build is kept as '" + kept + "'." : ""), "circle-check", UiKit.Success);
             });
             return true;
         }
@@ -5544,6 +5696,11 @@ namespace Oxide.Plugins
         private int ClearIsland(BasePlayer player, Vector4 plot)
         {
             Release(player, plot);
+            if (!Flush())
+            {
+                if (player != null && player.IsConnected) UiKit.Toast(player, "Nothing was removed: the bases could not be written to the disk", "triangle-alert", UiKit.Warn);
+                return -1;
+            }
             Func<BaseEntity, bool> boat = e => e is PlayerBoat || e is BoatBuildingBlock;
             Func<BaseEntity, bool> ours = e => !e.IsDestroyed && !(e is BasePlayer) && !(e is ResourceEntity) && !(e is BoatBuildingStation && ((BoatBuildingStation)e).IsStatic) && e.GetParentEntity() == null &&
                 (e.OwnerID != 0 || e is BaseVehicle || e is DroppedItem || e is DroppedItemContainer || e is BaseCorpse || Savable(e));
@@ -9514,7 +9671,52 @@ namespace Oxide.Plugins
                     var full = FindBase(bot, AutoName);
                     check(!full.Waiting, "a finished restore still counts as running");
                     full.Waiting = true;
-                    check(PlotStore(bot, AutoName, middle, 30f) == 1 && FindBase(bot, WholeName + "-2") == full && full.Phases[0].Blocks == 2 && FindBase(bot, AutoName).Phases[0].Blocks == 1, "a half built island replaced the full save");
+                    check(PlotStore(bot, AutoName, middle, 30f) == 1 && FindBase(bot, WholeName) == whole && whole.Phases[0].Blocks == 2 && FindBase(bot, WholeName + "-2") == null && FindBase(bot, AutoName).Phases[0].Blocks == 1, "a half built island replaced the full save, or the same build is kept twice");
+                    check(!_dirty, "the save of an island is not on the disk when it returns");
+                    SaveData();
+                    check(_dirty && Flush() && !_dirty, "a save waiting for the next tick is not written");
+                    PlotClear(bot, middle, 30f);
+
+                    // copies made by the server: the newest five, never one that is waiting or that he named
+                    var slot = FindBase(bot, AutoName);
+                    var list = BasesOf(bot);
+                    Func<string, int, BaseSave> copy = (name, num) => { var c = Clone(slot); c.Name = name; c.Ents[0].Num = num; list.Add(c); return c; };
+                    var mine = copy(WholeName + "-mine", 90);
+                    whole.Waiting = true;
+                    for (int i = 1; i <= 8; i++) KeepCopy(bot, copy(FreeName(bot, FoundName), i), FoundName);
+                    check(list.Count(x => x.Auto && !x.Waiting) == CopiesKept && list.Contains(whole) && list.Contains(mine) && list.Last().Ents[0].Num == 8, "copies kept: " + string.Join(" ", list.Select(x => x.Name)));
+                    check(KeepCopy(bot, copy(FreeName(bot, FoundName), 90), FoundName) == mine.Name, "a build he already has is kept again");
+                    whole.Waiting = false;
+
+                    // phase colours, then "Close and leave as is", or leaving the island with a closed build that still shows them
+                    var job2 = BeginJob(bot, slot, middle + new Vector3(slot.RX, slot.RY, slot.RZ), slot.RYaw, 0);
+                    job2.Target = slot.Phases[0].End;
+                    while (job2.Cursor < job2.Target) Step(job2, true);
+                    var painted = job2.Live.Values.OfType<BuildingBlock>().First();
+                    var real = painted.grade;
+                    SetFake(bot, true);
+                    check(Halfway(job2) && painted.grade != real, "the phase colours do not show");
+                    BuildAction(bot, "close");
+                    check(!Halfway(job2) && painted.grade == real, "closed with phase colours: the island cannot be saved");
+                    job2.Fake = true;
+                    RepaintAll(job2);
+                    BuildLeft(bot);
+                    check(!Halfway(job2) && painted.grade == real, "left with phase colours: false grades stay");
+                    PlotClear(bot, middle, 30f);
+
+                    // a part the game does not know: the restore says so and the whole build is kept
+                    slot = FindBase(bot, AutoName);
+                    slot.Ents.Add(new Ent { Id = slot.NextId, Prefab = "assets/prefabs/none.prefab" });
+                    slot.Events.Add(new Ev { E = slot.NextId++, G = -1 });
+                    slot.Phases[0].End++;
+                    _testForeign = null;
+                    check(PlotRestore(bot, AutoName, middle, 30f), "no restore with an unknown part");
+                },
+                () =>
+                {
+                    var middle = there + new Vector3(9f, 20f, -7f);
+                    var slot = FindBase(bot, AutoName);
+                    check(!slot.Waiting && slot.LeftOut != null && slot.LeftOut.Count == 1 && BasesOf(bot).Last().Name.StartsWith(WholeName) && BasesOf(bot).Last().Events.Count == slot.Events.Count, "an incomplete restore counts as complete");
                     PlotClear(bot, middle, 30f);
                 },
             };
@@ -10039,6 +10241,9 @@ namespace Oxide.Plugins
                         told = GoTo(bot, plot, marks[i], out left);
                         if (left == 0 || island() != looks[i]) problems.Add("goto: step " + i + " back, said: " + told);
                     }
+                    var bare = new UndoList { List = Enumerable.Range(0, 3).Select(i => new UndoState()).ToList() };
+                    GiveIds(bare);
+                    if (bare.List[0].Id <= bare.List[1].Id || bare.List[1].Id <= bare.List[2].Id || bare.List[2].Id == 0) problems.Add("goto: the newest state of an old file does not get the highest id");
                     if (_undo[TestId].List.Count > 2 * BackupsKept) problems.Add("goto: " + _undo[TestId].List.Count + " states kept");
                     _undo.Remove(TestId);
                     root = PartsOn(plot, out look).OfType<BuildingBlock>().First(e => e.ShortPrefabName == "foundation");

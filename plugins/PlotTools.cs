@@ -234,7 +234,7 @@ namespace Oxide.Plugins
                 else if (been && !keep) o.Follow = new List<string> { slot };
                 else if ((int)saved > 0 && !(o.Follow ?? (o.Follow = new List<string> { AutoName })).Contains(slot)) o.Follow.Add(slot);
             }
-            if (found && (int)saved > 0) p.ChatMessage("Your old build is saved as \"" + slot + "\", you find it in your bases.");
+            if (found && (int)saved > 0 && p.IsConnected) p.ChatMessage("Your old build is saved as \"" + slot + "\", you find it in your bases.");
             o.Hidden = _data.Hidden.ContainsKey(key);
             o.Floating = _data.Floating.Remove(key);
             if (o.Hidden) Change(() => _data.Hidden.Remove(key));
@@ -265,7 +265,7 @@ namespace Oxide.Plugins
                 string name = BaseManager.Call("FreeName", p, "earlier-build") as string;
                 BaseManager.Call("Rename", p, old, name);
                 if (BaseManager.Call("FindBase", p, slot) != null) return -1;
-                p.ChatMessage("Your earlier build is kept as \"" + name + "\" in your bases.");
+                if (p.IsConnected) p.ChatMessage("Your earlier build is kept as \"" + name + "\" in your bases.");
             }
             return BaseManager?.Call("PlotStore", p, slot, center, half);
         }
