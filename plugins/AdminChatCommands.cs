@@ -351,7 +351,7 @@ namespace Oxide.Plugins
                 "/base next | prev | complete", "while building: next phase, previous, all",
                 "/base speed | fake | real", "pieces per second, color mode, real materials",
                 "/base delete name | list", "delete, show all",
-                "/base share name | get [name]", "bases on GitHub: give one, list or take",
+                "/base share name | get [name|all]", "bases on GitHub: give one, list or take",
                 "/base snap | lock | tol", "with tool: best spot, freeze preview, tolerance",
                 "/base stop | desc text", "stop recording, set description",
                 "Middle-click", "with tool: mode, rotate, move, snap" },

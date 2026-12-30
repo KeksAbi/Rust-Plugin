@@ -27,7 +27,9 @@ if ($Off) {
 
 $missing = @()
 if (-not (Get-Process RustDedicated -ErrorAction SilentlyContinue)) { $missing += "The server is not running: start $Root\Main\StartServer.bat" }
-if (-not $cloudflared) { $missing += "cloudflared.exe is missing in $Root\cloudflared (github.com/cloudflare/cloudflared, no account needed)" }
+# a server that got its map from the internet (StartServer.lobby.example.bat) needs no map tunnel
+$online = [bool](Select-String -Path "$Root\Main\StartServer.bat" -Pattern 'server\.levelurl "https://' -Quiet)
+if (-not $online -and -not $cloudflared) { $missing += "cloudflared.exe is missing in $Root\cloudflared (github.com/cloudflare/cloudflared, no account needed)" }
 if (-not (Test-Path $playit)) { $missing += "playit is not installed (playit.gg)" }
 if ($Address -and $Address -notmatch '^[\w\.\-]+:\d+$') { $missing += "The address must look like name.ply.gg:12345" }
 elseif ($Address) { Set-Content $saved $Address }
@@ -39,14 +41,18 @@ if ($missing) { $missing | ForEach-Object { Write-Host "- $_" -ForegroundColor Y
 Start-Sleep 2
 if ((Get-Service playitd -ErrorAction SilentlyContinue).Status -ne 'Running') { Write-Host "The playit service did not start. Run this once in a PowerShell as administrator." -ForegroundColor Yellow; exit 1 }
 
+if (-not $online) {
 Write-Host "Opening the map download (up to 90 s) ..."
 $url = & "$PSScriptRoot\PublicMapUrl.ps1" -Map $Map -Port $Port -Dir "$Root\maps_public" -Cloudflared $cloudflared
 if ($url -notlike "https://*") { Write-Host "The map download is not reachable from outside, the server stays private." -ForegroundColor Red; exit 1 }
+}
 
 # everybody comes through the tunnel, for the server that can be one single address (default limit 5)
 Send-Rcon "server.maxconnectionsperip 50" | Out-Null
+if (-not $online) {
 $answer = Send-Rcon "public.map $url"
 if ("$answer" -notlike "*$url*") { Write-Host "The server did not take the link: $answer" -ForegroundColor Red; exit 1 }
+}
 $join = "client.connect $Address"
 Set-Clipboard $join
 Write-Host "The server is open. Friends press F1 and enter (already in your clipboard):" -ForegroundColor Green

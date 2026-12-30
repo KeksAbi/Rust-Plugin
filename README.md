@@ -45,7 +45,7 @@ and a **main** server with a PvP and build lobby.
    set `rcon.password` and the map (`server.levelurl` or `server.seed` + `server.worldsize`).
 5. Give yourself admin in the server console: `ownerid <SteamID64> "name"`, then `server.writecfg`.
 
-No map file is included. Server data, configs, logs and passwords stay out of this repository.
+The lobby map (`maps/lobby_v3.map`), shared bases (`bases/`) and arena data (`server-data/`) are included. Other server data, configs, logs and passwords stay out of this repository.
 
 ### Two servers: staging and main
 
@@ -56,9 +56,20 @@ branch of a folder and silently stays on staging without it (check `BetaKey` in 
 the log line `Branch: main` does not mean the public version). After each Rust update, update the server and Carbon
 too, or clients get `Wrong Connection Protocol`.
 
-#### Setting up the main lobby on your own PC
+#### The same lobby on another PC
 
-The map is not in the repository, every PC builds it once. Run the console commands with `rcon.ps1`; "restart" means
+1. Install the server with `-beta public` and Carbon's `production_build` in `C:\RustServer\Main` (steps 1 and 2 above).
+2. `powershell -ExecutionPolicy Bypass -File tools/setup-lobby.ps1 -SteamId <SteamID64>` copies plugins, arena data and start script.
+   The server and every player download the map from this repository by themselves. With such a public map link everybody
+   who reaches the server gets in; `public.map off` does not close it.
+3. Start `StartServer.bat`, once `lobbyworld.build` with `rcon.ps1`, then `ownerid <SteamID64> "name"` and `server.writecfg`.
+4. In the game `/base get all` takes all bases from GitHub. After a `git pull` run `setup-lobby.ps1` again.
+
+The other way round: RCON `base.shareall`, then `tools/sync-bases.ps1`.
+
+#### Building the lobby map yourself
+
+Only needed to change the landscape. Run the console commands with `rcon.ps1`; "restart" means
 `server.save`, `quit` and the start script again.
 
 1. Folders: `<root>/RustServer/Main` (server), `<root>/RustServer/maps_public` (maps) and `<root>/RustServerTools`
@@ -203,7 +214,7 @@ Saving by hand:
 
 The same base on several servers: `/base share <name>` writes it to `carbon/data/BaseManager_Shared/`, then
 `powershell -ExecutionPolicy Bypass -File tools/sync-bases.ps1` on that PC copies it to `bases/`, commits and pushes.
-On any other server with this plugin `/base get` lists the bases on GitHub and `/base get <name>` takes one
+On any other server with this plugin `/base get` lists the bases on GitHub and `/base get <name>` (or `all`) takes one
 (`/base get <name> replace` overwrites a different one of yours). The repository is public, so shared bases are too;
 the file holds no player ids. Photos are not shared.
 

@@ -657,6 +657,22 @@ namespace Oxide.Plugins
             SendReply(player, "'" + b.Name + "' is ready. Run tools/sync-bases.ps1 on the server PC, then /base get " + b.Name + " on any server.");
         }
 
+        // RCON: every saved base of everybody, for tools/sync-bases.ps1
+        [ConsoleCommand("base.shareall")]
+        private void CcShareAll(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var done = new List<string>();
+            var skipped = new List<string>();
+            foreach (var b in _bases.Values.SelectMany(l => l))
+            {
+                if (b.Phases.Count == 0 || done.Contains(b.Name, StringComparer.OrdinalIgnoreCase)) { skipped.Add(b.Name); continue; }
+                Interface.Oxide.DataFileSystem.WriteObject(ShareFolder + b.Name, Portable(b));
+                done.Add(b.Name);
+            }
+            Puts("base.shareall: " + done.Count + " ready: " + string.Join(", ", done.ToArray()) + (skipped.Count > 0 ? "; skipped (no saved phase or name taken): " + string.Join(", ", skipped.ToArray()) : ""));
+        }
+
         private void Get(BasePlayer player, string name, bool replace)
         {
             webrequest.Enqueue(ShareApi, null, (code, body) =>
@@ -669,21 +685,27 @@ namespace Oxide.Plugins
                 files.RemoveAll(f => f.name == null || !f.name.EndsWith(".json"));
                 if (name == null)
                 {
-                    SendReply(player, "<color=#ffb400>Shared bases</color> (" + files.Count + ")  /base get Name\n" + string.Join(", ", files.Select(f => f.name.Substring(0, f.name.Length - 5)).ToArray()));
+                    SendReply(player, "<color=#ffb400>Shared bases</color> (" + files.Count + ")  /base get Name  ·  /base get all\n" + string.Join(", ", files.Select(f => f.name.Substring(0, f.name.Length - 5)).ToArray()));
                     return;
                 }
                 var file = files.FirstOrDefault(f => string.Equals(f.name, name + ".json", StringComparison.OrdinalIgnoreCase));
+                if (name.ToLowerInvariant() == "all") { foreach (var f in files) Fetch(player, f, replace); return; }
                 if (file == null) { SendReply(player, "No shared base '" + name + "'. /base get lists them."); return; }
-                webrequest.Enqueue(file.git_url, null, (code2, body2) =>
-                {
-                    if (player == null || !player.IsConnected) return;
-                    BaseSave b = null;
-                    if (code2 == 200)
-                        try { b = JsonConvert.DeserializeObject<BaseSave>(Encoding.UTF8.GetString(Convert.FromBase64String(JsonConvert.DeserializeObject<SharedBlob>(body2).content))); }
-                        catch (Exception e) { PrintWarning("shared base " + file.name + ": " + e.Message); }
-                    SendReply(player, Take(player, b, replace));
-                }, this, Oxide.Core.Libraries.RequestMethod.GET, ShareHeaders, 60f);
+                Fetch(player, file, replace);
             }, this, Oxide.Core.Libraries.RequestMethod.GET, ShareHeaders, 30f);
+        }
+
+        private void Fetch(BasePlayer player, SharedFile file, bool replace)
+        {
+            webrequest.Enqueue(file.git_url, null, (code, body) =>
+            {
+                if (player == null || !player.IsConnected) return;
+                BaseSave b = null;
+                if (code == 200)
+                    try { b = JsonConvert.DeserializeObject<BaseSave>(Encoding.UTF8.GetString(Convert.FromBase64String(JsonConvert.DeserializeObject<SharedBlob>(body).content))); }
+                    catch (Exception e) { PrintWarning("shared base " + file.name + ": " + e.Message); }
+                SendReply(player, Take(player, b, replace));
+            }, this, Oxide.Core.Libraries.RequestMethod.GET, ShareHeaders, 60f);
         }
 
         private string Take(BasePlayer player, BaseSave b, bool replace)

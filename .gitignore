@@ -1,8 +1,12 @@
+*.stackdump
+
 # live start script holds the real RCON password
 StartServer.bat
 
 # maps, server state, logs and binaries never belong here
 *.map
+# the lobby map is the same for everybody
+!maps/lobby_v3.map
 *.log
 serverlog.txt
 server/
