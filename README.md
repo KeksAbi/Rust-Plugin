@@ -163,6 +163,7 @@ copy (`<mapname>_<hash>.map`).
 - Game: a free [playit.gg](https://playit.gg) agent (Windows service `playitd`) with one UDP tunnel to
   `127.0.0.1:28015`. Players connect to the tunnel's public address. TCP tunnels are premium on playit.
 - Once: `playit setup`, open its link, create a UDP tunnel to `127.0.0.1:28015`; put `cloudflared.exe` in `C:\RustServer\cloudflared`.
+- `StartForFriends.bat` (double click) starts the server and opens it in one go. The map comes from this repository, without a map tunnel.
 - Open the running server: `tools/GoPublic.ps1 -Address <address:port>` (the address is remembered). It starts playit, a map
   download (`tools/MapHost.ps1` behind a free Cloudflare quick tunnel) and tells the server the map link through
   `plugins/PublicMap.cs` (RCON `public.map <link>|off`). Nobody has to install anything: the game downloads the map while
