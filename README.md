@@ -131,7 +131,8 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - The build menu covers the screen with dark tiles, tabs at the top: Build tools, Builds, Phases, Checklist, Settings (`UiKit.ShowBuild`, theme `UiKit.Board`).
   Its buttons run the chat commands (`menu.run`), so every command keeps its own checks; the answers show on top of the menu
 - Grade bar above the hotbar while you hold plan or hammer: grade and skin you build in. Arrow keys change it, once per player in F1:
-  `bind rightarrow grade.next`, `bind leftarrow grade.prev`, optional `bind uparrow grade.skin` (console `grade.test`)
+  `bind rightarrow grade.next`, `bind leftarrow grade.prev`, optional `bind uparrow grade.skin` (console `grade.test`).
+  Chat reminds once per visit until the player has used one of the two arrow commands
 - Auto doors, windows and hatches (tiles in Build tools): the picked door, window or hatch is put in as soon as you build the doorway, wall frame, window
   or floor frame, with code lock and symmetric copies like one placed by hand. Click the picked one again = off (console `autoparts.test`)
 - Wipe (Build tools): deployables, doors, walls, floors, foundations or everything, asks before it removes. On a build island `/clear buildings` never touches

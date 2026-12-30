@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.24.0")]
+    [Info("Admin Chat Commands", "Alex", "1.24.1")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -171,6 +171,7 @@ namespace Oxide.Plugins
             _speed.Remove(id);
             _keep.Remove(id);
             _rambo.Remove(id);
+            _keysHinted.Remove(id);
         }
 
         // Admins get creative mode unless they switched it off (the Lobby plugin turns it on for build rooms);
@@ -2039,6 +2040,7 @@ namespace Oxide.Plugins
         // saved to data/AdminChatCommands_Build.json, so menu choices survive plugin reloads and restarts
         private class BuildState
         {
+            public bool GradeKeys;          // has used grade.next or grade.prev once, so the keys are bound
             public int GradeType = -1;      // BuildingGrade.Enum as int, -1 = no auto-upgrade
             public ulong SkinId;
             public Dictionary<int, ulong> Skins = new Dictionary<int, ulong>();   // grade -> skin last picked for it
@@ -2744,8 +2746,25 @@ namespace Oxide.Plugins
         private void GradeBar(BasePlayer player, Item held)
         {
             if (player == null || !player.IsConnected) return;
-            if (BuildsWith(held) && HasBuffs(player)) DrawGradeBar(player, StateOf(player));
-            else UiKit.Hide(player, GradeBarUi);
+            if (!BuildsWith(held) || !HasBuffs(player)) { UiKit.Hide(player, GradeBarUi); return; }
+            var state = StateOf(player);
+            DrawGradeBar(player, state);
+            if (NeedsKeyHint(player.userID, state)) base.SendReply(player, KeyHint);
+        }
+
+        private const string KeyHint = "<color=#FF6B12>Grade keys are not bound yet.</color> Press F1 and enter once:\n<color=#ffd966>bind rightarrow grade.next</color>\n<color=#ffd966>bind leftarrow grade.prev</color>\nThen the arrow keys change the grade you build in.";
+        private readonly HashSet<ulong> _keysHinted = new HashSet<ulong>();
+
+        // the server cannot read binds: once per visit until one of the two commands has come from the player (the bar itself sends grade.set)
+        private bool NeedsKeyHint(ulong id, BuildState state) => !state.GradeKeys && _keysHinted.Add(id);
+
+        private void KeyStep(ConsoleSystem.Arg arg, int step)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            if (!state.GradeKeys) { state.GradeKeys = true; SaveBuildStates(); }
+            ChangeGradeOf(arg, s => StepGrade(s, step));
         }
 
         private void DrawGradeBar(BasePlayer player, BuildState state)
@@ -2799,8 +2818,8 @@ namespace Oxide.Plugins
             else GradeBar(player, player.GetActiveItem());
         }
 
-        [ConsoleCommand("grade.next")] private void ConGradeNext(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, s => StepGrade(s, 1));
-        [ConsoleCommand("grade.prev")] private void ConGradePrev(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, s => StepGrade(s, -1));
+        [ConsoleCommand("grade.next")] private void ConGradeNext(ConsoleSystem.Arg arg) => KeyStep(arg, 1);
+        [ConsoleCommand("grade.prev")] private void ConGradePrev(ConsoleSystem.Arg arg) => KeyStep(arg, -1);
         [ConsoleCommand("grade.set")] private void ConGradeSet(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, s => SetGrade(s, Mathf.Clamp(arg.GetInt(0, 0), 0, GradeWords.Length - 1)));
         [ConsoleCommand("grade.skin")] private void ConGradeSkin(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, StepSkin);
 
@@ -2828,7 +2847,12 @@ namespace Oxide.Plugins
             StepGrade(state, 1);
             StepGrade(state, -1);
             bool kept = ChosenGrade(state).Skin == skin && (skin != 0 || _skins[BuildingGrade.Enum.Stone].Count == 1);
-            Puts("grade.test: " + (way == "1234043210" && kept ? "PASS" : "FAIL " + way + " skin kept " + kept));
+            // the hint: once, again after a new visit, never once the keys were used
+            bool hint = NeedsKeyHint(1, state) && !NeedsKeyHint(1, state) && _keysHinted.Remove(1) && NeedsKeyHint(1, state);
+            _keysHinted.Remove(1);
+            state.GradeKeys = true;
+            hint &= !NeedsKeyHint(1, state);
+            Puts("grade.test: " + (way == "1234043210" && kept && hint ? "PASS" : "FAIL " + way + " skin kept " + kept + " hint " + hint));
         }
 
         // ---------- commands of the page ----------
