@@ -13,7 +13,7 @@ namespace Oxide.Plugins
 {
     // The one place that knows how menus look and how they reach the client. Other plugins start with "// Requires: UiKit"
     // and draw with Ui; positions are in units of a 1280 x 720 screen, measured from the top left corner of the parent.
-    [Info("UiKit", "Alex", "1.1.0")]
+    [Info("UiKit", "Alex", "1.2.0")]
     [Description("Design tokens, components, menu window, side panels and notifications for all server menus")]
     public class UiKit : RustPlugin
     {
@@ -23,11 +23,12 @@ namespace Oxide.Plugins
         public const float OpenTime = 0.2f, CloseTime = 0.15f, PageTime = 0.18f, CardStep = 0.03f;
         public const int WindowW = 1000, WindowH = 600, NavH = 64, Pad = 28;
 
-        public static readonly string Build = Hex("#007AFF"), Pvp = Hex("#FF375F"), Success = Hex("#34C759"), Purple = Hex("#BF5AF2"), Warn = Hex("#FF9F0A"), White = "1 1 1 1", Clear = "0 0 0 0";
+        public static readonly string Build = Hex("#007AFF"), Pvp = Hex("#FF375F"), Success = Hex("#34C759"), Purple = Hex("#BF5AF2"), Orange = Hex("#FF6B12"), Warn = Hex("#FF9F0A"), White = "1 1 1 1", Clear = "0 0 0 0";
 
         public class Theme
         {
-            public string Window, Edge, Card, CardHover, CardPressed, Quiet, Fill, FillHover, FillPressed, Line, Text, Muted, Faint;
+            public string Window, Edge, Card, CardHover, CardPressed, Quiet, Fill, FillHover, FillPressed, Line, Text, Muted, Faint, Accent = Build;
+            public bool Square;                          // sharp corners, orange switches: the build menu
         }
 
         // The game blends in linear light and its image material squares the alpha (measured on screenshots), so alphas here are
@@ -48,6 +49,15 @@ namespace Oxide.Plugins
             Card = "1 1 1 0.13", CardHover = "1 1 1 0.19", CardPressed = "1 1 1 0.24", Quiet = "1 1 1 0.08",
             Fill = "1 1 1 0.2", FillHover = "1 1 1 0.28", FillPressed = "1 1 1 0.34", Line = "1 1 1 0.17",
             Text = White, Muted = "0.72 0.74 0.78 1", Faint = "0.62 0.64 0.68 1",
+        };
+
+        // the build menu: near-black tiles with the game visible between them, opaque greys, one orange accent
+        public static readonly Theme Board = new Theme
+        {
+            Window = Hex("#0B0B0C", 0.98f), Edge = "1 1 1 0.3",
+            Card = Hex("#161618"), CardHover = Hex("#222225"), CardPressed = Hex("#2C2C30"), Quiet = Hex("#111113"),
+            Fill = Hex("#212124"), FillHover = Hex("#333338"), FillPressed = Hex("#4A4A50"), Line = Hex("#2E2E32"),
+            Text = White, Muted = Hex("#A9A9AE"), Faint = Hex("#77777D"), Accent = Orange, Square = true,
         };
 
         public static string Hex(string hex, float alpha = 1f)
@@ -111,6 +121,20 @@ namespace Oxide.Plugins
         private static uint Round(int r) => Store("round" + r, () => Shape(4 * r + 2, 2 * r, 0f, d => 0.5f - d));
         private static uint Ring(int r, int width) => Store("ring" + r + "." + width, () => Shape(4 * r + 2, 2 * r, 0f, d => Mathf.Min(0.5f - d, 0.5f + d + width * 2)));
         private static uint Shadow(int r, int blur) => Store("shadow" + r + "." + blur, () => Shape(2 * (r + blur) + 2, r, blur, d => { float t = Mathf.Clamp01(0.5f - d / (2f * blur)); return t * t * (3f - 2f * t); }));
+        // the title strips of the build menu: slanted stripes, and the slanted end of the title in front of them
+        private static uint Hatch() => Store("hatch", () => Picture(300, 24, (x, y) => (x + y) % 24 < 11 ? 1f : 0f));
+        private static uint Slant() => Store("slant", () => Picture(24, 24, (x, y) => 24 - y - x));
+        private static byte[] Picture(int w, int h, Func<int, int, float> alpha)     // x from the left, y from the bottom
+        {
+            var texture = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            var px = new Color32[w * h];
+            for (int i = 0; i < px.Length; i++) px[i] = new Color32(255, 255, 255, (byte)(255f * Mathf.Clamp01(alpha(i % w, i / w))));
+            texture.SetPixels32(px);
+            var png = texture.EncodeToPNG();
+            UnityEngine.Object.Destroy(texture);
+            return png;
+        }
+
         private static uint IconPng(string name)
         {
             string data;
@@ -129,6 +153,7 @@ namespace Oxide.Plugins
             public readonly bool Motion;
             public bool Entering = true;                 // false = the page changes in place, nothing fades
             public string Root;                          // draw into this one
+            internal float PageX, PageY = NavH;          // where the page begins in the window
             internal string ScrollWas, ScrollNow;        // size of the scroll list on screen before and after this page
 
             public Ui(string prefix, Theme theme, bool motion) { _prefix = prefix; T = theme; Motion = motion; Root = prefix; }
@@ -170,10 +195,16 @@ namespace Oxide.Plugins
             public string Box(string parent, float x, float y, float w, float h, float fadeIn = 0f) =>
                 Add(Id(), parent, Group(Motion && Entering ? fadeIn : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + Rect(x, y, w, h));
 
-            public string Panel(string parent, float x, float y, float w, float h, string color, int radius = 0) => Add(Id(), parent, Rounded(radius, color) + Rect(x, y, w, h));
+            public string Panel(string parent, float x, float y, float w, float h, string color, int radius = 0) => Add(Id(), parent, Rounded(T.Square ? 0 : radius, color) + Rect(x, y, w, h));
 
-            public string Outline(string parent, float x, float y, float w, float h, string color, int radius, int width = 1) =>
-                Add(Id(), parent, Sliced(Ring(radius, width), 2 * radius, color, 2f, false) + Rect(x, y, w, h));
+            public void Outline(string parent, float x, float y, float w, float h, string color, int radius, int width = 1)
+            {
+                if (!T.Square) { Add(Id(), parent, Sliced(Ring(radius, width), 2 * radius, color, 2f, false) + Rect(x, y, w, h)); return; }
+                Panel(parent, x, y, w, width, color);
+                Panel(parent, x, y + h - width, w, width, color);
+                Panel(parent, x, y + width, width, h - 2 * width, color);
+                Panel(parent, x + w - width, y + width, width, h - 2 * width, color);
+            }
 
             public string Glow(string parent, float x, float y, float w, float h, int radius, int blur, string color) =>
                 Add(Id(), parent, Sliced(Shadow(radius, blur), radius + blur, color, 1f, false) + Rect(x - blur, y - blur, w + 2 * blur, h + 2 * blur));
@@ -208,6 +239,7 @@ namespace Oxide.Plugins
             // a picture from the file storage with rounded corners
             public void Photo(string parent, uint crc, float x, float y, float w, float h, int radius)
             {
+                if (T.Square) { Add(Id(), parent, "{\"type\":\"UnityEngine.UI.RawImage\",\"png\":\"" + crc + "\",\"color\":\"1 1 1 1\",\"blocksRaycast\":false}" + Rect(x, y, w, h)); return; }
                 var mask = Add(Id(), parent, Rounded(radius, White) + ",{\"type\":\"UnityEngine.UI.Mask\",\"showMaskGraphic\":false}" + Rect(x, y, w, h));
                 Add(Id(), mask, "{\"type\":\"UnityEngine.UI.RawImage\",\"png\":\"" + crc + "\",\"color\":\"1 1 1 1\",\"blocksRaycast\":false}" + Full);
             }
@@ -230,13 +262,14 @@ namespace Oxide.Plugins
                 if (!same)
                     Add(ScrollBox, Window, Group(Motion && Entering ? PageTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\"}," +   // the picture catches the mouse wheel between the cards
                         "{\"type\":\"UnityEngine.UI.ScrollView\",\"vertical\":true,\"horizontal\":false,\"movementType\":\"Clamped\",\"inertia\":true,\"decelerationRate\":0.1,\"scrollSensitivity\":30,\"contentTransform\":{\"anchormin\":\"0 1\",\"anchormax\":\"1 1\",\"pivot\":\"0.5 1\",\"offsetmin\":\"0 " + F(-content) + "\",\"offsetmax\":\"0 0\"}" +
-                        (content > h ? ",\"verticalScrollbar\":{\"size\":6,\"handleColor\":\"1 1 1 0.5\",\"highlightColor\":\"1 1 1 0.7\",\"pressedColor\":\"1 1 1 0.8\",\"trackColor\":\"1 1 1 0.15\"}" : "") + "}" + Rect(x, NavH + y, w, h), 0f, ScrollBox);
+                        (content > h ? ",\"verticalScrollbar\":{\"size\":6,\"handleColor\":\"1 1 1 0.5\",\"highlightColor\":\"1 1 1 0.7\",\"pressedColor\":\"1 1 1 0.8\",\"trackColor\":\"1 1 1 0.15\"}" : "") + "}" + Rect(PageX + x, PageY + y, w, h), 0f, ScrollBox);
                 return Add(ScrollBox + ".in", ScrollBox, "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + Full, 0f, same ? ScrollBox + ".in" : null);
             }
 
             // anything clickable; the client itself fades between the three colours, nothing is sent for hovering
             public string Tap(string parent, float x, float y, float w, float h, string command, string color, string hover, string pressed, int radius)
             {
+                if (T.Square) radius = 0;
                 string name = Add(Id(), parent, Rounded(radius, White, true) + Rect(x, y, w, h));
                 return Add(name, parent, "{\"type\":\"UnityEngine.UI.Button\",\"command\":\"" + Escape(command) + "\",\"normalColor\":\"" + color + "\",\"highlightedColor\":\"" + hover + "\",\"pressedColor\":\"" + pressed +
                     "\",\"selectedColor\":\"" + color + "\",\"colorMultiplier\":1,\"fadeDuration\":0.12}", 0f, null, true);
@@ -251,13 +284,18 @@ namespace Oxide.Plugins
 
             public void Secondary(string parent, float x, float y, float w, float h, string text, string command, string icon = null, int size = 13) => Button(parent, x, y, w, h, text, command, T.Fill, T.FillHover, T.FillPressed, T.Text, icon, size);
 
-            public void Danger(string parent, float x, float y, float w, float h, string text, string command, string icon = null, int size = 13) => Button(parent, x, y, w, h, text, command, Alpha(Pvp, 0.42f), Alpha(Pvp, 0.54f), Alpha(Pvp, 0.64f), Ink(Pvp), icon, size);
+            public void Danger(string parent, float x, float y, float w, float h, string text, string command, string icon = null, int size = 13)
+            {
+                if (T.Square) Button(parent, x, y, w, h, text, command, T.Fill, Hex("#4A1620"), Hex("#6A1C2A"), Hex("#FF5B62"), icon, size);
+                else Button(parent, x, y, w, h, text, command, Alpha(Pvp, 0.42f), Alpha(Pvp, 0.54f), Alpha(Pvp, 0.64f), Ink(Pvp), icon, size);
+            }
 
             private void Button(string parent, float x, float y, float w, float h, string text, string command, string color, string hover, string pressed, string ink, string icon, int size)
             {
                 int radius = Mathf.Min((int)(h / 2f), 18);
                 string b = string.IsNullOrEmpty(command) ? Panel(parent, x, y, w, h, T.Fill, radius) : Tap(parent, x, y, w, h, command, color, hover, pressed, radius);
                 if (string.IsNullOrEmpty(command)) ink = T.Faint;
+                else if (color == Orange) ink = Hex("#160A02");     // white on orange is hard to read
                 float pic = size + 2f;
                 if (icon != null && string.IsNullOrEmpty(text)) { Icon(b, icon, (w - pic) / 2f, (h - pic) / 2f, pic, ink); return; }
                 Text(b, icon != null ? pic + 2f : 0f, 0f, icon != null ? w - pic - 2f : w, h, text, size, ink, TextAnchor.MiddleCenter, Strong);
@@ -266,18 +304,55 @@ namespace Oxide.Plugins
 
             public void Toggle(string parent, float x, float y, bool on, string command)
             {
+                if (T.Square)
+                {
+                    string s = string.IsNullOrEmpty(command) ? Panel(parent, x + 10, y + 5, 34, 16, on ? T.Accent : T.FillPressed) : Tap(parent, x + 10, y + 5, 34, 16, command, on ? T.Accent : T.FillPressed, on ? Mix(T.Accent, 1f, 0.2f) : Hex("#606068"), T.Line, 0);
+                    Panel(s, on ? 18 : 2, 2, 14, 12, on ? Hex("#160A02") : T.Muted);
+                    return;
+                }
                 string on1 = Success, off = T.Fill;
                 string t = string.IsNullOrEmpty(command) ? Panel(parent, x, y, 44, 26, on ? on1 : off, 13) : Tap(parent, x, y, 44, 26, command, on ? on1 : off, on ? Mix(on1, 1f, 0.14f) : T.FillHover, on ? Mix(on1, 0f, 0.14f) : T.FillPressed, 13);
                 Panel(t, on ? 20 : 2, 2, 22, 22, White, 11);
             }
 
-            // Shared by the tools and base plugins. Leave room for "Place base" on the Bases page.
-            public void BuildTabs(string selected)
+            // ---------- the build menu ----------
+
+            // a dark tile with a title; with a command it has a switch in the corner
+            public string Tile(string parent, float x, float y, float w, float h, string title, string note = null, string command = null, bool on = false)
             {
-                Segments(Root, selected == "bases" ? 380 : 532, 19, 440, 34, new[] {
-                    new[] { "tools", "Tools" }, new[] { "phases", "Phases" }, new[] { "checklist", "Checklist" },
-                    new[] { "bases", "Bases" }, new[] { "settings", "Settings" }
-                }, selected, "base.ui tab");
+                string t = Panel(parent, x, y, w, h, T.Window);
+                Outline(t, 0, 0, w, h, T.Edge, 0);
+                Text(t, 10, 7, w - 60, 20, title.ToUpperInvariant(), 14, T.Text, TextAnchor.MiddleLeft, Strong);
+                if (command != null) Toggle(t, w - 54, 4, on, command);
+                if (note != null) Text(t, 90, 7, w - (command != null ? 144 : 100), 20, note, 11, T.Muted, TextAnchor.MiddleRight, Strong);
+                return t;
+            }
+
+            // a narrow tile whose title sits on a striped strip
+            public string Strip(string parent, float x, float y, float w, float h, string title)
+            {
+                string t = Panel(parent, x, y, w, h, T.Window);
+                Add(Id(), t, "{\"type\":\"UnityEngine.UI.Image\",\"png\":\"" + Hatch() + "\",\"color\":\"" + T.Fill + "\",\"blocksRaycast\":false}" + Rect(1, 1, w - 2, 22));
+                float tab = Width(title.ToUpperInvariant(), 13) * 0.9f + 18f;
+                Panel(t, 1, 1, tab, 22, T.FillHover);
+                Add(Id(), t, "{\"type\":\"UnityEngine.UI.Image\",\"png\":\"" + Slant() + "\",\"color\":\"" + T.FillHover + "\",\"blocksRaycast\":false}" + Rect(1 + tab, 1, 22, 22));
+                Text(t, 9, 1, w, 22, title.ToUpperInvariant(), 13, T.Text, TextAnchor.MiddleLeft, Strong);
+                Outline(t, 0, 0, w, h, T.Edge, 0);
+                return t;
+            }
+
+            // one of several choices: the chosen one has an orange frame
+            public string Pick(string parent, float x, float y, float w, float h, bool on, string command)
+            {
+                string c = command == null ? Panel(parent, x, y, w, h, T.Fill) : Tap(parent, x, y, w, h, command, T.Fill, T.FillHover, T.FillPressed, 0);
+                if (on) Outline(c, 0, 0, w, h, T.Accent, 0);
+                return c;
+            }
+
+            public void Switch(string parent, float x, float y, float w, string label, bool on, string command)
+            {
+                Text(parent, x, y, w - 40, 26, label, 13, T.Text, TextAnchor.MiddleLeft, Strong);
+                Toggle(parent, x + w - 44, y, on, command);
             }
 
             // { key, label } pairs; the command gets the key appended
@@ -323,7 +398,7 @@ namespace Oxide.Plugins
             public void Header(string title, string subtitle, string back = null)
             {
                 float x = Pad;
-                if (back != null) { Secondary(Root, x, 18f, 36f, 36f, null, back, "chevron-left", 16); x += 50f; }
+                if (back != null && !T.Square) { Secondary(Root, x, 18f, 36f, 36f, null, back, "chevron-left", 16); x += 50f; }
                 Text(Root, x, 14f, 600f, 30f, title, 24, T.Text, TextAnchor.MiddleLeft, Display);
                 if (subtitle != null) Text(Root, x, 42f, 640f, 18f, subtitle, 12, T.Muted);
             }
@@ -371,6 +446,7 @@ namespace Oxide.Plugins
 
         private class Session
         {
+            public bool Board;
             public string Page, Nav, Scroll;                                             // the open menu page, null = no menu
             public readonly Dictionary<string, string> Panels = new Dictionary<string, string>();   // side panels: name -> size
             public Timer Toast;
@@ -404,30 +480,52 @@ namespace Oxide.Plugins
 
         // Same page key = the content changes in place, other key = crossfade. The frame and the cursor panel stay as long
         // as the menu is open: when the last cursor panel goes away, Rust puts the mouse back to the screen centre.
-        public static void Show(BasePlayer player, string page, string nav, Action<Ui> draw)
+        public static void Show(BasePlayer player, string page, string nav, Action<Ui> draw) => Show(player, page, nav, draw, false, false);
+
+        // The build menu: dark tiles over the whole screen, tabs at the top. alone = only this tab (the bases in the main menu),
+        // tiles = the page draws its own tiles on BoardW x BoardPage, otherwise it gets one panel of the usual size.
+        public static void ShowBuild(BasePlayer player, string page, bool alone, bool tiles, Action<Ui> draw) => Show(player, page, page + (alone ? "" : "+"), draw, true, tiles);
+
+        private static void Show(BasePlayer player, string page, string nav, Action<Ui> draw, bool board, bool tiles)
         {
             var s = SessionOf(player);
             var prefs = PrefsOf(player);
-            var ui = new Ui(PageBox, Glass, !prefs.NoMotion);
-            bool opening = s.Page == null, turning = !opening && s.Page != page;
+            var ui = new Ui(PageBox, board ? Board : Glass, !prefs.NoMotion);
+            bool fresh = s.Page == null, opening = fresh || s.Board != board, turning = !opening && s.Page != page;
             ui.Entering = opening || turning;
             ui.ScrollWas = ui.Entering ? null : s.Scroll;
-            if (opening) Frame(ui);
-            if (opening || s.Nav != nav) DrawNav(ui, nav, !opening);
-            ui.Add(PageBox, Window, Ui.Group(turning && ui.Motion ? PageTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + Ui.Rect(0f, NavH, WindowW, WindowH - NavH), turning && ui.Motion ? 0.08f : 0f, opening ? null : PageBox);
+            if (opening) Frame(ui, fresh);
+            if (opening || s.Nav != nav) { if (board) BoardNav(ui, page, nav.EndsWith("+"), !opening); else DrawNav(ui, nav, !opening); }
+            ui.Add(PageBox, Window, Ui.Group(turning && ui.Motion ? PageTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + (board ? Ui.Rect(0f, BoardNavH, BoardW, BoardPage) : Ui.Rect(0f, NavH, WindowW, WindowH - NavH)), turning && ui.Motion ? 0.08f : 0f, opening ? null : PageBox);
+            if (board)
+            {
+                ui.PageY = BoardNavH;
+                if (!tiles)
+                {
+                    const int w = WindowW, h = WindowH - NavH;
+                    float x = (BoardW - w) / 2f, y = (BoardPage - h) / 2f;
+                    ui.Root = ui.Panel(PageBox, x, y, w, h, Board.Window);
+                    ui.Outline(ui.Root, 0f, 0f, w, h, Board.Edge, 0);
+                    ui.PageX = x;
+                    ui.PageY += y;
+                }
+            }
             draw(ui);
             if (s.Scroll != null && ui.ScrollNow == null) CuiHelper.DestroyUi(player, ScrollBox);
             s.Scroll = ui.ScrollNow;
             s.Page = page;
             s.Nav = nav;
+            s.Board = board;
             Send(player, ui.Json);
         }
 
-        private static void Frame(Ui ui)
+        private static void Frame(Ui ui, bool cursor)
         {
-            ui.Add(Cursor, "Overlay", "{\"type\":\"NeedsCursor\"},{\"type\":\"RectTransform\",\"anchormin\":\"0 0\",\"anchormax\":\"0 0\",\"offsetmin\":\"0 0\",\"offsetmax\":\"0 0\"}", 0f, Cursor);
+            if (cursor) ui.Add(Cursor, "Overlay", "{\"type\":\"NeedsCursor\"},{\"type\":\"RectTransform\",\"anchormin\":\"0 0\",\"anchormax\":\"0 0\",\"offsetmin\":\"0 0\",\"offsetmax\":\"0 0\"}", 0f, Cursor);
             ui.Add(Menu, "Overlay", Ui.Group(ui.Motion ? OpenTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\"}" + Ui.Full, ui.Motion ? CloseTime : 0f, Menu);
-            ui.Add(Window, Menu, "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\"},{\"type\":\"RectTransform\",\"anchormin\":\"0.5 0.5\",\"anchormax\":\"0.5 0.5\",\"offsetmin\":\"" + -WindowW / 2 + " " + -WindowH / 2 + "\",\"offsetmax\":\"" + WindowW / 2 + " " + WindowH / 2 + "\"}");
+            int w = ui.T.Square ? BoardW : WindowW, h = ui.T.Square ? BoardH : WindowH;
+            ui.Add(Window, Menu, "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\"},{\"type\":\"RectTransform\",\"anchormin\":\"0.5 0.5\",\"anchormax\":\"0.5 0.5\",\"offsetmin\":\"" + -w / 2 + " " + -h / 2 + "\",\"offsetmax\":\"" + w / 2 + " " + h / 2 + "\"}");
+            if (ui.T.Square) { BoardKeys(ui); return; }
             // the blur is the first thing drawn: anything below it would cost an extra canvas. It is dark itself, a white one covers the game in grey
             ui.Add("kit.glass", Window, Ui.Rounded(28, White) + ",{\"type\":\"UnityEngine.UI.Mask\",\"showMaskGraphic\":false}" + Ui.Full);
             ui.Add("kit.blur", "kit.glass", "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0.07 0.08 0.1 0.75\",\"material\":\"" + Blur + "\",\"blocksRaycast\":false}" + Ui.Full);
@@ -452,6 +550,65 @@ namespace Oxide.Plugins
             }
             ui.Secondary(NavBar, WindowW - Pad - 36f, 14f, 36f, 36f, null, "uikit.close", "x", 15);
             ui.Panel(NavBar, 0f, NavH - 1f, WindowW, 1f, ui.T.Line);
+        }
+
+        // ---------- frame of the build menu ----------
+
+        public const int BoardW = 1200, BoardH = 664, BoardNavH = 54, BoardPage = 568;      // the page: BoardW x BoardPage
+
+        private static readonly string[][] BoardTabs =
+        {
+            new[] { "tools", "Build tools", "wrench" }, new[] { "bases", "Builds", "box" }, new[] { "phases", "Phases", "layers" },
+            new[] { "checklist", "Checklist", "circle-check" }, new[] { "base.settings", "Settings", "settings" }
+        };
+
+        private static void BoardNav(Ui ui, string page, bool all, bool replace)
+        {
+            ui.Add(NavBar, Window, "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"" + Board.Window + "\"}" + Ui.Rect(0f, 0f, BoardW, 46f), 0f, replace ? NavBar : null);
+            ui.Outline(NavBar, 0f, 0f, BoardW, 46f, Board.Edge, 0);
+            ui.Icon(NavBar, "hammer", 14f, 12f, 22f, Orange);
+            string brand = Plain(Brand).ToUpperInvariant();
+            ui.Text(NavBar, 46f, 0f, 180f, 46f, brand.Length > 18 ? brand.Substring(0, 18) : brand, 18, White, TextAnchor.MiddleLeft, Strong);
+            float x = 238f;
+            foreach (var tab in BoardTabs)
+            {
+                bool on = tab[0] == page;
+                if (!on && !all) continue;
+                string label = tab[1].ToUpperInvariant();
+                float w = Ui.Width(label, 14) * 0.86f + 50f;
+                string t = on ? ui.Panel(NavBar, x, 7f, w, 32f, White) : ui.Tap(NavBar, x, 7f, w, 32f, "base.ui tab " + tab[0], Board.Fill, Board.FillHover, Board.FillPressed, 0);
+                string ink = on ? Hex("#111113") : Board.Muted;
+                ui.Icon(t, tab[2], 12f, 8f, 16f, ink);
+                ui.Text(t, 35f, 0f, w - 36f, 32f, label, 14, ink, TextAnchor.MiddleLeft, Strong);
+                x += w + 4f;
+            }
+            if (Navigation.Length > 0) ui.Secondary(NavBar, BoardW - 147f, 7f, 100f, 32f, "MAIN MENU", "lobby.ui tab build", null, 12);
+            ui.Secondary(NavBar, BoardW - 39f, 7f, 32f, 32f, null, "uikit.close", "x", 14);
+        }
+
+        private static void BoardKeys(Ui ui)
+        {
+            const float h = 34f;
+            string bar = ui.Panel(Window, 0f, BoardH - h, BoardW, h, Board.Window);
+            ui.Outline(bar, 0f, 0f, BoardW, h, Board.Edge, 0);
+            float x = 10f;
+            foreach (var key in new[] { new[] { "MIDDLE MOUSE", "Open and close, hammer or plan in hand" }, new[] { "HAMMER + R", "Remove" }, new[] { "HAMMER + CTRL + E", "Honeycomb" } })
+            {
+                float w = Ui.Width(key[0], 12) * 0.86f + 14f;
+                ui.Text(ui.Panel(bar, x, 8f, w, 18f, White), 0f, 0f, w, 18f, key[0], 12, Hex("#111113"), TextAnchor.MiddleCenter, Strong);
+                ui.Text(bar, x + w + 8f, 0f, 300f, h, key[1], 12, Board.Muted, TextAnchor.MiddleLeft, Strong);
+                x += w + 8f + Ui.Width(key[1], 12) * 0.9f + 24f;
+            }
+        }
+
+        // what a plugin answers in the chat while the build menu covers it
+        public static void Told(BasePlayer player, string text)
+        {
+            Session s;
+            if (player == null || !_sessions.TryGetValue(player.userID, out s) || s.Page == null || !s.Board) return;
+            text = System.Text.RegularExpressions.Regex.Replace(text.Split('\n')[0], "<[^>]*>", "").Trim();
+            if (text.Length > 84) { int cut = text.LastIndexOf(' ', 82); text = text.Substring(0, cut > 40 ? cut : 82) + " …"; }
+            if (text != "") Toast(player, text, "info", Orange);
         }
 
         private static float NavWidth(NavItem n) => Ui.Width(n.Label, 14) * 0.9f + 58f;
@@ -567,6 +724,8 @@ namespace Oxide.Plugins
             Shadow(28, 40);
             Shadow(20, 24);
             foreach (var icon in UiAssets.Icons.Keys) IconPng(icon);
+            Hatch();
+            Slant();
             foreach (var player in BasePlayer.activePlayerList) Preload(player);
         }
 

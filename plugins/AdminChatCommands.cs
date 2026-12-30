@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.22.0")]
+    [Info("Admin Chat Commands", "Alex", "1.23.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -49,7 +49,7 @@ namespace Oxide.Plugins
         private const float HammerRemoveRange = 30f;      // hammer + R removes, hammer + Ctrl+E honeycombs, this far
         private const string HarmonyId = "alex.adminchatcommands";
 
-        [PluginReference] private Plugin Lobby, BaseManager;
+        [PluginReference] private Plugin Lobby, BaseManager, Loadout;
         private static AdminChatCommands _instance;
         private Harmony _harmony;
         private int _removeMask, _entityMask;       // building parts and deployables; for hammer + R also vehicles, items, corpses
@@ -650,12 +650,14 @@ namespace Oxide.Plugins
             // Vis has a fixed collider buffer that a 240 m radius can overflow, so scan every entity by distance
             float range = radius * FoundationSize;
             Vector3 centre = player.transform.position;
+            var island = Lobby?.Call("BuildPlot", player) as Vector4?;       // on a build island only what stands there, never the neighbour's base
             var doomed = new List<DecayEntity>();
             foreach (var networkable in BaseNetworkable.serverEntities)
             {
                 var entity = networkable as DecayEntity;
                 if (entity == null || entity.IsDestroyed || (!(entity is BuildingBlock) && entity.buildingID == 0)) continue;
                 if ((entity.transform.position - centre).sqrMagnitude > range * range) continue;
+                if (island.HasValue && (Mathf.Abs(entity.transform.position.x - island.Value.x) > IslandReach || Mathf.Abs(entity.transform.position.z - island.Value.z) > IslandReach)) continue;
                 if (keep != null && OnKeptFoundation(entity, keep)) continue;
                 if (kind != null && !IsClearKind(entity, kind)) continue;
                 doomed.Add(entity);
@@ -2050,6 +2052,9 @@ namespace Oxide.Plugins
             public bool AutoPower = true;   // placed electrics get power; turrets a gun and ammo, SAM sites and shotgun traps ammo
             public GunKind TurretGun;       // /autoturretgun: what auto turrets get, null = Python
             public bool MiddleMenu;         // middle mouse with hammer or plan opens this menu (off: middle click splits stacks in peace)
+            public Dictionary<string, string> AutoParts = new Dictionary<string, string>();   // frame, doorway, window -> item that is put in as soon as you build one
+            [Newtonsoft.Json.JsonIgnore] public string GunTab = "rifle";     // the open tab of the turret tile
+            [Newtonsoft.Json.JsonIgnore] public int AskGrade;                // "all parts to this grade": asked, not answered yet
             public string LockCode = "";    // your code, made once; you and your team are on every lock
 
             [Newtonsoft.Json.JsonIgnore]
@@ -2323,150 +2328,552 @@ namespace Oxide.Plugins
             var state = StateOf(player);
             SaveBuildStates(); // every menu change ends here, so this is the one save point
             bool tabs = BaseManager != null && (player.IsAdmin || Lobby?.Call("CanUseBases", player) is true);
-            UiKit.Show(player, ToolsPage, "play", ui => DrawTools(ui, state, tabs));
+            UiKit.ShowBuild(player, ToolsPage, !tabs, true, ui => DrawTools(ui, player, state));
         }
 
-        private void DrawTools(UiKit.Ui ui, BuildState state, bool tabs = false)
+        // answers go to the chat, and on top of the build menu while that covers the chat
+        private new void SendReply(BasePlayer player, string text)
         {
-            if (tabs) ui.BuildTabs("tools");
-            ui.Header("Building tools", "Apply to everything you build from now on.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            DrawGradeCard(ui, ui.Card(ui.Root, 28, 76, 464, 356), state);
-            DrawSymmetryCard(ui, ui.Card(ui.Root, 508, 76, 464, 356), state);
-            AutoCard(ui, 28, "lock", "Auto lock", state.LockCode.Length > 0 ? "Doors lock with code " + state.LockCode : "Doors get a code lock", state.AutoLock, "menu.autolock");
-            AutoCard(ui, 348, "zap", "Auto power", "No wires, turrets loaded, lift buttons", state.AutoPower, "menu.autopower");
-            AutoCard(ui, 668, "mouse", "Middle click", "Hammer or plan opens this", state.MiddleMenu, "menu.middle");
+            base.SendReply(player, text);
+            UiKit.Told(player, text);
+        }
+
+        // ---------- the page: strips on the left, four columns of tiles beside them ----------
+
+        private const float TileW = 226f, TileH = 184f;
+        private static float Col(int c) => 270f + c * (TileW + 8.6f);
+        private static float Row(int r) => r * (TileH + 8f);
+
+        private void DrawTools(UiKit.Ui ui, BasePlayer player, BuildState state)
+        {
+            DrawStrips(ui, player, state);
+            DrawGradeTile(ui, state);
+            DrawSymmetryTile(ui, state);
+            DrawUpgradeTile(ui, state);
+            string doors = AutoTile(ui, 0, 1, "Auto doors", state, new[] { "wall.doorway", "wall.frame" }, 42f,
+                "door.hinged.wood", "door.hinged.metal", "door.hinged.toptier", "wall.frame.garagedoor", "door.double.hinged.metal", "door.double.hinged.toptier");
+            ui.Secondary(doors, 10, 122, 100, 24, "Open doors", "menu.run doors", null, 12);
+            ui.Secondary(doors, 116, 122, 100, 24, "Close doors", "menu.run doors close", null, 12);
+            ui.Switch(doors, 10, 151, 206, state.LockCode.Length > 0 ? "Code lock  " + state.LockCode : "Code lock", state.AutoLock, "menu.autolock");
+            AutoTile(ui, 1, 1, "Auto windows", state, new[] { "wall.window" }, 69f,
+                "wall.window.bars.wood", "wall.window.bars.metal", "wall.window.bars.toptier", "wall.window.glass.reinforced", "shutter.metal.embrasure.a", "shutter.metal.embrasure.b");
+            string hatch = AutoTile(ui, 2, 1, "Auto hatch", state, new[] { "floor.frame" }, 92f, "floor.ladder.hatch", "floor.grill");
+            ui.Text(hatch, 10, 130, 206, 44, "Goes into every floor frame you build, square or triangle.", 12, ui.T.Muted, TextAnchor.UpperLeft);
+            DrawPowerTile(ui, state);
+            DrawTurretTile(ui, state);
+            DrawVehicleTile(ui, player.IsAdmin ? 1 : 2);
+            DrawBoxTile(ui);
+            if (player.IsAdmin) DrawRamboTile(ui, player);
         }
 
         private static string GradeName(GradeOption option) => option.Skin == 0 && option.Name == "Default" ? "Default" : option.Name.Replace("Upgrade to ", "");
 
-        private static void AutoCard(UiKit.Ui ui, float x, string icon, string title, string text, bool on, string command)
+        // a cell of a strip: { label, command } = button, with a third word "on"/"off" = switch
+        private void DrawStrips(UiKit.Ui ui, BasePlayer player, BuildState state)
         {
-            string card = ui.Card(ui.Root, x, 444, 304, 70);
-            ui.Icon(card, icon, 22, 24, 22, on ? UiKit.Success : ui.T.Muted);
-            ui.Text(card, 62, 14, 172, 22, title, 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-            ui.Text(card, 62, 35, 172, 20, text, 13, ui.T.Muted);
-            ui.Toggle(card, 240, 22, on, command);
+            bool admin = player.IsAdmin;
+            float row = Mathf.Min((UiKit.BoardPage - (admin ? 4 * 40f - 8f : 3 * 40f - 8f)) / (admin ? 13f : 12f), 39f), y = 0f;
+            var bases = BaseManager?.Call("MenuState", player) as bool[] ?? new bool[2];
+            System.Func<bool, string> sw = on => on ? "on" : "off";
+
+            var personal = new List<string[]>
+            {
+                new[] { "Noclip", "menu.run noclip", sw(player.IsFlying) }, new[] { "God mode", "menu.run god", sw(_godPlayers.Contains(player.userID)) },
+                new[] { "Middle mouse", "menu.middle", sw(state.MiddleMenu) }, new[] { "Heal", "menu.run heal" },
+                new[] { "Clear inventory", "menu.run clear inventory" }, new[] { "Unlock all", "menu.run unlockall" },
+            };
+            string card = Strip(ui, ref y, row, 4, "Personal", personal);
+            float at = 28f + 3 * row;
+            ui.Text(card, 10, at, 70, row - 4, "Fly speed", 13, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            for (int i = 0; i < 4; i++) ui.Secondary(card, 84 + i * 43, at, 39, row - 4, new[] { "3", "10", "25", "60" }[i], "menu.run flyspeed " + new[] { "3", "10", "25", "60" }[i], null, 12);
+
+            card = Strip(ui, ref y, row, 5, "Island", new List<string[]>
+            {
+                new[] { "TC range", "menu.run showtc", sw(bases[0]) }, new[] { "Auto save", "menu.run base auto", sw(bases[1]) },
+                new[] { "Save base", "menu.run base quicksave" }, new[] { "New base", "menu.run base new" },
+                new[] { "Backup now", "menu.run base backup now" }, new[] { "End preview", "menu.run base back" },
+                new[] { "Clear ground", "menu.run clearground" }, new[] { "Merge parts", "menu.run merge" },
+            });
+            at = 28f + 4 * row;
+            ui.Text(card, 10, at, 50, row - 4, "Height", 13, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            var steps = new[] { "-1", "-0.1", "+0.1", "+1", "max" };
+            for (int i = 0; i < steps.Length; i++) ui.Secondary(card, 58 + i * 39.6f, at, 36, row - 4, steps[i], "menu.run raise " + steps[i].TrimStart('+'), null, 12);
+
+            PendingClear p;
+            bool ask = _pending.TryGetValue(player.userID, out p) && Time.realtimeSinceStartup < p.Until;
+            card = Strip(ui, ref y, row, 3, "Wipe", ask ? new List<string[]>() : new List<string[]>
+            {
+                new[] { "Deployables", "menu.run clear buildings deployables" }, new[] { "Doors", "menu.run clear buildings doors" },
+                new[] { "Walls", "menu.run clear buildings walls" }, new[] { "Floors", "menu.run clear buildings floors" },
+                new[] { "Foundations", "menu.run clear buildings foundations" }, new[] { "Everything", "menu.run clear buildings" },
+            });
+            if (ask)
+            {
+                ui.Text(card, 10, 28, 242, 2 * row - 6, "Remove " + p.Doomed.Count.ToString("N0") + " parts?\nA backup of your island is made first.", 13, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Danger(card, 10, 28 + 2 * row, 118, row - 4, "Remove", "menu.run confirm");
+                ui.Secondary(card, 134, 28 + 2 * row, 118, row - 4, "Keep", "menu.run clear cancel");
+            }
+
+            if (admin) Strip(ui, ref y, row, 1, "Time", new List<string[]>
+                { new[] { "Dawn", "menu.run time 6:00" }, new[] { "Noon", "menu.run time 12:00" }, new[] { "Dusk", "menu.run time 19:00" }, new[] { "Night", "menu.run time 0:00" } }, 4);
         }
 
-        private static void CardTitle(UiKit.Ui ui, string card, string title, string text, bool on, string command)
+        private static string Strip(UiKit.Ui ui, ref float y, float row, int rows, string title, List<string[]> cells, int columns = 2)
         {
-            ui.Text(card, 20, 14, 300, 26, title, 18, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
-            ui.Text(card, 20, 38, 340, 18, text, 12, ui.T.Muted);
-            ui.Toggle(card, 400, 22, on, command);
+            float h = 32f + rows * row, w = (242f - (columns - 1) * 6f) / columns;
+            string card = ui.Strip(ui.Root, 0, y, 262, h, title);
+            for (int i = 0; i < cells.Count; i++)
+            {
+                float x = 10f + i % columns * (w + 6f), at = 28f + i / columns * row;
+                var c = cells[i];
+                if (c.Length > 2) ui.Switch(card, x, at + (row - 30f) / 2f, w, c[0], c[2] == "on", c[1]);
+                else ui.Secondary(card, x, at, w, row - 4f, c[0], c[1], null, 12);
+            }
+            y += h + 8f;
+            return card;
         }
 
-        private void DrawGradeCard(UiKit.Ui ui, string card, BuildState state)
+        private void DrawGradeTile(UiKit.Ui ui, BuildState state)
         {
             var selected = SelectedGrade(state);
-            CardTitle(ui, card, "Building grade", selected == null ? "Pick the material you want to build with" : (state.BgradeOn ? "Parts are placed as " : "Off. Picked: ") + GradeName(_skins[selected.Grade][0]), state.BgradeOn, "menu.bgtoggle");
-
-            // materials
-            float tile = (424f + 10f) / Mathf.Max(_grades.Count, 1) - 10f;
+            string card = ui.Tile(ui.Root, Col(0), Row(0), 2 * TileW + 8.6f, TileH, "Building grade", selected == null ? "Pick what you build with" : state.BgradeOn ? "You build in " + GradeName(_skins[selected.Grade][0]) : "Off", "menu.bgtoggle", state.BgradeOn);
             for (int i = 0; i < _grades.Count; i++)
             {
-                var grade = _grades[i];
-                bool active = selected != null && selected.Grade == grade;
-                float x = 20 + i * (tile + 10f);
-                string cell = active ? ui.Panel(card, x, 70, tile, 82, UiKit.Alpha(UiKit.Build, 0.55f), 14) : ui.Tap(card, x, 70, tile, 82, "menu.gradeset " + (int)grade, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 14);
+                string cell = ui.Pick(card, 10 + i * 111, 32, 107, 60, selected != null && selected.Grade == _grades[i], "menu.gradeset " + (int)_grades[i]);
                 string shortname;
-                if (GradeIcons.TryGetValue(grade, out shortname)) ui.Item(cell, shortname, (tile - 46f) / 2f, 8, 46);
-                ui.Text(cell, 0, 57, tile, 18, GradeName(_skins[grade][0]), 12, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
-                if (active) ui.Outline(cell, 0, 0, tile, 82, UiKit.Build, 14, 2);
+                if (GradeIcons.TryGetValue(_grades[i], out shortname)) ui.Item(cell, shortname, 34, 3, 38);
+                ui.Text(cell, 0, 41, 107, 16, GradeName(_skins[_grades[i]][0]).ToUpperInvariant(), 11, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
             }
-
-            // skins of the selected material
-            ui.Text(card, 20, 162, 200, 22, "Skin", 13, ui.T.Muted);
-            if (selected != null)
+            if (selected == null) { ui.Text(card, 10, 100, 440, 26, "Pick a material, then its skin and color.", 13, ui.T.Muted); return; }
+            var skins = _skins[selected.Grade];
+            for (int i = 0; i < skins.Count && i < 6; i++)
             {
-                var skins = _skins[selected.Grade];
-                for (int i = 0; i < skins.Count && i < 6; i++)
-                {
-                    float x = 20 + i % 3 * 143, y = 186 + i / 3 * 38;
-                    string name = skins[i].Skin == 0 ? "Default" : GradeName(skins[i]);
-                    if (skins[i].Skin == selected.Skin) ui.Primary(card, x, y, 138, 32, name, "menu.skinset " + skins[i].Skin, UiKit.Build, null, 12);
-                    else ui.Secondary(card, x, y, 138, 32, name, "menu.skinset " + skins[i].Skin, null, 12);
-                }
+                string cell = ui.Pick(card, 10 + i % 3 * 148, 97 + i / 3 * 27, 144, 24, skins[i].Skin == selected.Skin, "menu.skinset " + skins[i].Skin);
+                ui.Text(cell, 0, 0, 144, 24, skins[i].Skin == 0 ? "Default" : GradeName(skins[i]), 12, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
             }
-            else ui.Text(card, 20, 186, 400, 32, "Pick a material first.", 13, ui.T.Faint);
-
             // container colours, only for skins that have a palette
             var palette = PaletteFor(selected);
-            ui.Text(card, 20, 270, 200, 22, "Color", 13, ui.T.Muted);
-            if (palette == null || palette.Length == 0) { ui.Text(card, 20, 294, 400, 32, "This skin has no colors.", 13, ui.T.Faint); return; }
-            float step = Mathf.Min(424f / palette.Length, 40f), size = Mathf.Min(step - 6f, 32f);
+            if (palette == null || palette.Length == 0) return;
+            float step = Mathf.Min(441f / palette.Length, 40f);
             for (int i = 0; i < palette.Length; i++)
             {
                 uint index = (uint)(i + 1);
-                float x = 20 + i * step;
                 var c = palette[i];
                 string color = F(c.r) + " " + F(c.g) + " " + F(c.b) + " 1";
-                if (state.ContainerColour == index) ui.Outline(card, x - 3, 293, size + 6, size + 6, UiKit.Build, 10, 2);
-                ui.Tap(card, x, 296, size, size, "menu.colour " + index, color, UiKit.Alpha(color, 0.8f), UiKit.Alpha(color, 0.6f), 8);
+                string cell = ui.Tap(card, 10 + i * step, 153, step - 4, 22, "menu.colour " + index, color, UiKit.Alpha(color, 0.8f), UiKit.Alpha(color, 0.6f), 0);
+                if (state.ContainerColour == index) { ui.Outline(cell, 0, 0, step - 4, 22, UiKit.White, 0, 2); ui.Panel(card, 10 + i * step, 177, step - 4, 2, ui.T.Accent); }
             }
         }
 
-        private void DrawSymmetryCard(UiKit.Ui ui, string card, BuildState state)
+        private static readonly int[] Sides = { 2, 3, 4, 6 };
+
+        private void DrawSymmetryTile(UiKit.Ui ui, BuildState state)
         {
-            int shown = state.HasCenter && state.Orders.Count > 0 ? state.Orders[Mathf.Clamp(state.Order, 0, state.Orders.Count - 1)] : 0;
-            bool on = state.HasCenter && state.Enabled;
-            CardTitle(ui, card, "Symmetry", !state.HasCenter ? "No center set yet" : on ? "Active, " + shown + "-sided" : "Paused, " + shown + "-sided", on, "menu.toggle");
-
-            // preview with arrows to step through the symmetries this base allows
-            string preview = ui.Panel(card, 70, 70, 324, 170, ui.T.Fill, 14);
-            DrawSymmetryShape(ui, preview, shown, on);
-            ui.Text(preview, 0, 0, 324, 170, shown == 0 ? "Not set" : shown + "-sided", 16, shown == 0 ? ui.T.Faint : ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
-            ui.Secondary(card, 20, 137, 36, 36, null, state.Orders.Count > 1 ? "menu.sym -1" : null, "chevron-left", 15);
-            ui.Secondary(card, 408, 137, 36, 36, null, state.Orders.Count > 1 ? "menu.sym 1" : null, "chevron-right", 15);
-
-            ui.Text(card, 20, 246, 424, 38, state.Pick != null ? "Hit the pattern foundations with the hammer, then finish here." : state.HasCenter ? state.CenterInfo : "Set symmetry, then hit the symmetric foundations with the hammer.", 12, ui.T.Muted, TextAnchor.MiddleCenter);
-            ui.Primary(card, 20, 296, 186, 38, state.Pick != null ? "Finish pattern (" + state.Pick.Count + ")" : "Set symmetry", "menu.center", UiKit.Build, "hexagon");
-            ui.Secondary(card, 214, 296, 120, 38, "Copy nearby", "menu.copysym", "download");
-            ui.Danger(card, 342, 296, 102, 38, "Delete", state.HasCenter ? "menu.delete" : null, "trash-2");
-        }
-
-        // a regular outline, the edges that repeat are marked
-        private static void DrawSymmetryShape(UiKit.Ui ui, string parent, int sides, bool active)
-        {
-            const float cx = 162f, cy = 85f, radius = 66f;
-            var vertices = new List<Vector2>();
-            if (sides == 2 || sides == 0 || sides == 4)
+            bool set = state.HasCenter && state.Orders.Count > 0, on = state.HasCenter && state.Enabled;
+            int shown = set ? state.Orders[Mathf.Clamp(state.Order, 0, state.Orders.Count - 1)] : 0;
+            string card = ui.Tile(ui.Root, Col(2), Row(0), TileW, TileH, "Symmetry", state.HasCenter ? null : "No center set", "menu.toggle", on);
+            for (int i = 0; i < Sides.Length; i++)
             {
-                // 2-sided: wide rectangle; 4-sided and not set: square
-                float hx = sides == 2 ? 100f : 58f, hy = sides == 2 ? 46f : 58f;
-                vertices.AddRange(new[] { new Vector2(cx - hx, cy - hy), new Vector2(cx + hx, cy - hy), new Vector2(cx + hx, cy + hy), new Vector2(cx - hx, cy + hy) });
+                int n = Sides[i];
+                bool can = set && state.Orders.Contains(n);
+                string cell = ui.Pick(card, 10 + i * 52, 32, 50, 60, can && n == shown, can ? "menu.symset " + n : null);
+                DrawSymmetryShape(ui, cell, n, can, can && n == shown && on);
+                ui.Text(cell, 0, 42, 50, 16, n + "-WAY", 11, can ? ui.T.Text : ui.T.Faint, TextAnchor.MiddleCenter, UiKit.Strong);
             }
+            ui.Text(card, 10, 94, 206, 30, state.Pick != null ? "Hit the pattern foundations with the hammer, then finish here." : state.HasCenter ? state.CenterInfo : "Set the center, then hit the symmetric foundations with the hammer.", 11, ui.T.Muted);
+            if (state.Pick != null) ui.Primary(card, 10, 126, 206, 24, "Finish pattern (" + state.Pick.Count + ")", "menu.center", ui.T.Accent, null, 13);
+            else ui.Secondary(card, 10, 126, 206, 24, "SET CENTER", "menu.center", null, 13);
+            ui.Secondary(card, 10, 153, 100, 22, "Copy nearby", "menu.copysym", null, 12);
+            ui.Danger(card, 116, 153, 100, 22, "Delete", state.HasCenter ? "menu.delete" : null, null, 12);
+        }
+
+        // a small regular outline, the edges that repeat are marked
+        private static void DrawSymmetryShape(UiKit.Ui ui, string parent, int sides, bool can, bool active)
+        {
+            const float cx = 25f, cy = 23f, radius = 15f;
+            var v = new List<Vector2>();
+            float hx = sides == 2 ? 17f : 12.5f, hy = sides == 2 ? 9f : 12.5f;
+            if (sides == 2 || sides == 4) v.AddRange(new[] { new Vector2(cx - hx, cy - hy), new Vector2(cx + hx, cy - hy), new Vector2(cx + hx, cy + hy), new Vector2(cx - hx, cy + hy) });
             else
                 for (int i = 0; i < sides; i++)
                 {
                     float angle = (90f - 360f * i / sides) * Mathf.Deg2Rad;
-                    vertices.Add(new Vector2(cx + radius * Mathf.Cos(angle), cy - radius * Mathf.Sin(angle) + (sides == 3 ? 14f : 0f)));
+                    v.Add(new Vector2(cx + radius * Mathf.Cos(angle), cy - radius * Mathf.Sin(angle) + (sides == 3 ? 3f : 0f)));
                 }
-
-            int every = sides > 0 ? vertices.Count / sides : int.MaxValue; // rectangle: every 2nd edge for 2-sided
-            for (int e = 0; e < vertices.Count; e++)
+            int every = v.Count / sides;
+            for (int e = 0; e < v.Count; e++)
             {
-                Vector2 a = vertices[e], b = vertices[(e + 1) % vertices.Count];
-                ui.Line(parent, a.x, a.y, b.x, b.y, 2f, sides == 0 ? ui.T.Line : ui.T.Faint);
-                if (!active || e % every != 0) continue;
-                Vector2 from = Vector2.Lerp(a, b, 0.08f), to = Vector2.Lerp(a, b, 0.5f);
-                ui.Line(parent, from.x, from.y, to.x, to.y, 5f, UiKit.Ink(UiKit.Build));
+                Vector2 a = v[e], b = v[(e + 1) % v.Count];
+                ui.Line(parent, a.x, a.y, b.x, b.y, 1.5f, can ? ui.T.Muted : ui.T.FillPressed);
+                if (active && e % every == 0) { Vector2 half = Vector2.Lerp(a, b, 0.5f); ui.Line(parent, a.x, a.y, half.x, half.y, 3f, ui.T.Accent); }
             }
+        }
+
+        private void DrawUpgradeTile(UiKit.Ui ui, BuildState state)
+        {
+            string card = ui.Tile(ui.Root, Col(3), Row(0), TileW, TileH, "Upgrade");
+            ui.Switch(card, 10, 32, 206, "Grade hammer", state.GradeHammer, "menu.run bgrade hammer");
+            ui.Text(card, 10, 55, 206, 16, "Left click one up, right click one down", 11, ui.T.Muted);
+            GradeOption ask = state.AskGrade > 0 ? FindGrade(state.AskGrade.ToString()) : null;
+            if (ask != null)
+            {
+                ui.Text(card, 10, 78, 206, 60, "All your parts within " + GradeAllRadius + " m become " + GradeName(ask) + ", better ones too?", 13, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Primary(card, 10, 145, 100, 28, "Change all", "menu.run bgrade all " + state.AskGrade + " force", ui.T.Accent, null, 13);
+                ui.Secondary(card, 116, 145, 100, 28, "Cancel", "menu.askgrade 0");
+                return;
+            }
+            ui.Text(card, 10, 80, 206, 18, "CHANGE ALL YOUR PARTS", 11, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+            int i = 0;
+            foreach (var grade in GradeIcons)
+            {
+                string cell = ui.Pick(card, 10 + i * 52, 101, 50, 72, false, "menu.askgrade " + (int)grade.Key);
+                ui.Item(cell, grade.Value, 6, 8, 38);
+                ui.Text(cell, 0, 52, 50, 16, new[] { "WOOD", "STONE", "METAL", "HQM" }[i++], 11, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+            }
+        }
+
+        private static void DrawPowerTile(UiKit.Ui ui, BuildState state)
+        {
+            string card = ui.Tile(ui.Root, Col(3), Row(1), TileW, TileH, "Electricity", null, "menu.autopower", state.AutoPower);
+            int i = 0;
+            foreach (var item in new[] { "autoturret", "samsite", "guntrap", "electric.teslacoil", "searchlight", "elevator" })
+            {
+                string cell = ui.Pick(card, 10 + i % 3 * 70, 32 + i / 3 * 52, 66, 48, state.AutoPower, "menu.autopower");
+                ui.Item(cell, item, 13, 4, 40);
+                i++;
+            }
+            ui.Text(card, 10, 138, 206, 38, state.AutoPower ? "What you place runs without wires, loaded with ammo. Lifts get a call button." : "Off: you wire and load everything yourself.", 12, ui.T.Muted);
+        }
+
+        // every gun the game allows in an auto turret, by the first word of its name
+        private List<string> _turretGuns;
+        private static readonly string[][] GunTabs = { new[] { "rifle", "RIFLES" }, new[] { "pistol", "PISTOLS" }, new[] { "smg", "SMG" }, new[] { "misc", "MISC" } };
+
+        private List<string> TurretGuns(string tab)
+        {
+            if (_turretGuns == null)
+                _turretGuns = ItemManager.itemList.Where(d => d.category == ItemCategory.Weapon && d.isRedirectOf == null && !d.hidden &&
+                    (GameManager.server.FindPrefab(d.GetComponent<ItemModEntity>()?.entityPrefab?.resourcePath ?? "")?.GetComponent<BaseProjectile>()?.usableByTurret ?? false)).Select(d => d.shortname).OrderBy(n => n).ToList();
+            return _turretGuns.Where(n => tab == "misc" ? !GunTabs.Any(t => n.StartsWith(t[0] + ".")) : n.StartsWith(tab + ".")).ToList();
+        }
+
+        private void DrawTurretTile(UiKit.Ui ui, BuildState state)
+        {
+            string card = ui.Tile(ui.Root, Col(0), Row(2), TileW, TileH, "Turret autofill", state.AutoPower ? null : "Needs electricity on");
+            ui.Segments(card, 10, 32, 206, 24, GunTabs, state.GunTab, "menu.guntab", 11);
+            var guns = TurretGuns(state.GunTab);
+            string mine = state.TurretGun?.Name ?? TurretGun;
+            for (int i = 0; i < guns.Count && i < 8; i++)
+                ui.Item(ui.Pick(card, 10 + i % 4 * 52, 60 + i / 4 * 44, 50, 41, guns[i] == mine, "menu.turretgun " + guns[i]), guns[i], 7, 2, 36);
+            ui.Secondary(card, 10, 150, 206, 25, "Use the gun in my hotbar", "menu.turretgun mine", null, 12);
+        }
+
+        private static readonly string[][] VehicleItems =       // word of /spawn, item with its picture
+        {
+            new[] { "mini", "minicopter" }, new[] { "scrapheli", "scraptransportheli" }, new[] { "attackheli", "attackhelicopter" }, new[] { "car", "4module.car" }, new[] { "car2", "2module.car" }, new[] { "motorbike", "motorbike" },
+            new[] { "sidecar", "motorbike_sidecar" }, new[] { "bike", "bicycle" }, new[] { "trike", "trike" }, new[] { "snowmobile", "snowmobile" }, new[] { "rowboat", "rowboat" }, new[] { "rhib", "rhib" },
+            new[] { "tugboat", "tugboat" }, new[] { "ptboat", "ptboat" }, new[] { "sub", "submarinesolo" }, new[] { "catapult", "catapult" }, new[] { "ram", "batteringram" }, new[] { "siegetower", "siegetower" },
+            new[] { "ballista", "ballista.mounted" }, new[] { "kayak", "kayak" }, new[] { "sub2", "submarineduo" }, new[] { "tomaha", "snowmobiletomaha" }, new[] { "sedan", "sedan" }, new[] { "car3", "3module.car" },
+        };
+
+        private static void DrawVehicleTile(UiKit.Ui ui, int span)
+        {
+            float w = span * TileW + (span - 1) * 8.6f;
+            string card = ui.Tile(ui.Root, Col(1), Row(2), w, TileH, "Transportation");
+            int columns = span == 1 ? 6 : 8, count = columns * 3;
+            float step = (w - 16f) / columns;
+            for (int i = 0; i < count && i < VehicleItems.Length; i++)
+            {
+                string cell = ui.Pick(card, 10 + i % columns * step, 32 + i / columns * 39, step - 4, 36, false, "menu.run spawn " + VehicleItems[i][0]);
+                if (ItemManager.FindItemDefinition(VehicleItems[i][1]) != null) ui.Item(cell, VehicleItems[i][1], (step - 36) / 2f, 2, 32);
+                else ui.Text(cell, 0, 0, step - 4, 36, VehicleItems[i][0], 9, ui.T.Text, TextAnchor.MiddleCenter);
+            }
+            ui.Secondary(card, 10, 152, (w - 26) / 2f, 24, "BRING IT", "menu.bring", null, 12);
+            ui.Danger(card, 16 + (w - 26) / 2f, 152, (w - 26) / 2f, 24, "DESTROY MINE", "menu.run spawn clear", null, 12);
+        }
+
+        private static void DrawBoxTile(UiKit.Ui ui)
+        {
+            string card = ui.Tile(ui.Root, Col(3), Row(2), TileW, TileH, "Boxes and lockers");
+            ui.Secondary(card, 10, 32, 206, 25, "Remember what is inside", "menu.run base register", null, 12);
+            ui.Secondary(card, 10, 60, 206, 25, "Refill them all", "menu.run base refill", null, 12);
+            ui.Secondary(card, 10, 88, 206, 25, "Hammer that empties boxes", "menu.easybox clearbox", null, 12);
+            ui.Text(card, 10, 118, 206, 18, "HAMMER THAT FILLS THEM WITH HOTBAR SLOT", 10, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+            for (int i = 1; i <= 6; i++) ui.Secondary(card, 10 + (i - 1) * 34.6f, 140, 32, 34, i.ToString(), "menu.easybox fill " + i + " 1000", null, 13);
+        }
+
+        private void DrawRamboTile(UiKit.Ui ui, BasePlayer player)
+        {
+            string now;
+            _rambo.TryGetValue(player.userID, out now);
+            now = now?.Split(' ')[0];
+            string card = ui.Tile(ui.Root, Col(2), Row(2), TileW, TileH, "Rambo", null, "menu.run rambo " + (now != null ? "off" : "real"), now != null);
+            int i = 0;
+            foreach (var type in RocketAmmo)
+            {
+                if (i == 6) break;
+                string cell = ui.Pick(card, 10 + i % 3 * 70, 32 + i / 3 * 52, 66, 48, now == type.Key, "menu.run rambo " + type.Key);
+                ui.Item(cell, type.Value, 13, 4, 40);
+                i++;
+            }
+            string c4 = ui.Pick(card, 10, 140, 206, 34, now == "c4", "menu.run rambo c4");
+            ui.Item(c4, "explosive.timed", 12, 3, 28);
+            ui.Text(c4, 48, 0, 150, 34, "Every shot is a C4", 12, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+        }
+
+        // ---------- auto doors, windows, hatches: put in as soon as the part they fit into is built ----------
+
+        // pictures of what can be put in; the chosen one again = nothing any more
+        private static string AutoTile(UiKit.Ui ui, int col, int row, string title, BuildState state, string[] hosts, float high, params string[] items)
+        {
+            bool on = hosts.Any(h => state.AutoParts.ContainsKey(h));
+            string card = ui.Tile(ui.Root, Col(col), Row(row), TileW, TileH, title, null, "menu.auto " + (on ? "off " : "on ") + string.Join(" ", hosts), on);
+            int columns = items.Length < 3 ? items.Length : 3;
+            float w = (206f - (columns - 1) * 4f) / columns, size = Mathf.Min(high - 6f, w - 8f, 60f);
+            for (int i = 0; i < items.Length; i++)
+            {
+                string host = HostOf(items[i]), chosen;
+                bool mine = state.AutoParts.TryGetValue(host, out chosen) && chosen == items[i];
+                ui.Item(ui.Pick(card, 10 + i % columns * (w + 4f), 32 + i / columns * (high + 3f), w, high, mine, "menu.auto pick " + items[i]), items[i], (w - size) / 2f, (high - size) / 2f, size);
+            }
+            return card;
+        }
+
+        private static string HostOf(string item) => item.StartsWith("door.hinged.") ? "wall.doorway" : item.StartsWith("door.double.") || item.StartsWith("wall.frame.") ? "wall.frame" :
+            item.StartsWith("wall.window.") || item.StartsWith("shutter.") ? "wall.window" : item.StartsWith("floor.") ? "floor.frame" : null;
+
+        private static readonly Dictionary<string, string> AutoDefault = new Dictionary<string, string>
+            { { "wall.doorway", "door.hinged.metal" }, { "wall.frame", "wall.frame.garagedoor" }, { "wall.window", "wall.window.bars.metal" }, { "floor.frame", "floor.ladder.hatch" } };
+
+        private static string[] Words(ConsoleSystem.Arg arg) => Enumerable.Range(0, arg.Args == null ? 0 : arg.Args.Length).Select(i => arg.GetString(i)).ToArray();
+
+        [ConsoleCommand("menu.auto")]
+        private void ConMenuAuto(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var parts = StateOf(player).AutoParts;
+            string what = arg.GetString(0, "");
+            foreach (var word in Words(arg).Skip(1))
+            {
+                string host = what == "pick" ? HostOf(word) : word, now;
+                if (host == null || !AutoDefault.ContainsKey(host)) continue;
+                if (what == "on") parts[host] = AutoDefault[host];
+                else if (what == "off" || parts.TryGetValue(host, out now) && now == word) parts.Remove(host);
+                else if (PartPrefab(word) != null) parts[host] = word;
+            }
+            ShowMenu(player);
+        }
+
+        private static string PartPrefab(string item) => ItemManager.FindItemDefinition(item)?.GetComponent<ItemModDeployable>()?.entityPrefab?.resourcePath;
+
+        // Where it sits in its frame, measured on saved bases: windows 1 m up, everything else at the origin of the part. The hatch
+        // of a triangle frame sits in the middle of the triangle.
+        private static BaseEntity PutIn(BuildingBlock host, string item, ulong owner)
+        {
+            bool triangle = host.ShortPrefabName == "floor.triangle.frame";
+            string path = PartPrefab(triangle ? item.Replace("floor.", "floor.triangle.") : item);
+            if (path == null) return null;
+            var at = triangle ? new Vector3(0f, 0f, 0.7f) : host.ShortPrefabName == "wall.window" ? Vector3.up : Vector3.zero;
+            var e = GameManager.server.CreateEntity(path, host.transform.TransformPoint(at), host.transform.rotation * Quaternion.Euler(0f, triangle ? 90f : 0f, 0f));
+            if (e == null) return null;
+            e.OwnerID = owner;
+            e.Spawn();
+            (e as DecayEntity)?.AttachToBuilding(host.buildingID);
+            return e;
+        }
+
+        private void AutoPart(Planner planner, BasePlayer player, BuildingBlock host)
+        {
+            if (host == null || host.IsDestroyed || planner == null || !HasBuffs(player)) return;
+            string item;
+            if (!StateOf(player).AutoParts.TryGetValue(host.ShortPrefabName.Replace("floor.triangle.", "floor."), out item)) return;
+            var e = PutIn(host, item, player.userID);
+            // for every plugin it is placed by hand: code lock, symmetric copies, the recording of the base
+            if (e != null) Interface.CallHook("OnEntityBuilt", planner, e.gameObject);
+        }
+
+        // RCON: every door, window and hatch of the tiles into its frame, high up; each has to sit in it and to stay
+        [ConsoleCommand("autoparts.test")]
+        private void ConAutoPartsTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var made = new List<BaseEntity>();
+            var bad = new List<string>();
+            var at = new Vector3(0f, 900f, 60f);
+            uint building = BuildingManager.server.NewBuildingID();
+            int n = 0;
+            foreach (var item in new[] { "door.hinged.wood", "door.hinged.metal", "door.hinged.toptier", "wall.frame.garagedoor", "door.double.hinged.metal", "door.double.hinged.toptier", "wall.window.bars.wood", "wall.window.bars.metal",
+                "wall.window.bars.toptier", "wall.window.glass.reinforced", "shutter.metal.embrasure.a", "shutter.metal.embrasure.b", "floor.ladder.hatch", "floor.grill", "3 floor.ladder.hatch", "3 floor.grill" })
+            {
+                string part = item.TrimStart('3', ' '), host = item[0] == '3' ? "floor.triangle.frame" : HostOf(part);
+                var block = GameManager.server.CreateEntity("assets/prefabs/building core/" + host + "/" + host + ".prefab", at + Vector3.right * 6f * n++, Quaternion.Euler(0f, 37f, 0f)) as BuildingBlock;
+                if (block == null) { bad.Add(host + " missing"); continue; }
+                block.grounded = true;
+                block.enableSaving = false;
+                block.Spawn();
+                block.AttachToBuilding(building);
+                made.Add(block);
+                var e = PutIn(block, part, 0);
+                if (e == null) { bad.Add(item + " not made"); continue; }
+                e.enableSaving = false;
+                made.Add(e);
+                var middle = block.transform.TransformPoint(host == "floor.triangle.frame" ? new Vector3(0f, 0f, 0.87f) : host == "floor.frame" ? Vector3.zero : new Vector3(0f, 1.5f, 0f));
+                float off = Vector3.Distance(e.WorldSpaceBounds().position, middle);
+                if (off > 0.75f || !(e is DecayEntity) || ((DecayEntity)e).buildingID != building) bad.Add(item + " " + off.ToString("0.00") + " m off");
+            }
+            timer.Once(3f, () =>
+            {
+                foreach (var e in made) if (e == null || e.IsDestroyed) bad.Add("one part fell off");
+                foreach (var e in made) if (e != null && !e.IsDestroyed) e.Kill();
+                Puts("autoparts.test: " + (bad.Count == 0 ? "PASS " + n + " parts" : "FAIL " + string.Join(", ", bad.ToArray())));
+            });
+        }
+
+        // ---------- commands of the page ----------
+
+        // The buttons run the chat commands, so each keeps its own checks.
+        [ConsoleCommand("menu.run")]
+        private void ConMenuRun(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            string name = arg.GetString(0, "");
+            var args = Words(arg).Skip(1).ToArray();
+            float wait = 0f;
+            switch (name)
+            {
+                case "noclip": CmdNoclip(player, name, args); wait = 0.6f; break;        // his game does it, then tells the server
+                case "god": CmdGod(player, name, args); break;
+                case "heal": CmdHeal(player, name, args); break;
+                case "unlockall": CmdUnlockAll(player, name, args); break;
+                case "flyspeed": CmdFlySpeed(player, name, args); break;
+                case "clear":
+                    // an admin away from the islands: only what is near, not every base of the server
+                    if (args.Length > 0 && args[0] == "buildings" && !(Lobby?.Call("BuildPlot", player) is Vector4)) args = args.Concat(new[] { "15" }).ToArray();
+                    CmdClear(player, name, args);
+                    break;
+                case "confirm": CmdConfirm(player, name, args); break;
+                case "clearground": CmdClearGround(player, name, args); break;
+                case "merge": CmdMerge(player, name, args); break;
+                case "doors": CmdDoors(player, name, args); break;
+                case "bgrade": StateOf(player).AskGrade = 0; CmdBgrade(player, name, args); break;
+                case "spawn": CmdSpawn(player, name, args); break;
+                case "rambo": CmdRambo(player, name, args); break;
+                case "time": CmdTime(player, name, args); break;
+                case "raise": BaseManager?.Call("CmdRaise", player, name, args); break;
+                case "showtc": BaseManager?.Call("CmdShowTc", player, name, args); break;
+                case "base": BaseManager?.Call("CmdBase", player, name, args); break;
+                default: return;
+            }
+            if (wait > 0f) timer.Once(wait, () => { if (player != null && UiKit.PageOf(player) == ToolsPage) ShowMenu(player); });
+            else if (UiKit.PageOf(player) == ToolsPage) ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.easybox")]
+        private void ConMenuEasyBox(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            CloseMenu(player);         // the hammer is for the world behind the menu
+            Loadout?.Call("CmdEasyBox", player, "easybox", Words(arg));
+        }
+
+        [ConsoleCommand("menu.askgrade")]
+        private void ConMenuAskGrade(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            StateOf(player).AskGrade = arg.GetInt(0, 0);
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.symset")]
+        private void ConMenuSymSet(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            int at = state.Orders.IndexOf(arg.GetInt(0, 0));
+            if (at >= 0) { state.Order = at; state.Enabled = state.HasCenter; }
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.guntab")]
+        private void ConMenuGunTab(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            StateOf(player).GunTab = arg.GetString(0, "rifle");
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.turretgun")]
+        private void ConMenuTurretGun(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            string name = arg.GetString(0, "");
+            // the menu opens with hammer or plan in the hand: the first gun of the hotbar counts, with its attachments
+            var kind = name == "mine" ? player.inventory.containerBelt.itemList.OrderBy(i => i.position).Select(KindOf).FirstOrDefault(k => k != null)
+                : GunTabs.Any(t => TurretGuns(t[0]).Contains(name)) ? new GunKind { Name = name } : null;
+            if (kind == null) SendReply(player, "No gun in your hotbar that works in an auto turret.");
+            else SetTurretGun(player, kind);
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.bring")]
+        private void ConMenuBring(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var last = SpawnedVehicles().Where(v => v.OwnerID == player.userID).OrderByDescending(v => v.net.ID.Value).FirstOrDefault();
+            if (last == null) SendReply(player, "You have no vehicle. Click one to get it.");
+            else if (last.AnyMounted()) SendReply(player, "Somebody sits in it.");
+            else
+            {
+                float yaw = player.eyes.rotation.eulerAngles.y;
+                last.transform.SetPositionAndRotation(player.transform.position + Quaternion.Euler(0f, yaw, 0f) * Vector3.forward * 6f + Vector3.up * 1.5f, Quaternion.Euler(0f, yaw + 90f, 0f));
+                if (last.rigidBody != null) { last.rigidBody.velocity = Vector3.zero; last.rigidBody.angularVelocity = Vector3.zero; }
+                last.TransformChanged();
+                last.SendNetworkUpdateImmediate();
+                SendReply(player, "Here it is.");
+            }
+            ShowMenu(player);
         }
 
         private void OnUiPreview(BasePlayer bot, System.Action<string> snap)
         {
             if (_grades.Count == 0) LoadGradeOptions();
             var state = new BuildState();
-            System.Action<string> draw = name => { UiKit.Show(bot, ToolsPage, "play", ui => DrawTools(ui, state)); snap(name); };
+            System.Action<string> draw = name => { UiKit.ShowBuild(bot, ToolsPage, false, true, ui => DrawTools(ui, bot, state)); snap(name); };
             draw("tools-empty");
             state.BgradeOn = true;
             state.GradeType = (int)BuildingGrade.Enum.Metal;
             foreach (var option in _skins[BuildingGrade.Enum.Metal]) if (PaletteFor(option) != null) state.SkinId = option.Skin;
             state.ContainerColour = 3;
             state.HasCenter = state.Enabled = state.AutoLock = true;
+            state.LockCode = "4821";
             state.CenterInfo = "Center between 8 foundations";
-            state.Orders.AddRange(new[] { 2, 3, 4, 6 });
-            for (int i = 0; i < 4; i++) { state.Order = i; draw("tools-symmetry" + state.Orders[i]); }
+            state.Orders.AddRange(new[] { 2, 3, 6 });
+            state.Order = 2;
+            state.AutoParts["wall.doorway"] = "door.hinged.metal";
+            state.AutoParts["wall.window"] = "shutter.metal.embrasure.a";
+            state.AutoParts["floor.frame"] = "floor.ladder.hatch";
+            _rambo[bot.userID] = "hv";
+            draw("tools");
+            // from the main menu here and back: other frame, same cursor
+            UiKit.Show(bot, "switch", "play", ui => ui.Header("Main menu", "before"));
+            UiKit.ShowBuild(bot, ToolsPage, false, true, ui => DrawTools(ui, bot, state));
+            UiKit.Show(bot, "switch", "play", ui => ui.Header("Main menu", "after"));
+            snap("tools-switch");
+            state.AskGrade = 3;
+            _pending[bot.userID] = new PendingClear { Doomed = new List<DecayEntity>(new DecayEntity[1204]), Until = Time.realtimeSinceStartup + 60f };
+            bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, false);
+            draw("tools-guest");
+            bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);
+            _pending.Remove(bot.userID);
+            _rambo.Remove(bot.userID);
         }
 
         private static int Cycle(int value, int delta, int min, int max)
@@ -2727,7 +3134,6 @@ namespace Oxide.Plugins
         private void CmdAutoTurretGun(BasePlayer player, string command, string[] args)
         {
             if (!IsBuffAllowed(player)) return;
-            var state = StateOf(player);
             GunKind kind = null;
             if (args.Length == 0)
             {
@@ -2736,7 +3142,12 @@ namespace Oxide.Plugins
                 if (kind == null) { SendReply(player, "Hold a gun that works in an auto turret.  <color=#ffd966>/autoturretgun reset</color>  Python again"); return; }
             }
             else if (args[0].ToLowerInvariant() != "reset") { SendReply(player, "<color=#ffd966>/autoturretgun</color>  every auto turret gets the gun in your hand and its ammo  ·  <color=#ffd966>/autoturretgun reset</color>  Python again"); return; }
-            state.TurretGun = kind;
+            SetTurretGun(player, kind);
+        }
+
+        private void SetTurretGun(BasePlayer player, GunKind kind)
+        {
+            StateOf(player).TurretGun = kind;
             SaveBuildStates();
             var plot = Lobby?.Call("BuildPlot", player);
             Vector3 at = plot is Vector4 ? (Vector3)(Vector4)plot : player.transform.position;
@@ -3275,6 +3686,7 @@ namespace Oxide.Plugins
             var chosen = ChosenGrade(state);
             int order = state.ActiveOrder;
             Vector3 center = state.Center;
+            if (state.AutoParts.Count > 0) timer.Once(0.15f, () => AutoPart(planner, player, block));      // after the symmetric copies of the wall
             if (chosen == null && order == 0) return;
 
             NextTick(() =>

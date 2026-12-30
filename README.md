@@ -128,6 +128,14 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
   upkeep and raid estimate per player. Preferences persist in `UiKit_Prefs`. Install the matching versions of
   `UiKit.cs`, `BaseManager.cs` and `AdminChatCommands.cs` together. Check the `hud-build` and `build-settings`
   snapshots with `uikit.preview` and compare against `/base checklist` after adding, upgrading and removing parts.
+- The build menu covers the screen with dark tiles, tabs at the top: Build tools, Builds, Phases, Checklist, Settings (`UiKit.ShowBuild`, theme `UiKit.Board`).
+  Its buttons run the chat commands (`menu.run`), so every command keeps its own checks; the answers show on top of the menu
+- Auto doors, windows and hatches (tiles in Build tools): the picked door, window or hatch is put in as soon as you build the doorway, wall frame, window
+  or floor frame, with code lock and symmetric copies like one placed by hand. Click the picked one again = off (console `autoparts.test`)
+- Wipe (Build tools): deployables, doors, walls, floors, foundations or everything, asks before it removes. On a build island `/clear buildings` never touches
+  the neighbour's island
+- Builds: every saved base with a 3D picture made from its parts (your own photo wins), filter, search, sort, costs and upkeep; Details has photo, phases
+  and the raid calculator. Pictures are drawn beside the game loop (console `base.viewtest`: times, files in `data/BaseManager_Views`)
 - Tab "Checklist" (middle mouse, or `/base checklist`): build cost, upkeep per day, cost of all deployables, and how many of each stand on the island.
   Important ones (turrets, workbench 2 and 3, large boxes, ...) are always listed, with a red 0 when missing
 - `/raise 0.1`, `/raise -0.1`, `/raise max` (any number from 0.01): the whole base on your build island goes up or down as it stands, with everything in it. It stops where

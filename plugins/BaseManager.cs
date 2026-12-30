@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Base Manager", "Alex", "2.1.0")]
+    [Info("Base Manager", "Alex", "2.2.0")]
     [Description("Save whole bases in phases (tracked build order), load them anywhere with a preview and an animated build, raid cost calculator")]
     public class BaseManager : RustPlugin
     {
@@ -4520,7 +4520,7 @@ namespace Oxide.Plugins
         }
 
         private void DrawPhasesPage(BasePlayer player) =>
-            UiKit.Show(player, PhasesPage, "play", ui => DrawPhases(ui, SessionOf(player), JobOf(player), UiOf(player), !_noAutosave.Contains(player.userID)));
+            UiKit.ShowBuild(player, PhasesPage, !CanUse(player), false, ui => DrawPhases(ui, SessionOf(player), JobOf(player), UiOf(player), !_noAutosave.Contains(player.userID)));
 
         private static void DrawPhases(UiKit.Ui ui, Session s, Job job, UiState state, bool auto)
         {
@@ -4528,7 +4528,6 @@ namespace Oxide.Plugins
             bool preview = job != null && job.Restore, on = s != null && s.Tracking;
             int running = b == null ? 0 : Running(b);
             ui.Header("Phases", b == null ? "No base is being recorded" : b.Name + (b.Finished ? ", finished" : ", phase " + running + (on ? " is being recorded" : " is on hold")), UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            ui.BuildTabs("phases");
 
             string card = ui.Card(ui.Root, 28, 76, 464, 438);
             ui.Panel(card, 20, 22, 10, 10, on ? UiKit.Pvp : UiKit.Alpha(UiKit.White, 0.3f), 5);
@@ -4549,7 +4548,7 @@ namespace Oxide.Plugins
                 if (label == "") ui.Text(card, 126, 110, 300, 30, "Optional, for example Honeycomb", 13, ui.T.Faint);
             }
             bool can = b != null && !b.Finished && !preview;
-            ui.Primary(card, 20, 154, 268, 40, b != null && b.Finished ? "Finished" : "Save phase " + running, can ? "base.ui phase save" : null, UiKit.Build, "check", 15);
+            ui.Primary(card, 20, 154, 268, 40, b != null && b.Finished ? "Finished" : "Save phase " + running, can ? "base.ui phase save" : null, ui.T.Accent, "check", 15);
             ui.Secondary(card, 296, 154, 148, 40, "Save and finish", can ? "base.ui phase finish" : null);
 
             ui.Text(card, 20, 206, 300, 20, "Autosave", 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
@@ -4578,7 +4577,7 @@ namespace Oxide.Plugins
             {
                 var p = b.Phases[k];
                 bool shown = preview && job.PhaseIndex == k;
-                string row = ui.Panel(list, 0, k * 52, 424, 46, shown ? UiKit.Alpha(UiKit.Build, 0.55f) : ui.T.Fill, 12);
+                string row = ui.Panel(list, 0, k * 52, 424, 46, shown ? UiKit.Alpha(ui.T.Accent, 0.55f) : ui.T.Fill, 12);
                 ui.Text(row, 14, 5, 230, 20, PhaseText(b, k), 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
                 ui.Text(row, 14, 24, 230, 16, p.Blocks + " parts, " + p.Deployables + " items" + (p.Open ? "  ·  running, autosaved" : ""), 11, shown ? ui.T.Text : ui.T.Muted);
                 if (state.PhaseDelete == 2 && state.Phase == k)
@@ -4882,10 +4881,9 @@ namespace Oxide.Plugins
         {
             HideBuildHud(player);
             var p = UiKit.PrefsOf(player);
-            UiKit.Show(player, BuildSettingsPage, "play", ui =>
+            UiKit.ShowBuild(player, BuildSettingsPage, !CanUse(player), false, ui =>
             {
                 ui.Header("Build settings", "Saved for you on this server.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-                ui.BuildTabs("settings");
                 var rows = new[]
                 {
                     new { Key = "visible", Icon = "gauge", Title = "Build HUD", Note = "Show your island totals in the top right while building.", On = !p.NoBuildHud },
@@ -4995,13 +4993,12 @@ namespace Oxide.Plugins
                 if (Savable(e)) parts.Add(e);
             }
             var tally = Count(parts);
-            UiKit.Show(player, "checklist", "play", ui => DrawChecklist(ui, tally, island ? "Everything on this build island" : "Everything of your team within " + ChecklistRadius + " m"));
+            UiKit.ShowBuild(player, "checklist", !CanUse(player), false, ui => DrawChecklist(ui, tally, island ? "Everything on this build island" : "Everything of your team within " + ChecklistRadius + " m"));
         }
 
         private static void DrawChecklist(UiKit.Ui ui, Tally t, string where)
         {
             ui.Header("Checklist", where, UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            ui.BuildTabs("checklist");
             string card = ui.Card(ui.Root, 28, 76, 336, 438);
             float y = 12f;
             Costs(ui, card, ref y, "Build cost", t.Parts + " parts", t.Build, 6);
@@ -5066,6 +5063,9 @@ namespace Oxide.Plugins
             public string RaidPhases;                 // sulfur of every phase with the same tool
             public bool ConfirmDelete;
             public int PhaseDelete;                   // 0 off, 1 choosing the phase, 2 asking yes/no
+            public bool More;                         // the details of the chosen base instead of the pictures of all
+            public string Filter = "all", Search = "";
+            public int Sort;                          // index into Sorts
         }
 
         private readonly Dictionary<string, uint> _images = new Dictionary<string, uint>();   // image key -> FileStorage crc
@@ -5097,7 +5097,7 @@ namespace Oxide.Plugins
         {
             var ui = UiOf(player);
             if (name != null) ui.Base = name;
-            if (FindBase(player, ui.Base) == null) ui.Base = BasesOf(player).Select(b => b.Name).FirstOrDefault();
+            if (FindBase(player, ui.Base) == null) ui.Base = BasesOf(player).OrderByDescending(SavedAt, StringComparer.Ordinal).Select(b => b.Name).FirstOrDefault();
             DrawMain(player);
         }
 
@@ -5112,7 +5112,13 @@ namespace Oxide.Plugins
 
         private static readonly string[] ToolNames = { "Rockets", "C4", "Satchel", "Explo ammo", "Cheapest" };
 
-        private void DrawMain(BasePlayer player) => UiKit.Show(player, BasesPage, "play", ui => DrawBases(ui, player, BasesOf(player), UiOf(player)));
+        private void DrawMain(BasePlayer player) => ShowBases(player, BasesOf(player), UiOf(player), !CanUse(player));
+
+        private void ShowBases(BasePlayer player, List<BaseSave> list, UiState state, bool alone)
+        {
+            bool details = state.More && list.Any(b => b.Name == state.Base);
+            UiKit.ShowBuild(player, BasesPage, alone, !details, ui => { if (details) DrawDetails(ui, player, list, state); else DrawBuilds(ui, player, list, state, alone); });
+        }
 
         private static void CloseMain(BasePlayer player)
         {
@@ -5120,21 +5126,13 @@ namespace Oxide.Plugins
             if (page == BasesPage || page == PhasesPage || page == BuildSettingsPage || page == "checklist") UiKit.Close(player);
         }
 
-        private void DrawBases(UiKit.Ui ui, BasePlayer player, List<BaseSave> list, UiState state)
+        private void DrawDetails(UiKit.Ui ui, BasePlayer player, List<BaseSave> list, UiState state)
         {
-            ui.Header("Saved bases", (list.Count == 1 ? "1 base" : list.Count + " bases") + ", costs and raid calculator", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            if (CanUse(player)) ui.BuildTabs("bases");
-            var sel = list.FirstOrDefault(b => b.Name == state.Base);
-            if (sel == null)
-            {
-                string empty = ui.Card(ui.Root, 28, 76, 944, 438);
-                ui.Icon(empty, "folder-open", 450, 120, 44, ui.T.Faint);
-                ui.Text(empty, 0, 180, 944, 32, "No base saved yet", 22, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
-                ui.Text(empty, 172, 216, 600, 70, "/build quicksave Name saves the base you stand in, with everything in its boxes.\n/base start Name records a new one while you build, /base save finishes a phase,\n/base save finish ends the base.", 14, ui.T.Muted, TextAnchor.UpperCenter);
-                return;
-            }
+            var sel = list.First(b => b.Name == state.Base);
+            ui.Header(sel.Name, "Photo, phases, costs and raid calculator");
+            ui.Secondary(ui.Root, 690, 18, 134, 36, "All builds", "base.ui main more", "chevron-left");
             int k = sel.Phases.Count - 1;             // the base as it is now: its last saved phase
-            if (k >= 0) ui.Primary(ui.Root, 832, 18, 140, 36, "Place base", "base.ui main load", UiKit.Build, "download", 13);
+            if (k >= 0) ui.Primary(ui.Root, 832, 18, 140, 36, "Place base", "base.ui main load", ui.T.Accent, "download", 13);
 
             // left: the bases
             // no card behind it: the scroll list lies beside the page and a redraw would cover it
@@ -5143,7 +5141,7 @@ namespace Oxide.Plugins
             {
                 var b = list[i];
                 bool on = b == sel;
-                string row = on ? ui.Panel(bases, 0, i * 48, 190, 42, UiKit.Build, 12) : ui.Tap(bases, 0, i * 48, 190, 42, "base.ui main select " + b.Name, ui.T.Card, ui.T.FillHover, ui.T.FillPressed, 12);
+                string row = on ? ui.Panel(bases, 0, i * 48, 190, 42, ui.T.Accent, 12) : ui.Tap(bases, 0, i * 48, 190, 42, "base.ui main select " + b.Name, ui.T.Card, ui.T.FillHover, ui.T.FillPressed, 12);
                 ui.Text(row, 12, 4, 170, 19, b.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
                 string about = (b.Before != null ? "Being edited" : b.Quick ? "Quick save" : b.Finished ? "Finished" : "In progress") + (b.Phases.Count > 0 ? ", " + b.Phases[b.Phases.Count - 1].Blocks + " parts" : "");
                 ui.Text(row, 12, 21, 170, 16, about, 11, on ? ui.T.Text : ui.T.Muted);
@@ -5151,6 +5149,280 @@ namespace Oxide.Plugins
 
             DrawBaseCard(ui, ui.Card(ui.Root, 236, 76, 366, 438), player, sel, state, k);
             DrawRaidCard(ui, ui.Card(ui.Root, 614, 76, 358, 438), player, sel, state, k);
+        }
+
+        // ---------- the page: a picture of every base, the chosen one with its costs on the right ----------
+
+        private static readonly string[] Sorts = { "NEWEST", "BIGGEST", "NAME" };
+        private static readonly string[][] Filters = { new[] { "all", "MY BUILDS" }, new[] { "done", "FINISHED" }, new[] { "open", "IN PROGRESS" }, new[] { "quick", "QUICK SAVES" } };
+        private const float ViewShare = 1.25f;        // width to height of the pictures
+
+        private static string SavedAt(BaseSave b) => b.Phases.Count > 0 ? b.Phases[b.Phases.Count - 1].Saved ?? "" : "";
+        private static int PartsOf(BaseSave b) => b.Phases.Count > 0 ? b.Phases[b.Phases.Count - 1].Blocks + b.Phases[b.Phases.Count - 1].Deployables : 0;
+
+        private static string DateText(BaseSave b)
+        {
+            DateTime at;
+            return DateTime.TryParse(SavedAt(b), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out at) ? at.ToString("MMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture) : "Not saved yet";
+        }
+
+        private static string Short(int n)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            return n >= 1000000 ? (n / 1000000f).ToString("0.#", inv) + "M" : n >= 100000 ? (n / 1000f).ToString("0", inv) + "k" : n >= 1000 ? (n / 1000f).ToString("0.#", inv) + "k" : n.ToString(inv);
+        }
+
+        private void DrawBuilds(UiKit.Ui ui, BasePlayer player, List<BaseSave> all, UiState state, bool alone)
+        {
+            string bar = ui.Panel(ui.Root, 0, 0, UiKit.BoardW, 40, ui.T.Window);
+            ui.Outline(bar, 0, 0, UiKit.BoardW, 40, ui.T.Edge, 0);
+            float at = 7f;
+            foreach (var filter in Filters)
+            {
+                bool on = state.Filter == filter[0];
+                float w = UiKit.Ui.Width(filter[1], 13) * 0.86f + 22f;
+                string t = on ? ui.Panel(bar, at, 6, w, 28, UiKit.White) : ui.Tap(bar, at, 6, w, 28, "base.ui main filter " + filter[0], ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 0);
+                ui.Text(t, 0, 0, w, 28, filter[1], 13, on ? UiKit.Hex("#111113") : ui.T.Muted, TextAnchor.MiddleCenter, UiKit.Strong);
+                at += w + 4f;
+            }
+            ui.Field(bar, 520, 6, 200, 28, state.Search, "base.ui main search", 24);
+            if (state.Search == "") ui.Text(bar, 532, 6, 180, 28, "Name, Enter searches", 13, ui.T.Faint);
+            ui.Secondary(bar, 726, 6, 100, 28, Sorts[state.Sort], "base.ui main sort", "chevron-down", 12);
+            if (!alone) ui.Secondary(bar, 1033, 6, 160, 28, "CREATE NEW BUILD", "base.ui act new", "plus", 13);
+
+            var list = all.Where(b => (state.Filter == "all" || (state.Filter == "quick" ? b.Quick : state.Filter == "done" ? b.Finished && !b.Quick : !b.Finished && !b.Quick)) &&
+                (state.Search == "" || b.Name.IndexOf(state.Search, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
+            list = (state.Sort == 0 ? list.OrderByDescending(SavedAt, StringComparer.Ordinal) : state.Sort == 1 ? list.OrderByDescending(PartsOf) : list.OrderBy(b => b.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+            ui.Text(bar, 890, 6, 130, 28, list.Count == 1 ? "1 build" : list.Count + " builds", 13, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
+
+            if (list.Count == 0)
+            {
+                string empty = ui.Tile(ui.Root, 0, 48, UiKit.BoardW, UiKit.BoardPage - 48, "");
+                ui.Icon(empty, "folder-open", 578, 150, 44, ui.T.Faint);
+                ui.Text(empty, 0, 206, UiKit.BoardW, 32, all.Count == 0 ? "NO BUILD SAVED YET" : "NOTHING FOUND", 22, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+                if (all.Count == 0) ui.Text(empty, 300, 242, 600, 60, "Build tools, Save base: saves the base you stand in, with everything in its boxes.\nCreate new build: records a new one phase by phase while you build.", 14, ui.T.Muted, TextAnchor.UpperCenter);
+                return;
+            }
+
+            const float w4 = 212f, pic = w4 / ViewShare, h = pic + 48f;
+            string grid = ui.Scroll(0, 48, 882, UiKit.BoardPage - 48, (list.Count + 3) / 4 * (h + 8f) - 8f);
+            for (int i = 0; i < list.Count; i++)
+            {
+                var b = list[i];
+                bool on = b.Name == state.Base;
+                string card = ui.Tap(grid, i % 4 * (w4 + 8f), i / 4 * (h + 8f), w4, h, "base.ui main select " + b.Name, ui.T.Quiet, ui.T.CardHover, ui.T.CardPressed, 0);
+                Picture(ui, card, player, b, w4);
+                ui.Text(card, 10, pic + 5, 134, 20, b.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(card, 140, pic + 5, 62, 20, PartsOf(b).ToString("N0"), 14, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+                ui.Text(card, 10, pic + 24, 134, 16, b.Before != null ? "Being edited" : DateText(b), 11, b.Before != null ? ui.T.Accent : ui.T.Muted);
+                ui.Text(card, 140, pic + 24, 62, 16, "entities", 11, ui.T.Muted, TextAnchor.MiddleRight);
+                ui.Outline(card, 0, 0, w4, h, on ? ui.T.Accent : ui.T.Edge, 0, on ? 2 : 1);
+            }
+            var sel = all.FirstOrDefault(b => b.Name == state.Base);
+            if (sel != null) DrawBuild(ui, player, sel, state);
+        }
+
+        private void DrawBuild(UiKit.Ui ui, BasePlayer player, BaseSave b, UiState state)
+        {
+            const float w = 310f, pic = w / ViewShare;
+            int k = b.Phases.Count - 1;
+            string card = ui.Panel(ui.Root, UiKit.BoardW - w, 48, w, UiKit.BoardPage - 48, ui.T.Window);
+            Picture(ui, card, player, b, w, 28);
+            ui.Text(ui.Panel(card, 0, 0, 212, 28, ui.T.Accent), 10, 0, 198, 28, b.Name, 15, UiKit.Hex("#160A02"), TextAnchor.MiddleLeft, UiKit.Strong);
+            ui.Text(card, 214, 0, 88, 28, PartsOf(b).ToString("N0") + " entities", 12, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+            float y = 28 + pic;
+            ui.Danger(card, w - 38, y - 36, 28, 28, null, "base.ui main delete", "trash-2", 12);
+
+            ui.Text(card, 12, y + 5, 200, 20, string.IsNullOrEmpty(b.Desc) ? (b.Quick ? "Quick save" : b.Finished ? "Finished" : "In progress") + ", " + b.Phases.Count + (b.Phases.Count == 1 ? " phase" : " phases") : b.Desc.Length > 34 ? b.Desc.Substring(0, 33) + "…" : b.Desc, 12, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            ui.Text(card, w - 102, y + 5, 90, 20, DateText(b), 11, ui.T.Muted, TextAnchor.MiddleRight);
+            ui.Panel(card, 12, y + 28, w - 24, 1, ui.T.Line);
+            if (k >= 0)
+            {
+                var p = b.Phases[k];
+                var items = new List<string> { "wood", "stones", "metal.fragments", "metal.refined" };
+                items.AddRange(p.Cost.Where(c => !items.Contains(c.Key)).OrderByDescending(c => c.Value).Take(1).Select(c => c.Key));
+                ui.Text(card, 12, y + 54, 50, 18, "Build", 12, ui.T.Muted);
+                ui.Text(card, 12, y + 72, 50, 18, "Upkeep", 12, ui.T.Muted);
+                for (int i = 0; i < items.Count; i++)
+                {
+                    float x = 58 + i * 49f;
+                    int cost, upkeep;
+                    p.Cost.TryGetValue(items[i], out cost);
+                    p.Upkeep.TryGetValue(items[i], out upkeep);
+                    ui.Item(card, items[i], x + 23, y + 32, 22);
+                    ui.Text(card, x, y + 54, 46, 18, Short(cost), 13, cost > 0 ? ui.T.Text : ui.T.Faint, TextAnchor.MiddleRight, UiKit.Strong);
+                    ui.Text(card, x, y + 72, 46, 18, Short(upkeep), 13, upkeep > 0 ? ui.T.Text : ui.T.Faint, TextAnchor.MiddleRight, UiKit.Strong);
+                }
+            }
+            else ui.Text(card, 12, y + 34, w - 24, 50, "Nothing saved yet. Build, then save the phase.", 13, ui.T.Muted);
+
+            y += 97;
+            ui.Outline(card, 0, 0, w, UiKit.BoardPage - 48, ui.T.Edge, 0);
+            if (state.ConfirmDelete)
+            {
+                ui.Text(card, 12, y, w - 24, 38, "Delete \"" + b.Name + "\" for good?", 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Primary(card, 12, y + 44, 140, 32, "DELETE", "base.ui main deleteyes", UiKit.Pvp);
+                ui.Secondary(card, 158, y + 44, 140, 32, "KEEP", "base.ui main deleteno");
+                return;
+            }
+            ui.Primary(card, 12, y, w - 24, 38, "LOAD BUILD", k >= 0 ? "base.ui main load" : null, ui.T.Accent, null, 17);
+            if (b.Before != null) ui.Secondary(card, 12, y + 44, 140, 30, "SAVE CHANGES", "base.ui main editsave");
+            else ui.Secondary(card, 12, y + 44, 140, 30, "EDIT", k >= 0 ? "base.ui main edit" : null, "hammer");
+            ui.Secondary(card, 158, y + 44, 140, 30, "DETAILS", "base.ui main more", "search");
+            ui.Secondary(card, 12, y + 80, 140, 30, "PHOTO", k >= 0 ? "base.ui main photo" : null, "camera");
+            ui.Secondary(card, 158, y + 80, 140, 30, "SHARE", k >= 0 ? "base.ui main share" : null, "download");
+        }
+
+        // his own photo of the base, else a picture made from its parts
+        private void Picture(UiKit.Ui ui, string card, BasePlayer player, BaseSave b, float w, float y = 0f)
+        {
+            float h = w / ViewShare;
+            string key = PhotoKey(player, b);
+            uint crc = key != null ? ImageCrc("photo" + key, () => Convert.FromBase64String(_photos[key])) : 0;
+            if (crc != 0) { ui.Panel(card, 0, y, w, h, ui.T.Quiet); ui.Photo(card, crc, 0, y + (h - w * 9f / 16f) / 2f, w, w * 9f / 16f, 0); return; }
+            crc = ViewCrc(player, b);
+            if (crc != 0) ui.Photo(card, crc, 0, y, w, h, 0);
+            else ui.Icon(ui.Panel(card, 0, y, w, h, ui.T.Card), "box", w / 2f - 14, h / 2f - 14, 28, ui.T.Faint);
+        }
+
+        // ---------- pictures of bases, made one after the other beside the game loop ----------
+
+        private class ViewJob { public string Key; public ulong Player; public BaseSave Base; public byte[] Png; public volatile bool Done; }
+        private readonly List<ViewJob> _views = new List<ViewJob>();
+
+        private static string ViewKey(BasePlayer player, BaseSave b) => player.userID + "|" + b.Name + "|view|" + b.Events.Count + "|" + SavedAt(b);
+
+        private uint ViewCrc(BasePlayer player, BaseSave b)
+        {
+            if (b.Phases.Count == 0) return 0;
+            string key = ViewKey(player, b);
+            uint crc;
+            if (_images.TryGetValue(key, out crc)) return crc;
+            if (_views.Any(v => v.Key == key)) return 0;
+            _views.Add(new ViewJob { Key = key, Player = player.userID, Base = b });
+            if (_views.Count == 1) StartView();
+            return 0;
+        }
+
+        private void StartView()
+        {
+            var job = _views[0];
+            List<BaseView.Solid> solids;
+            try { solids = SolidsOf(job.Base); }                       // shapes come from the game: main thread
+            catch (Exception e) { PrintWarning("Picture of " + job.Base.Name + ": " + e.Message); solids = new List<BaseView.Solid>(); }
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { if (solids.Count > 0) job.Png = BaseView.Draw(solids, 424, Mathf.RoundToInt(424 / ViewShare)); }
+                catch (Exception) { job.Png = null; }                 // stored as "none" below, the page shows the placeholder
+                job.Done = true;
+            });
+            WaitView(job);
+        }
+
+        private void WaitView(ViewJob job) => timer.Once(0.05f, () =>
+        {
+            if (!job.Done) { WaitView(job); return; }
+            _images[job.Key] = job.Png != null ? UiKit.Store(job.Png) : 0;
+            _views.Remove(job);
+            var player = BasePlayer.FindByID(job.Player);
+            if (player != null && UiKit.PageOf(player) == BasesPage && !UiOf(player).More && (_views.Count == 0 || _views.Count % 4 == 0)) DrawMain(player);
+            if (_views.Count > 0) StartView();
+        });
+
+        private readonly Dictionary<string, Vector3[]> _shapes = new Dictionary<string, Vector3[]>();     // prefab and grade -> triangles
+
+        private List<BaseView.Solid> SolidsOf(BaseSave b)
+        {
+            var st = Replay(b, b.Phases[b.Phases.Count - 1].End);
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            var solids = new List<BaseView.Solid>();
+            foreach (var e in b.Ents)
+            {
+                State x;
+                if (!st.TryGetValue(e.Id, out x) || !x.Built) continue;
+                bool block = e.Prefab.Contains("/building core/");
+                Vector3[] shape;
+                string key = e.Prefab + (block ? x.Grade.ToString() : "");
+                if (!_shapes.TryGetValue(key, out shape)) _shapes[key] = shape = ShapeOf(e.Prefab, block, x.Grade);
+                if (shape.Length == 0) continue;
+                Quaternion rot;
+                var pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot);
+                solids.Add(new BaseView.Solid { Shape = shape, Pos = pos, Rot = rot, Grade = block ? x.Grade : -1, Foundation = block && e.Prefab.Contains("/foundation") });
+            }
+            return solids;
+        }
+
+        // the collision shape of a part as the game has it. Walls and roofs pick their model by their neighbours: here always the plain one.
+        private static Vector3[] ShapeOf(string prefab, bool block, int grade)
+        {
+            GameObject go = null;
+            if (block)
+            {
+                var con = PrefabAttribute.server.Find<Construction>(StringPool.Get(prefab));
+                var skin = con?.GetGrade((BuildingGrade.Enum)grade, 0);
+                if (skin == null || string.IsNullOrEmpty(skin.skinObject.resourcePath)) return new Vector3[0];
+                go = GameManager.server.FindPrefab(skin.skinObject.resourcePath);
+                var shape = Triangles(go);
+                if (shape.Length > 0) return shape;
+                var models = PrefabAttribute.server.FindAll<ConditionalModel>(StringPool.Get(skin.skinObject.resourcePath)) ?? new ConditionalModel[0];
+                foreach (var word in new[] { ".full.prefab", ".up.prefab", ".prefab" })
+                    foreach (var model in models)
+                        if (model.prefab.resourcePath.EndsWith(word) && (shape = Triangles(GameManager.server.FindPrefab(model.prefab.resourcePath))).Length > 0) return shape;
+                return shape;
+            }
+            return Triangles(GameManager.server.FindPrefab(prefab));
+        }
+
+        private static readonly int[] BoxSides = { 0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3 };
+
+        private static Vector3[] Triangles(GameObject go)
+        {
+            var list = new List<Vector3>();
+            if (go == null) return list.ToArray();
+            var home = go.transform.worldToLocalMatrix;
+            foreach (var c in go.GetComponentsInChildren<Collider>(true))
+            {
+                if (c.isTrigger || c.gameObject.layer != 0 && c.gameObject.layer != 8 && c.gameObject.layer != 21) continue;     // default, deployed, construction
+                var m = home * c.transform.localToWorldMatrix;
+                var mesh = (c as MeshCollider)?.sharedMesh;
+                Bounds box;
+                if (mesh != null)
+                {
+                    if (mesh.name.Contains("soft")) continue;
+                    if (mesh.isReadable && mesh.vertexCount < 1500)
+                    {
+                        var v = mesh.vertices;
+                        foreach (int i in mesh.triangles) list.Add(m.MultiplyPoint3x4(v[i]));
+                        continue;
+                    }
+                    box = mesh.bounds;
+                }
+                else if (c is BoxCollider) box = new Bounds(((BoxCollider)c).center, ((BoxCollider)c).size);
+                else continue;
+                foreach (int i in BoxSides) list.Add(m.MultiplyPoint3x4(box.center + Vector3.Scale(box.extents, new Vector3((i & 4) != 0 ? 1 : -1, (i & 2) != 0 ? 1 : -1, (i & 1) != 0 ? 1 : -1))));
+            }
+            return list.ToArray();
+        }
+
+        // RCON: how long the pictures of all saved bases take, the files land in data/BaseManager_Views
+        [ConsoleCommand("base.viewtest")]
+        private void CmdViewTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            string dir = System.IO.Path.Combine(Interface.Oxide.DataDirectory, "BaseManager_Views");
+            System.IO.Directory.CreateDirectory(dir);
+            int n = 0, bad = 0;
+            foreach (var b in _bases.Values.SelectMany(x => x).Where(x => x.Phases.Count > 0))
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var solids = SolidsOf(b);
+                long read = watch.ElapsedMilliseconds;
+                var png = BaseView.Draw(solids, 424, Mathf.RoundToInt(424 / ViewShare));
+                if (png == null || solids.Count == 0) bad++;
+                System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, ++n + ".png"), png ?? new byte[0]);
+                Puts("viewtest " + n + " " + b.Name + ": " + solids.Count + " parts, game loop " + read + " ms, drawing " + (watch.ElapsedMilliseconds - read) + " ms, " + (png?.Length ?? 0) / 1024 + " KB");
+            }
+            Puts("viewtest: " + (n > 0 && bad == 0 ? "PASS" : "FAIL") + " " + n + " bases, " + bad + " without a picture");
         }
 
         // the newest photo of the base, the one the menu shows; null = none
@@ -5179,7 +5451,7 @@ namespace Oxide.Plugins
             }
 
             if (photo != null) ui.Danger(card, 216, 146, 30, 28, null, "base.ui main photodel", "trash-2", 12);
-            ui.Primary(card, 252, 146, 94, 28, photo != null ? "New photo" : "Take photo", k >= 0 ? "base.ui main photo" : null, UiKit.Build, null, 12);
+            ui.Primary(card, 252, 146, 94, 28, photo != null ? "New photo" : "Take photo", k >= 0 ? "base.ui main photo" : null, ui.T.Accent, null, 12);
 
             ui.Field(card, 12, 188, 262, 30, sel.Name, "base.ui main name", 24);
             ui.Text(card, 278, 191, 70, 24, sel.Phases.Count + (sel.Phases.Count == 1 ? " phase" : " phases"), 13, ui.T.Muted, TextAnchor.MiddleRight);
@@ -5209,7 +5481,7 @@ namespace Oxide.Plugins
             }
             else
             {
-                ui.Primary(card, 12, 360, 118, 30, "Edit design", k >= 0 ? "base.ui main edit" : null, UiKit.Build, null, 12);
+                ui.Primary(card, 12, 360, 118, 30, "Edit design", k >= 0 ? "base.ui main edit" : null, ui.T.Accent, null, 12);
                 ui.Secondary(card, 136, 360, 78, 30, "Record", "base.ui main track", null, 12);
                 ui.Secondary(card, 220, 360, 64, 30, "Area", "base.ui main area", null, 12);
                 ui.Secondary(card, 290, 360, 64, 30, "Share", k >= 0 ? "base.ui main share" : null, null, 12);
@@ -5422,7 +5694,7 @@ namespace Oxide.Plugins
                 case "open": OpenMain(player, null); break;
                 case "hud": ChangeBuildSetting(player, action); break;
                 case "tab":
-                    if (action == "settings") OpenBuildSettings(player);
+                    if (action == BuildSettingsPage) OpenBuildSettings(player);
                     else if (action == "phases") OpenPhases(player);
                     else if (action == "checklist") OpenChecklist(player);
                     else if (action == "tools") AdminChatCommands?.Call("ShowMenu", player);
@@ -5508,6 +5780,14 @@ namespace Oxide.Plugins
                     ui.ToolChosen = false;
                     ui.ConfirmDelete = false;
                     ui.PhaseDelete = 0;
+                    break;
+                case "more": ui.More = !ui.More; ui.PhaseDelete = 0; break;
+                case "filter": ui.Filter = arg.GetString(2, "all"); break;
+                case "sort": ui.Sort = (ui.Sort + 1) % Sorts.Length; break;
+                case "search":
+                    string typed = Typed(arg, 2).Trim();
+                    if (typed == ui.Search) return;
+                    ui.Search = typed;
                     break;
                 case "phase":
                     ui.Phase = arg.GetInt(2, -1);
@@ -6478,16 +6758,16 @@ namespace Oxide.Plugins
         private void OnUiPreview(BasePlayer bot, Action<string> snap)
         {
             var state = new UiState();
-            UiKit.Show(bot, BasesPage, "play", ui => DrawBases(ui, bot, new List<BaseSave>(), state));
+            ShowBases(bot, new List<BaseSave>(), state, false);
             snap("bases-empty");
             var tally = new Tally { Parts = 684 };
-            UiKit.Show(bot, "checklist", "play", ui => DrawChecklist(ui, tally, "Everything on this build island"));
+            UiKit.ShowBuild(bot, "checklist", false, false, ui => DrawChecklist(ui, tally, "Everything on this build island"));
             snap("checklist-empty");
             foreach (var x in new[] { "wood", "stones", "metal.fragments", "metal.refined" }) tally.Upkeep[x] = (tally.Build[x] = 123456f) / 9f;
             int made = 0;
             foreach (var def in _deployItem.Values.Where(d => d.isRedirectOf == null && ItemManager.FindBlueprint(d) != null).OrderBy(d => d.shortname))
                 if (++made % 4 == 0) { tally.Count[def.shortname] = made; AddRecipe(tally.Deploy, def, made); }
-            UiKit.Show(bot, "checklist", "play", ui => DrawChecklist(ui, tally, "Everything on this build island"));
+            UiKit.ShowBuild(bot, "checklist", false, false, ui => DrawChecklist(ui, tally, "Everything on this build island"));
             snap("checklist");
             var sampleHud = new PlotHud { Costs = tally, Cupboards = 2, Raid = "12 rockets  ·  16,800 sulfur" };
             DrawBuildHud(bot, new UiKit.Prefs(), sampleHud);
@@ -6498,12 +6778,18 @@ namespace Oxide.Plugins
             var sample = (Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<BaseSave>>>("UiKit_SampleBases") ?? new Dictionary<ulong, List<BaseSave>>()).Values.FirstOrDefault(l => l.Any(b => b.Phases.Count > 0));
             if (sample == null) return;
             var big = sample.OrderByDescending(b => b.Phases.Count).First();
-            Action<string> bases = name => { UiKit.Show(bot, BasesPage, "play", ui => DrawBases(ui, bot, sample, state)); snap(name); };
+            foreach (var b in sample.Where(b => b.Phases.Count > 0)) _images[ViewKey(bot, b)] = UiKit.Store(BaseView.Draw(SolidsOf(b), 424, Mathf.RoundToInt(424 / ViewShare)));
+            Action<string> bases = name => { ShowBases(bot, sample, state, false); snap(name); };
             state.Base = big.Name;
             bases("bases");
+            state.More = true;
+            bases("bases-details");
             state.Raid = BaseRaid.Solve(RaidParts(big, big.Phases.Count - 1), BaseRaid.Tool.Rocket);
             state.RaidPhases = "Sulfur per phase: 1: 12,000  2: 24,000";
             state.ConfirmDelete = true;
+            state.More = false;
+            bases("bases-delete");
+            state.More = true;
             bases("bases-raid");
             state.ConfirmDelete = false;
             state.PhaseDelete = 1;
@@ -6516,11 +6802,11 @@ namespace Oxide.Plugins
             big.Before = null;
 
             var rec = new Session { Base = big, Tracking = true };
-            UiKit.Show(bot, PhasesPage, "play", ui => DrawPhases(ui, rec, null, new UiState { PhaseDelete = 2, Phase = 1 }, true));
+            UiKit.ShowBuild(bot, PhasesPage, false, false, ui => DrawPhases(ui, rec, null, new UiState { PhaseDelete = 2, Phase = 1 }, true));
             snap("phases");
-            UiKit.Show(bot, PhasesPage, "play", ui => DrawPhases(ui, rec, new Job { Base = big, Restore = true, PhaseIndex = 0 }, new UiState(), false));
+            UiKit.ShowBuild(bot, PhasesPage, false, false, ui => DrawPhases(ui, rec, new Job { Base = big, Restore = true, PhaseIndex = 0 }, new UiState(), false));
             snap("phases-preview");
-            UiKit.Show(bot, PhasesPage, "play", ui => DrawPhases(ui, new Session { Base = new BaseSave { Name = "build1" }, Tracking = true }, null, new UiState(), true));
+            UiKit.ShowBuild(bot, PhasesPage, false, false, ui => DrawPhases(ui, new Session { Base = new BaseSave { Name = "build1" }, Tracking = true }, null, new UiState(), true));
             snap("phases-new");
 
             var job = new Job { Base = big, PhaseIndex = 0, Cursor = big.Phases[0].End / 2, Target = big.Phases[0].End };
@@ -6795,6 +7081,16 @@ namespace Oxide.Plugins
         private readonly Dictionary<ulong, ZoneViewer> _showTc = new Dictionary<ulong, ZoneViewer>();
         private readonly Dictionary<ulong, Zone> _zones = new Dictionary<ulong, Zone>();    // tool cupboard (net id) -> its zone
         private readonly Dictionary<ulong, ulong> _sphereOf = new Dictionary<ulong, ulong>();   // sphere (net id) -> who sees it
+
+        // answers go to the chat, and on top of the build menu while that covers the chat
+        private new void SendReply(BasePlayer player, string text)
+        {
+            base.SendReply(player, text);
+            UiKit.Told(player, text);
+        }
+
+        // the switches of the tools page: zones shown, autosave on
+        private bool[] MenuState(BasePlayer player) => new[] { _showTc.ContainsKey(player.userID), !_noAutosave.Contains(player.userID) };
 
         [ChatCommand("showtc")]
         private void CmdShowTc(BasePlayer player, string command, string[] args)
@@ -8035,6 +8331,125 @@ namespace Oxide.Plugins
     // <baseraid> pure raid-path logic + plan PNG, no game types (only System, System.Collections.Generic,
     // fully qualified System.IO / System.IO.Compression). Paste nested inside the plugin class.
     // tools/test-baseraid.ps1 wraps this file in a class and compiles it on its own.
+    // A picture of a base from its parts: seen from above at an angle, on a ground with a 3 m grid. No game calls, runs on any thread.
+    internal static class BaseView
+    {
+        public class Solid
+        {
+            public Vector3[] Shape;                  // three corners per triangle, around the origin of the part
+            public Vector3 Pos;
+            public Quaternion Rot;
+            public int Grade;                        // -1 = a deployable
+            public bool Foundation;
+        }
+
+        private static readonly Vector3[] Colors =     // deployable, twig, wood, stone, metal, HQM
+            { new Vector3(112, 108, 100), new Vector3(178, 150, 100), new Vector3(150, 106, 64), new Vector3(150, 147, 140), new Vector3(166, 106, 70), new Vector3(98, 112, 130) };
+
+        public static byte[] Draw(List<Solid> solids, int width, int height)
+        {
+            const int S = 2;                         // drawn twice as big, then averaged: smooth edges
+            int w = width * S, h = height * S;
+            var turn = Quaternion.Euler(-32f, 0f, 0f) * Quaternion.Euler(0f, 38f, 0f);     // world -> camera: x right, y up, z away
+            var light = new Vector3(-0.5f, 0.68f, -0.54f).normalized;                          // from the upper left behind the viewer
+            float ground = float.MaxValue;
+            foreach (var s in solids) if (s.Foundation) ground = Mathf.Min(ground, s.Pos.y);
+            if (ground == float.MaxValue) foreach (var s in solids) ground = Mathf.Min(ground, s.Pos.y);
+            ground -= 0.5f;
+
+            // a forgotten part far away does not make the base tiny: the frame is around what stands close together
+            Func<Func<Solid, float>, float> median = of => { var v = solids.Select(of).OrderBy(x => x).ToList(); return v[v.Count / 2]; };
+            var middle = new Vector3(median(s => s.Pos.x), 0f, median(s => s.Pos.z));
+            Func<Solid, float> away = s => new Vector2(s.Pos.x - middle.x, s.Pos.z - middle.z).magnitude;
+            var far = solids.Select(away).OrderBy(x => x).ToList();
+            float reach = far[far.Count * 9 / 10] * 2f + 9f;
+
+            // every corner in camera space, and the frame around them
+            var points = new Vector3[solids.Count][];
+            Vector2 min = Vector2.one * float.MaxValue, max = Vector2.one * float.MinValue;
+            for (int i = 0; i < solids.Count; i++)
+            {
+                var s = solids[i];
+                var p = points[i] = new Vector3[s.Shape.Length];
+                bool near = away(s) <= reach;
+                for (int j = 0; j < p.Length; j++)
+                {
+                    var at = s.Pos + s.Rot * s.Shape[j];
+                    p[j] = turn * at;
+                    if (at.y < ground) at.y = ground;        // foundations reach far into the ground: not part of the frame
+                    if (!near) continue;
+                    var seen = turn * at;
+                    min = Vector2.Min(min, seen);
+                    max = Vector2.Max(max, seen);
+                }
+            }
+            float scale = Mathf.Min(w * 0.9f / Mathf.Max(max.x - min.x, 3f), h * 0.88f / Mathf.Max(max.y - min.y, 3f));
+            float ox = w / 2f - (min.x + max.x) / 2f * scale, oy = h / 2f + (min.y + max.y) / 2f * scale;
+
+            // the ground: its depth hides what is below it
+            var depth = new float[w * h];
+            var color = new Vector3[w * h];
+            var id = new int[w * h];
+            Vector3 up = turn * Vector3.up, ax = turn * Vector3.right, az = turn * Vector3.forward;
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    float cx = (x + 0.5f - ox) / scale, cy = (oy - y - 0.5f) / scale, z = (ground - up.x * cx - up.y * cy) / up.z;
+                    var c = new Vector3(cx, cy, z);
+                    float gx = Mathf.Abs(Mathf.Repeat(Vector3.Dot(c, ax) + 1.5f, 3f) - 1.5f), gz = Mathf.Abs(Mathf.Repeat(Vector3.Dot(c, az) + 1.5f, 3f) - 1.5f);
+                    float line = Mathf.Clamp01(1.6f - Mathf.Min(gx, gz) * scale * 0.7f);
+                    depth[y * w + x] = z;
+                    color[y * w + x] = Vector3.one * (26f + 26f * line);
+                }
+
+            for (int i = 0; i < solids.Count; i++)
+            {
+                var p = points[i];
+                var paint = Colors[Mathf.Clamp(solids[i].Grade + 1, 0, 5)];
+                for (int t = 0; t + 2 < p.Length; t += 3)
+                {
+                    Vector3 a = p[t], b = p[t + 1], c = p[t + 2], n = Vector3.Cross(b - a, c - a).normalized;
+                    if (n.z > 0f) n = -n;
+                    float x0 = a.x * scale + ox, y0 = oy - a.y * scale, x1 = b.x * scale + ox, y1 = oy - b.y * scale, x2 = c.x * scale + ox, y2 = oy - c.y * scale;
+                    float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+                    if (Mathf.Abs(area) < 0.01f) continue;
+                    var shade = paint * (0.44f + 0.68f * Mathf.Max(0f, Vector3.Dot(n, light)));
+                    int left = Mathf.Max(0, Mathf.FloorToInt(Mathf.Min(x0, Mathf.Min(x1, x2)))), right = Mathf.Min(w - 1, Mathf.CeilToInt(Mathf.Max(x0, Mathf.Max(x1, x2))));
+                    int top = Mathf.Max(0, Mathf.FloorToInt(Mathf.Min(y0, Mathf.Min(y1, y2)))), bottom = Mathf.Min(h - 1, Mathf.CeilToInt(Mathf.Max(y0, Mathf.Max(y1, y2))));
+                    for (int y = top; y <= bottom; y++)
+                        for (int x = left; x <= right; x++)
+                        {
+                            float px = x + 0.5f, py = y + 0.5f;
+                            float wb = ((px - x0) * (y2 - y0) - (x2 - x0) * (py - y0)) / area, wc = ((x1 - x0) * (py - y0) - (px - x0) * (y1 - y0)) / area;
+                            if (wb < 0f || wc < 0f || wb + wc > 1f) continue;
+                            float z = a.z + wb * (b.z - a.z) + wc * (c.z - a.z);
+                            int at = y * w + x;
+                            if (z >= depth[at]) continue;
+                            depth[at] = z;
+                            color[at] = shade;
+                            id[at] = i + 1;
+                        }
+                }
+            }
+
+            // a darker line where one part ends and the next begins
+            var rgb = new byte[width * height * 3];
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    var sum = Vector3.zero;
+                    for (int k = 0; k < S * S; k++)
+                    {
+                        int at = (y * S + k / S) * w + x * S + k % S;
+                        bool edge = id[at] != 0 && (at + 1 < id.Length && id[at + 1] != id[at] || at + w < id.Length && id[at + w] != id[at]);
+                        sum += color[at] * (edge ? 0.62f : 1f);
+                    }
+                    for (int k = 0; k < 3; k++) rgb[(y * width + x) * 3 + k] = (byte)Mathf.Clamp(sum[k] / (S * S), 0f, 255f);
+                }
+            return BaseRaid.Png(rgb, width, height);
+        }
+    }
+
     public static class BaseRaid
     {
         public class Part
@@ -8741,7 +9156,7 @@ namespace Oxide.Plugins
         }
 
         // minimal PNG: 8-bit RGB, filter 0 rows, zlib stream = header + raw deflate + adler32
-        static byte[] Png(byte[] rgb, int w, int h)
+        internal static byte[] Png(byte[] rgb, int w, int h)
         {
             var raw = new byte[(w * 3 + 1) * h];
             for (int y = 0; y < h; y++) Buffer.BlockCopy(rgb, y * w * 3, raw, y * (w * 3 + 1) + 1, w * 3);
