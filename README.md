@@ -18,6 +18,7 @@ and a **main** server with a PvP and build lobby.
 | `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks, fired one by one, all at once or in groups |
 | `plugins/Summon.cs` | `/summon bradley\|chinook\|patrol [amount] [drive]`: tanks and helicopters where you look, hostile or driven by yourself; console `summon.test` |
 | `plugins/Loadout.cs` | `/loadout`: save, load and clear your whole inventory; `/easylocker`, `/easybox`: fill lockers and boxes with a hammer (everybody with build rights) |
+| `plugins/AutoFill.cs` | `/autofill`: boxes of the Storage Box Pack are full of matching items as soon as you place them, a placed locker asks in the chat for a preset of three kits; every content can be changed in the menu (everybody with build rights); console `autofill.test` |
 | `plugins/MapForge.cs` | Main only, console, makes the map: `forge.world <name>` moves the procedural map into one corner of a 6000 world, `forge.build <name>` raises islands far out at sea (lobby, build plots, godrocks, arenas like Nuketown; hills around each hide the mainland) and walls in fight boxes in the natural landscape, `forge.lobby <name>` shapes the four-biome lobby. Files go to `maps_public/`. `forge.verify` checks the loaded map, `forge.boxes` is a dry run of the box search |
 | `plugins/LobbyWorld.cs` | Main only, console: `lobbyworld.build` builds the lobby platform, target stands and trees, and puts wooden barricades and spawn points into every arena (needed once per new map); `lobbyworld.check` verifies them, also that every spawn can be reached on foot |
 | `plugins/Lobby.cs` | Main only: matchmaking (1v1 with rating, 2v2; any weapon, AK, tier 3, tier 2, primitive, facecheck; one random kit per match with one main weapon and rolled attachments, the same for everyone; the winner stays and plays the next one in the queue at once), raid rooms (public or private with a code, needs `RaidSim`) and private rooms that players create (`/lobby` or middle mouse, `/room`, `/join n`, `/leave`, `/top`), what you move around in the inventory during the countdown is kept for exactly this kit (buttons Save loadout, Reset and Leave at the bottom left), "Loadouts" on the matchmaking page arranges every kit in the lobby, and admins change the content of a kit there for everyone (data file `Lobby_Kits`), health left is shown after a fight, leaving before the fight starts costs no rating, full weapon inventory in the lobby that stays there (off the island you get back what you had on before, or nothing), modes FFA, TDM, duel, ranked, facecheck, gungame, build; console `lobby.check` self-check. Admins join with admin off and switch it with the Admin button on the Play page. Kits per team and per player in private rooms (several guns = a random one per spawn, armour, helmet, ammo kind, syringes, bandages); teams start together and out of sight. In build rooms everyone flies with X and takes items over F1, no other admin commands. Console `lobby.kittest` checks kits, team starts and the F1 gate |
@@ -377,6 +378,34 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - With symmetry on (build menu) these hammers also fill the symmetric boxes and lockers. What you change in a box or locker by hand
   goes into its symmetric copies when you close it; slots where a copy holds something else are left alone.
   Console `loadout.easytest` checks all of this.
+
+## Autofill (`plugins/AutoFill.cs`)
+
+Works on your own build plot and wherever you have build rights, not in a running match or raid. Only what you place yourself is
+filled, once, and only while it is empty: afterwards the content is yours to change. Bases that are loaded, restored or brought
+back with `/undo` are left alone. With symmetry on, the symmetric copies are filled too.
+
+- **Boxes:** each of the 16 kinds of the Storage Box Pack (components, guns, ammo, ...) is filled with what its name says.
+- **Low grade box:** place a small wooden box and hit it with a hammer within 5 seconds (low grade, crude oil, cloth, leather, MLRS parts).
+- **Lockers:** after placing one, the chat asks which kit it should get. Write the name of a preset within 5 seconds, for example
+  `ak2`; the line is hidden from the others. Any other line is normal chat. A preset is three rows, each a kit of
+  `/easylocker` (your own kit first, else a built-in one with the same name) or your own items. The name of a single kit fills all three rows.
+
+  | Preset | Row 1 | Row 2 | Row 3 |
+  |---|---|---|---|
+  | AK (or AK1) | ak | ak | ak |
+  | AK2 | ak | ak | benelli |
+  | AK3 | ak | ak | bolt |
+  | AK4 | ak | l96 | benelli |
+  | AK6 | m2 | benelli | ak |
+  | M16 | l96 | m16 | m16 |
+  | M16.1 | m16 | m16 | m16 |
+
+- **Menu:** `/autofill` lists all boxes and presets. Click one to add, remove, move or count items, or take over the box or locker you
+  look at; "Standard contents" brings the default back. Presets can be made, renamed, copied and deleted. Every box, every preset and
+  the whole thing has a switch, also `/autofill on|off`. Changes count only for you and are kept in `carbon/data/AutoFill.json`.
+- Skins and DLC items a player does not own are left out or replaced by the plain item.
+- Console `autofill.test` checks the contents and places, fills and removes boxes and lockers with a test player.
 
 ## Menus (`plugins/UiKit.cs`)
 

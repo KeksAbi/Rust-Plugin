@@ -911,9 +911,10 @@ namespace Oxide.Plugins
             new[] { "Food", "Food" }, new[] { "Component", "Comps" }, new[] { "Resources", "Res" }, new[] { "Other", "Other" },
         };
 
+        private static readonly string[] NoPicture = { "vehicle.chassis", "vehicle.module", "batteringram.head.repair" };     // parts the game never hands out
         private static HashSet<ItemDefinition> _offer;
         // everything that needs no purchase; water and the like have no real stack
-        private static HashSet<ItemDefinition> Offer => _offer ?? (_offer = new HashSet<ItemDefinition>(ItemManager.itemList.Where(d => !d.hidden && ForEverybody(d) && d.stackable < 100000)));
+        private static HashSet<ItemDefinition> Offer => _offer ?? (_offer = new HashSet<ItemDefinition>(ItemManager.itemList.Where(d => !d.hidden && ForEverybody(d) && d.stackable < 100000 && !d.displayName.english.StartsWith("#") && !NoPicture.Contains(d.shortname))));
 
         private static List<ItemDefinition> Offered(View v)
         {
@@ -927,7 +928,7 @@ namespace Oxide.Plugins
         // ---------- menu: pages ----------
 
         private const float GridX = 28f, SlotSize = 50f, SlotGap = 6f, SideX = 388f, SideW = 584f;
-        private const int PerPage = 30;
+        private const int PerPage = 21;
 
         private void Draw(BasePlayer player)
         {
@@ -1124,10 +1125,10 @@ namespace Oxide.Plugins
             for (int i = 0; i < PerPage && page * PerPage + i < offer.Count; i++)
             {
                 var def = offer[page * PerPage + i];
-                string cell = ui.Tap(ui.Root, SideX + i % 10 * 58.7f, 292 + i / 10 * 62, 55, 58, "autofill.ui put " + def.shortname, ui.T.Quiet, ui.T.FillHover, ui.T.FillPressed, 10);
-                ui.Item(cell, def.shortname, 9, 2, 37);
+                string cell = ui.Tap(ui.Root, SideX + i % 7 * 84, 292 + i / 7 * 63, 80, 59, "autofill.ui put " + def.shortname, ui.T.Quiet, ui.T.FillHover, ui.T.FillPressed, 10);
+                ui.Item(cell, def.shortname, 24, 2, 32);
                 string name = def.displayName.english;
-                ui.Text(cell, 1, 41, 53, 14, name.Length > 10 ? name.Substring(0, 9) + "…" : name, 9, ui.T.Muted, TextAnchor.MiddleCenter);
+                ui.Text(cell, 2, 34, 76, 24, name.Length > 21 ? name.Substring(0, 20) + "…" : name, 9, ui.T.Muted, TextAnchor.MiddleCenter);
             }
 
             ui.Primary(ui.Root, SideX, 488, 268, 34, kind != null ? "Take over the box I look at" : "Take over row " + (v.Row + 1) + " of the locker I look at", "autofill.ui take", UiKit.Build, null, 13);
