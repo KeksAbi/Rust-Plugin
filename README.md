@@ -157,6 +157,8 @@ copy (`<mapname>_<hash>.map`).
   `plugins/PublicMap.cs` (RCON `public.map <link>|off`). Nobody has to install anything: the game downloads the map while
   joining. The join command is in the clipboard. `tools/GoPublic.ps1 -Off` closes it again; so does a server restart.
   While it is closed only the owner from `users.cfg` gets in, also over Tailscale or the home network (RCON `public.test`).
+  Without a map download: RCON `public.map on`. Friends then need the map as a file in `steamapps/common/Rust/maps`, named like
+  the one in the server folder (`<map>_<number>.map`); the number belongs to the `levelurl`, so it changes with it.
 - Never tunnel the RCON port 28016.
 
 Menu choices are stored in `carbon/data/AdminChatCommands_Build.json` and survive reloads and restarts.
