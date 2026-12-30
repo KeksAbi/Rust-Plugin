@@ -120,6 +120,14 @@ Type `/help` in game for the full list, or `/help <topic>` (player, build, base,
 - Auto power: turrets, SAM sites and shotgun traps you place are full of ammo at once; destroyed or removed, their content is gone, nothing drops
   (console `trap.test`)
 - A workbench you place has every workbench upgrade in it (console `workbench.test`)
+- Build islands: the top-right HUD updates once per second while you build. Block costs include twig and upgrades;
+  upkeep is the combined daily cost of every TC. Deployables stay separate in Checklist. The raid line estimates
+  rockets and sulfur along the cheapest path to **any** TC (including externals), using the saved-base calculator.
+  An open route costs zero. An unplaced or unmapped TC does not give a raid estimate.
+- Middle mouse → Settings (or `/base settings`, `/build settings`): show or hide the HUD, counts, build cost,
+  upkeep and raid estimate per player. Preferences persist in `UiKit_Prefs`. Install the matching versions of
+  `UiKit.cs`, `BaseManager.cs` and `AdminChatCommands.cs` together. Check the `hud-build` and `build-settings`
+  snapshots with `uikit.preview` and compare against `/base checklist` after adding, upgrading and removing parts.
 - Tab "Checklist" (middle mouse, or `/base checklist`): build cost, upkeep per day, cost of all deployables, and how many of each stand on the island.
   Important ones (turrets, workbench 2 and 3, large boxes, ...) are always listed, with a red 0 when missing
 - `/raise 0.1`, `/raise -0.1`, `/raise max` (any number from 0.01): the whole base on your build island goes up or down as it stands, with everything in it. It stops where

@@ -13,7 +13,7 @@ namespace Oxide.Plugins
 {
     // The one place that knows how menus look and how they reach the client. Other plugins start with "// Requires: UiKit"
     // and draw with Ui; positions are in units of a 1280 x 720 screen, measured from the top left corner of the parent.
-    [Info("UiKit", "Alex", "1.0.0")]
+    [Info("UiKit", "Alex", "1.1.0")]
     [Description("Design tokens, components, menu window, side panels and notifications for all server menus")]
     public class UiKit : RustPlugin
     {
@@ -271,6 +271,15 @@ namespace Oxide.Plugins
                 Panel(t, on ? 20 : 2, 2, 22, 22, White, 11);
             }
 
+            // Shared by the tools and base plugins. Leave room for "Place base" on the Bases page.
+            public void BuildTabs(string selected)
+            {
+                Segments(Root, selected == "bases" ? 380 : 532, 19, 440, 34, new[] {
+                    new[] { "tools", "Tools" }, new[] { "phases", "Phases" }, new[] { "checklist", "Checklist" },
+                    new[] { "bases", "Bases" }, new[] { "settings", "Settings" }
+                }, selected, "base.ui tab");
+            }
+
             // { key, label } pairs; the command gets the key appended
             public void Segments(string parent, float x, float y, float w, float h, IList<string[]> items, string selected, string command, int size = 13)
             {
@@ -343,7 +352,11 @@ namespace Oxide.Plugins
 
         // ---------- per player ----------
 
-        public class Prefs { public bool NoMotion, NoAimStats, NoHint; }
+        public class Prefs
+        {
+            public bool NoMotion, NoAimStats, NoHint;
+            public bool NoBuildHud, NoBuildCost, NoBuildUpkeep, NoBuildRaid, NoBuildCounts;
+        }
 
         private static Dictionary<ulong, Prefs> _prefs = new Dictionary<ulong, Prefs>();
 

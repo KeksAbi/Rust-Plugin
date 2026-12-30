@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Base Manager", "Alex", "2.0.0")]
+    [Info("Base Manager", "Alex", "2.1.0")]
     [Description("Save whole bases in phases (tracked build order), load them anywhere with a preview and an animated build, raid cost calculator")]
     public class BaseManager : RustPlugin
     {
@@ -227,6 +227,7 @@ namespace Oxide.Plugins
             timer.Every(5f, KeepAlive);
             timer.Every(0.5f, ZoneTick);
             timer.Every(AutosaveEvery, Autosave);
+            timer.Every(1f, BuildHudTick);
         }
 
         private void Unload()
@@ -242,6 +243,7 @@ namespace Oxide.Plugins
             foreach (var job in _jobs.Values.ToList()) if (job.Room != 0 && !job.Closed) FinishJob(job); else { job.XRay = false; XRay(job); }
             foreach (var player in BasePlayer.activePlayerList)
             {
+                HideBuildHud(player);
                 UiKit.Hide(player, HudUi);
                 UiKit.Hide(player, MenuUi);
                 UiKit.Hide(player, BuildUi);
@@ -396,6 +398,7 @@ namespace Oxide.Plugins
 
         private void OnPlayerDisconnected(BasePlayer player, string reason)
         {
+            HideBuildHud(player);
             Job job;
             if (_jobs.TryGetValue(player.userID, out job) && job.Room == 0) { job.XRay = false; XRay(job); } // nothing stays left out; raid rooms: JobTickAll
             _previews.Remove(player.userID);
@@ -517,6 +520,7 @@ namespace Oxide.Plugins
                 case "help": Usage(player); break;
                 case "phases": OpenPhases(player); break;
                 case "checklist": OpenChecklist(player); break;
+                case "settings": OpenBuildSettings(player); break;
                 case "new": NewDraft(player); break;
                 case "name": Rename(player, SessionOf(player)?.Base, rest); break;
                 case "auto": ToggleAutosave(player); break;
@@ -587,6 +591,7 @@ namespace Oxide.Plugins
         {
             SendReply(player,
                 "<color=#ffb400>Base Manager</color>  (/base = menu)\n" +
+                "<color=#ffd966>/base settings</color>  choose what the build island HUD shows\n" +
                 "A base is made of phases. " + PhaseHelp + "\n" +
                 "<color=#ffd966>/phase</color>  menu of the phases (also a tab of the middle mouse menu)  ·  <color=#ffd966>/phase save [Name]</color>  ·  <color=#ffd966>/phase 0</color>  preview phase 0  ·  <color=#ffd966>/phase back</color>  your base again\n" +
                 "<color=#ffd966>/base new</color>  start another base  ·  <color=#ffd966>/base name Name</color>  rename  ·  <color=#ffd966>/base edit Name</color>  change a saved base (/base save or /base discard)  ·  <color=#ffd966>/base auto</color>  autosave on/off  ·  <color=#ffd966>/base scan</color>  everything on this island into the running phase\n" +
@@ -1160,6 +1165,7 @@ namespace Oxide.Plugins
         // called by the Lobby before the player leaves his build island
         private void BuildLeft(BasePlayer player)
         {
+            HideBuildHud(player);
             var job = JobOf(player);
             if (job != null && !job.Closed) { if (job.Restore) RestoreBase(player, job); else FinishJob(job); }
             BackupIsland(player, player.IsConnected ? "left the island" : "connection lost");
@@ -4504,9 +4510,6 @@ namespace Oxide.Plugins
 
         private const string PhasesPage = "phases";
 
-        private static void Tabs(UiKit.Ui ui, float x, string on) =>
-            ui.Segments(ui.Root, x, 19, 352, 34, new[] { new[] { "tools", "Tools" }, new[] { "phases", "Phases" }, new[] { "checklist", "Checklist" }, new[] { "bases", "Bases" } }, on, "base.ui tab");
-
         private void OpenPhases(BasePlayer player)
         {
             AutoTrack(player);
@@ -4525,7 +4528,7 @@ namespace Oxide.Plugins
             bool preview = job != null && job.Restore, on = s != null && s.Tracking;
             int running = b == null ? 0 : Running(b);
             ui.Header("Phases", b == null ? "No base is being recorded" : b.Name + (b.Finished ? ", finished" : ", phase " + running + (on ? " is being recorded" : " is on hold")), UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            Tabs(ui, 620, "phases");
+            ui.BuildTabs("phases");
 
             string card = ui.Card(ui.Root, 28, 76, 464, 438);
             ui.Panel(card, 20, 22, 10, 10, on ? UiKit.Pvp : UiKit.Alpha(UiKit.White, 0.3f), 5);
@@ -4635,6 +4638,298 @@ namespace Oxide.Plugins
             DrawPhasesPage(player);
         }
 
+        // ---------- build island HUD: one live model per occupied plot ----------
+
+        private const string BuildHudUi = "BaseManager.BuildCosts", BuildSettingsPage = "base.settings";
+        private static readonly string[] HudMaterials = { "wood", "stones", "metal.fragments", "metal.refined" };
+        private static readonly string[] HudLabels = { "Wood", "Stone", "Metal", "HQM" };
+
+        private class PlotHud
+        {
+            public readonly HashSet<BaseEntity> Entities = new HashSet<BaseEntity>();
+            public readonly List<BasePlayer> Viewers = new List<BasePlayer>();
+            public Tally Costs;
+            public int Cupboards, Signature, Revision, PendingRevision;
+            public float RecheckUpkeep;
+            public string Raid;
+            public System.Threading.Tasks.Task<BaseRaid.Result> Pending;
+        }
+
+        private readonly Dictionary<Vector4, PlotHud> _plotHuds = new Dictionary<Vector4, PlotHud>();
+        private readonly Dictionary<ulong, string> _hudShown = new Dictionary<ulong, string>();
+        private readonly List<BaseEntity> _hudSpawns = new List<BaseEntity>();
+        private float _hudRescan;
+
+        // Also catches copies, pastes and automatic deployables. Wait for OwnerID and parenting to settle.
+        private void OnEntitySpawned(BaseNetworkable entity)
+        {
+            if (_plotHuds.Count == 0) return;
+            var e = entity as BaseEntity;
+            if (e != null && (e is BuildingBlock || e is BaseLock || e is GrowableEntity || _deployItem.ContainsKey(e.prefabID)))
+                _hudSpawns.Add(e);
+        }
+
+        private void HideBuildHud(BasePlayer player)
+        {
+            if (_hudShown.Remove(player.userID)) UiKit.Hide(player, BuildHudUi);
+        }
+
+        private static bool HasBuildRows(UiKit.Prefs p) =>
+            !p.NoBuildCost || !p.NoBuildUpkeep || !p.NoBuildRaid || !p.NoBuildCounts;
+
+        private void IndexHudEntity(BaseEntity e)
+        {
+            if (e == null || e.IsDestroyed || e.OwnerID == 0 || !Savable(e)) return;
+            Vector3 at = e.transform.position;
+            foreach (var pair in _plotHuds)
+                if (OnPlot(at, pair.Key, pair.Key.w)) pair.Value.Entities.Add(e);
+        }
+
+        private void BuildHudTick()
+        {
+            foreach (var model in _plotHuds.Values) model.Viewers.Clear();
+            float now = Time.realtimeSinceStartup;
+            bool rescan = now >= _hudRescan;
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                if (player == null) continue;
+                PreviewState preview;
+                object plot = Lobby?.Call("BuildPlot", player);
+                if (!(plot is Vector4) || player.IsSleeping() || player.IsDead() ||
+                    JobOf(player)?.Closed == false || (_previews.TryGetValue(player.userID, out preview) && (preview.HudText != null || preview.MenuOpen || preview.Locked != null)) ||
+                    SessionOf(player)?.Selecting == true)
+                {
+                    HideBuildHud(player);
+                    continue;
+                }
+                var prefs = UiKit.PrefsOf(player);
+                if (prefs.NoBuildHud || !HasBuildRows(prefs)) { HideBuildHud(player); continue; }
+                var key = (Vector4)plot;
+                PlotHud model;
+                if (!_plotHuds.TryGetValue(key, out model))
+                {
+                    _plotHuds[key] = model = new PlotHud();
+                    rescan = true;
+                }
+                model.Viewers.Add(player);
+                if (UiKit.PageOf(player) != null) HideBuildHud(player);
+            }
+            foreach (var key in _plotHuds.Keys.ToList())
+                if (_plotHuds[key].Viewers.Count == 0) _plotHuds.Remove(key);
+            if (_plotHuds.Count == 0) { _hudSpawns.Clear(); return; }
+
+            // One shared reconciliation for missed hooks and admin moves, never a world scan per viewer.
+            if (rescan)
+            {
+                _hudRescan = now + 15f;
+                foreach (var model in _plotHuds.Values) model.Entities.Clear();
+                foreach (var n in BaseNetworkable.serverEntities) IndexHudEntity(n as BaseEntity);
+            }
+            else foreach (var e in _hudSpawns) IndexHudEntity(e);
+            _hudSpawns.Clear();
+            foreach (var pair in _plotHuds)
+            {
+                var model = pair.Value;
+                RefreshPlotHud(pair.Key, model, rescan);
+                foreach (var player in model.Viewers)
+                {
+                    if (UiKit.PageOf(player) != null) continue;
+                    var p = UiKit.PrefsOf(player);
+                    string signature = HudSignature(model, p), last;
+                    if (_hudShown.TryGetValue(player.userID, out last) && signature == last) continue;
+                    DrawBuildHud(player, p, model);
+                    _hudShown[player.userID] = signature;
+                }
+            }
+        }
+
+        private void RefreshPlotHud(Vector4 plot, PlotHud model, bool rescan)
+        {
+            model.Entities.RemoveWhere(e => e == null || e.IsDestroyed || e.net == null || e.OwnerID == 0 ||
+                !OnPlot(e.transform.position, plot, plot.w));
+            int hash = 17;
+            unchecked
+            {
+                foreach (var e in model.Entities)
+                {
+                    var block = e as BuildingBlock;
+                    hash = hash * 31 + e.net.ID.Value.GetHashCode();
+                    hash = hash * 31 + e.transform.position.GetHashCode();
+                    hash = hash * 31 + e.transform.rotation.GetHashCode();
+                    if (block != null) hash = hash * 31 + (int)block.grade;
+                }
+            }
+            if (model.Costs == null || hash != model.Signature)
+            {
+                model.Signature = hash;
+                model.Revision++;
+                model.Raid = null;
+                // Rust's cupboard cache can trail a grade change or demolition.
+                model.RecheckUpkeep = Time.realtimeSinceStartup + 3f;
+                rescan = true;
+            }
+            if (model.RecheckUpkeep > 0 && Time.realtimeSinceStartup >= model.RecheckUpkeep)
+            {
+                model.RecheckUpkeep = 0;
+                rescan = true;
+            }
+            if (rescan)
+            {
+                model.Costs = Count(model.Entities);
+                model.Cupboards = model.Entities.Count(e => e is BuildingPrivlidge);
+            }
+
+            // Only detached numbers and strings reach the worker. Discard outdated results after edits.
+            if (model.Pending != null && model.Pending.IsCompleted)
+            {
+                var task = model.Pending;
+                model.Pending = null;
+                if (task.IsFaulted) PrintWarning("Build HUD raid estimate: " + task.Exception.GetBaseException().Message);
+                if (model.PendingRevision == model.Revision)
+                    model.Raid = task.IsFaulted || task.IsCanceled ? "Unavailable" : HudRaidText(task.Result);
+            }
+            if (model.Cupboards == 0) { model.Raid = "No TC"; return; }
+            if (model.Raid != null || model.Pending != null || !model.Viewers.Any(v => !UiKit.PrefsOf(v).NoBuildRaid)) return;
+            var parts = new List<BaseRaid.Part>();
+            foreach (var e in model.Entities)
+            {
+                var block = e as BuildingBlock;
+                var rot = e.transform.rotation;
+                var soft = rot * Vector3.left;
+                parts.Add(RaidPart(e is BuildingPrivlidge ? "cupboard.tool" : e.ShortPrefabName,
+                    block == null ? -1 : (int)block.grade, e.transform.position - (Vector3)plot, rot, soft.x, soft.z));
+            }
+            model.PendingRevision = model.Revision;
+            model.Pending = System.Threading.Tasks.Task.Run(() => BaseRaid.Solve(parts, BaseRaid.Tool.Rocket));
+        }
+
+        private static string HudRaidText(BaseRaid.Result result)
+        {
+            if (!result.Ok) return result.Error == "No TC" ? "TC off foundation" : "No route";
+            int rockets;
+            if (!result.Total.TryGetValue("rocket", out rockets) || rockets == 0) return "Open route";
+            return rockets + (rockets == 1 ? " rocket" : " rockets") + "  ·  " + HudNumber(result.Sulfur) + " sulfur";
+        }
+
+        private static string HudNumber(int value) => value.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+
+        private static int HudAmount(Dictionary<string, float> values, string key)
+        {
+            float amount;
+            return values.TryGetValue(key, out amount) ? Mathf.CeilToInt(amount - 0.01f) : 0;
+        }
+
+        private static string HudSignature(PlotHud model, UiKit.Prefs p)
+        {
+            var s = new StringBuilder();
+            if (!p.NoBuildUpkeep) s.Append(model.Cupboards > 0 ? "+" : "-");
+            if (!p.NoBuildCounts) s.Append("n").Append(model.Costs.Parts).Append('/').Append(model.Cupboards);
+            foreach (string key in HudMaterials)
+            {
+                if (!p.NoBuildCost) s.Append("b").Append(HudAmount(model.Costs.Build, key));
+                if (!p.NoBuildUpkeep) s.Append("u").Append(HudAmount(model.Costs.Upkeep, key));
+            }
+            if (!p.NoBuildRaid) s.Append("r").Append(model.Raid);
+            return s.ToString();
+        }
+
+        private static void DrawBuildHud(BasePlayer player, UiKit.Prefs p, PlotHud model)
+        {
+            bool materials = !p.NoBuildCost || !p.NoBuildUpkeep;
+            const int width = 254;
+            int height = 16 + (p.NoBuildCounts ? 0 : 26) + (materials ? 114 : 0) + (p.NoBuildRaid ? 0 : 30);
+            UiKit.Panel(player, BuildHudUi, "Hud", 1f, 1f, -8, -8, width, height, false, ui =>
+            {
+                string root = ui.Root;
+                int y = 8;
+                if (!p.NoBuildCounts)
+                {
+                    ui.Icon(root, "hammer", 14, y + 3, 16, ui.T.Text);
+                    ui.Text(root, 36, y, 92, 22, "Build", 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                    ui.Text(root, 104, y, 136, 22, HudNumber(model.Costs.Parts) + " parts  ·  " + model.Cupboards +
+                        (model.Cupboards == 1 ? " TC" : " TCs"), 12, ui.T.Muted, TextAnchor.MiddleRight);
+                    y += 26;
+                }
+                if (materials)
+                {
+                    int costX = p.NoBuildUpkeep ? 164 : 86;
+                    ui.Text(root, 14, y, 78, 20, "Resource", 11, ui.T.Muted);
+                    if (!p.NoBuildCost) ui.Text(root, costX, y, 76, 20, "Build cost", 11, ui.T.Muted, TextAnchor.MiddleRight);
+                    if (!p.NoBuildUpkeep) ui.Text(root, 164, y, 76, 20, "Upkeep / 24h", 11, ui.T.Muted, TextAnchor.MiddleRight);
+                    y += 22;
+                    for (int i = 0; i < HudMaterials.Length; i++, y += 23)
+                    {
+                        string key = HudMaterials[i];
+                        ui.Item(root, key, 13, y + 2, 19);
+                        ui.Text(root, 37, y, 49, 23, HudLabels[i], 12, ui.T.Text);
+                        if (!p.NoBuildCost) ui.Text(root, costX, y, 76, 23, HudNumber(HudAmount(model.Costs.Build, key)),
+                            13, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+                        if (!p.NoBuildUpkeep) ui.Text(root, 164, y, 76, 23, model.Cupboards == 0 ? "—" :
+                            HudNumber(HudAmount(model.Costs.Upkeep, key)), 13, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+                    }
+                }
+                if (!p.NoBuildRaid)
+                {
+                    if (y > 8) ui.Panel(root, 14, y + 3, width - 28, 1, ui.T.Line);
+                    ui.Icon(root, "shield", 14, y + 10, 15, UiKit.Warn);
+                    ui.Text(root, 35, y + 6, 60, 23, "Raid to TC", 11, ui.T.Muted);
+                    ui.Text(root, 95, y + 6, 145, 23, model.Raid ?? "Calculating…", 12, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+                }
+            });
+        }
+
+        private void OpenBuildSettings(BasePlayer player)
+        {
+            HideBuildHud(player);
+            var p = UiKit.PrefsOf(player);
+            UiKit.Show(player, BuildSettingsPage, "play", ui =>
+            {
+                ui.Header("Build settings", "Saved for you on this server.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
+                ui.BuildTabs("settings");
+                var rows = new[]
+                {
+                    new { Key = "visible", Icon = "gauge", Title = "Build HUD", Note = "Show your island totals in the top right while building.", On = !p.NoBuildHud },
+                    new { Key = "counts", Icon = "layers", Title = "Parts and tool cupboards", Note = "Count building blocks and TCs across the island.", On = !p.NoBuildCounts },
+                    new { Key = "cost", Icon = "hammer", Title = "Build cost", Note = "Materials for building blocks, including twig. See Checklist for deployables.", On = !p.NoBuildCost },
+                    new { Key = "upkeep", Icon = "box", Title = "Upkeep per day", Note = "Add up 24 hours of upkeep across all tool cupboards.", On = !p.NoBuildUpkeep },
+                    new { Key = "raid", Icon = "shield", Title = "Raid to TC", Note = "Estimate rockets and sulfur for the cheapest route to any TC, including externals.", On = !p.NoBuildRaid }
+                };
+                string card = ui.Card(ui.Root, 28, 76, 944, rows.Length * 76);
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    var r = rows[i];
+                    int y = i * 76;
+                    if (i > 0) ui.Panel(card, 76, y, 844, 1, ui.T.Line);
+                    string tile = ui.Panel(card, 24, y + 20, 36, 36, ui.T.Fill, 10);
+                    ui.Icon(tile, r.Icon, 9, 9, 18, ui.T.Text);
+                    ui.Text(card, 76, y + 13, 770, 24, r.Title, 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                    ui.Text(card, 76, y + 37, 770, 22, r.Note, 13, ui.T.Muted);
+                    ui.Toggle(card, 876, y + 25, r.On, "base.ui hud " + r.Key);
+                }
+                if (!p.NoBuildHud && !HasBuildRows(p))
+                    ui.Text(ui.Root, 36, 470, 650, 32, "Select a row above to show the HUD.", 13, UiKit.Warn);
+                ui.Secondary(ui.Root, 806, 470, 166, 36, "Restore defaults", "base.ui hud reset", "rotate-ccw");
+            });
+        }
+
+        private void ChangeBuildSetting(BasePlayer player, string key)
+        {
+            if (UiKit.PageOf(player) != BuildSettingsPage) return;
+            var p = UiKit.PrefsOf(player);
+            switch (key)
+            {
+                case "visible": p.NoBuildHud = !p.NoBuildHud; break;
+                case "counts": p.NoBuildCounts = !p.NoBuildCounts; break;
+                case "cost": p.NoBuildCost = !p.NoBuildCost; break;
+                case "upkeep": p.NoBuildUpkeep = !p.NoBuildUpkeep; break;
+                case "raid": p.NoBuildRaid = !p.NoBuildRaid; break;
+                case "reset": p.NoBuildHud = p.NoBuildCounts = p.NoBuildCost = p.NoBuildUpkeep = p.NoBuildRaid = false; break;
+                default: return;
+            }
+            UiKit.SavePrefs();
+            OpenBuildSettings(player);
+        }
+
         // ---------- checklist: what stands here, what it costs, what is missing ----------
 
         private class Tally
@@ -4706,7 +5001,7 @@ namespace Oxide.Plugins
         private static void DrawChecklist(UiKit.Ui ui, Tally t, string where)
         {
             ui.Header("Checklist", where, UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            Tabs(ui, 620, "checklist");
+            ui.BuildTabs("checklist");
             string card = ui.Card(ui.Root, 28, 76, 336, 438);
             float y = 12f;
             Costs(ui, card, ref y, "Build cost", t.Parts + " parts", t.Build, 6);
@@ -4821,13 +5116,14 @@ namespace Oxide.Plugins
 
         private static void CloseMain(BasePlayer player)
         {
-            if (UiKit.PageOf(player) == BasesPage || UiKit.PageOf(player) == PhasesPage) UiKit.Close(player);
+            string page = UiKit.PageOf(player);
+            if (page == BasesPage || page == PhasesPage || page == BuildSettingsPage || page == "checklist") UiKit.Close(player);
         }
 
         private void DrawBases(UiKit.Ui ui, BasePlayer player, List<BaseSave> list, UiState state)
         {
             ui.Header("Saved bases", (list.Count == 1 ? "1 base" : list.Count + " bases") + ", costs and raid calculator", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            if (CanUse(player)) Tabs(ui, 468, "bases");
+            if (CanUse(player)) ui.BuildTabs("bases");
             var sel = list.FirstOrDefault(b => b.Name == state.Base);
             if (sel == null)
             {
@@ -5033,27 +5329,33 @@ namespace Oxide.Plugins
                 Quaternion rot;
                 Vector3 pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot);
                 string shortName = System.IO.Path.GetFileNameWithoutExtension(e.Prefab);
-                var p = new BaseRaid.Part { Short = shortName, Grade = x.Grade, X = pos.x, Y = pos.y, Z = pos.z };
-                var corners = FloorCorners(shortName);
-                if (corners != null)
-                {
-                    p.Poly = new double[corners.Length];
-                    for (int i = 0; i < corners.Length; i += 2)
-                    {
-                        Vector3 w = pos + rot * new Vector3(corners[i], 0f, corners[i + 1]);
-                        p.Poly[i] = w.x;
-                        p.Poly[i + 1] = w.z;
-                    }
-                }
-                else if (shortName.StartsWith("wall"))
-                {
-                    Vector3 a = pos + rot * new Vector3(0f, 0f, 1.5f), z = pos - rot * new Vector3(0f, 0f, 1.5f);
-                    p.Ax = a.x; p.Az = a.z; p.Bx = z.x; p.Bz = z.z;
-                    p.SoftX = e.SoftX; p.SoftZ = e.SoftZ;
-                }
-                parts.Add(p);
+                parts.Add(RaidPart(shortName, x.Grade, pos, rot, e.SoftX, e.SoftZ));
             }
             return parts;
+        }
+
+        // Saved phases and the live HUD must use identical wall and floor geometry.
+        private static BaseRaid.Part RaidPart(string shortName, int grade, Vector3 pos, Quaternion rot, float softX, float softZ)
+        {
+            var p = new BaseRaid.Part { Short = shortName, Grade = grade, X = pos.x, Y = pos.y, Z = pos.z };
+            var corners = FloorCorners(shortName);
+            if (corners != null)
+            {
+                p.Poly = new double[corners.Length];
+                for (int i = 0; i < corners.Length; i += 2)
+                {
+                    Vector3 w = pos + rot * new Vector3(corners[i], 0f, corners[i + 1]);
+                    p.Poly[i] = w.x;
+                    p.Poly[i + 1] = w.z;
+                }
+            }
+            else if (shortName.StartsWith("wall"))
+            {
+                Vector3 a = pos + rot * new Vector3(0f, 0f, 1.5f), z = pos - rot * new Vector3(0f, 0f, 1.5f);
+                p.Ax = a.x; p.Az = a.z; p.Bx = z.x; p.Bz = z.z;
+                p.SoftX = softX; p.SoftZ = softZ;
+            }
+            return p;
         }
 
         // corner x,z pairs in piece space (probed on the server)
@@ -5118,8 +5420,10 @@ namespace Oxide.Plugins
             switch (group)
             {
                 case "open": OpenMain(player, null); break;
+                case "hud": ChangeBuildSetting(player, action); break;
                 case "tab":
-                    if (action == "phases") OpenPhases(player);
+                    if (action == "settings") OpenBuildSettings(player);
+                    else if (action == "phases") OpenPhases(player);
                     else if (action == "checklist") OpenChecklist(player);
                     else if (action == "tools") AdminChatCommands?.Call("ShowMenu", player);
                     else OpenMain(player, SessionOf(player)?.Base.Name);
@@ -6185,6 +6489,12 @@ namespace Oxide.Plugins
                 if (++made % 4 == 0) { tally.Count[def.shortname] = made; AddRecipe(tally.Deploy, def, made); }
             UiKit.Show(bot, "checklist", "play", ui => DrawChecklist(ui, tally, "Everything on this build island"));
             snap("checklist");
+            var sampleHud = new PlotHud { Costs = tally, Cupboards = 2, Raid = "12 rockets  ·  16,800 sulfur" };
+            DrawBuildHud(bot, new UiKit.Prefs(), sampleHud);
+            snap("hud-build");
+            UiKit.Hide(bot, BuildHudUi);
+            OpenBuildSettings(bot);
+            snap("build-settings");
             var sample = (Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<BaseSave>>>("UiKit_SampleBases") ?? new Dictionary<ulong, List<BaseSave>>()).Values.FirstOrDefault(l => l.Any(b => b.Phases.Count > 0));
             if (sample == null) return;
             var big = sample.OrderByDescending(b => b.Phases.Count).First();

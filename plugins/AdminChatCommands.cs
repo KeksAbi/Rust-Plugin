@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.21.0")]
+    [Info("Admin Chat Commands", "Alex", "1.22.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -2328,7 +2328,7 @@ namespace Oxide.Plugins
 
         private void DrawTools(UiKit.Ui ui, BuildState state, bool tabs = false)
         {
-            if (tabs) ui.Segments(ui.Root, 620, 19, 352, 34, new[] { new[] { "tools", "Tools" }, new[] { "phases", "Phases" }, new[] { "checklist", "Checklist" }, new[] { "bases", "Bases" } }, "tools", "base.ui tab");
+            if (tabs) ui.BuildTabs("tools");
             ui.Header("Building tools", "Apply to everything you build from now on.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
             DrawGradeCard(ui, ui.Card(ui.Root, 28, 76, 464, 356), state);
             DrawSymmetryCard(ui, ui.Card(ui.Root, 508, 76, 464, 356), state);
