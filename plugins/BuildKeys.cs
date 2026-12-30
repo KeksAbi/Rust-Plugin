@@ -53,6 +53,8 @@ namespace Oxide.Plugins
             new Act("heal", "player", "Heal", "Full health, food and water.", "menu.run heal"),
             new Act("save", "plot", "Quick save", "Saves the base you stand in.", "menu.run base quicksave"),
             new Act("backup", "plot", "Backup", "Keeps a copy of your island as it is now.", "menu.run base backup"),
+            new Act("undo", "plot", "Undo", "The state of your island before, up to 8 back.", "menu.run undo"),
+            new Act("redo", "plot", "Redo", "Forward again after an undo.", "menu.run redo"),
             new Act("ground", "plot", "Clear ground", "Takes away trees and rocks around you.", "menu.run clearground"),
             new Act("noon", "weather", "Noon", "Only for you.", "sky.ui time 12"),
             new Act("night", "weather", "Night", "Only for you.", "sky.ui time 0"),

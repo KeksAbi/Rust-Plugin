@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Base Manager", "Alex", "2.3.0")]
+    [Info("Base Manager", "Alex", "2.4.0")]
     [Description("Save whole bases in phases (tracked build order), load them anywhere with a preview and an animated build, raid cost calculator")]
     public class BaseManager : RustPlugin
     {
@@ -205,6 +205,7 @@ namespace Oxide.Plugins
             _constructionMask = LayerMask.GetMask("Construction");
             _noBuildMask = Rust.Layers.Mask.Prevent_Building;
             _bases = ReadSafe<Dictionary<ulong, List<BaseSave>>>(Name) ?? new Dictionary<ulong, List<BaseSave>>();
+            _undo = ReadSafe<Dictionary<ulong, UndoList>>(UndoFile) ?? new Dictionary<ulong, UndoList>();
             _backups = ReadSafe<Dictionary<ulong, List<BaseSave>>>(BackupFile) ?? new Dictionary<ulong, List<BaseSave>>();
             _modules = ReadSafe<Dictionary<ulong, List<Module>>>(ModuleFile) ?? _modules;
             try { _photos = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, string>>(Name + "_photos"); }
@@ -234,6 +235,7 @@ namespace Oxide.Plugins
 
         private void Unload()
         {
+            WriteSafe(UndoFile, _undo);
             foreach (var id in _showTc.Keys.ToList()) EndZones(id);
             foreach (var player in BasePlayer.activePlayerList)
             {
@@ -373,6 +375,178 @@ namespace Oxide.Plugins
             }
             catch (Exception e) { PrintWarning("Backup failed: " + e); return false; }
         }
+
+        // ---------- /undo and /redo: the last eight states of the island a player builds on ----------
+
+        private const string UndoFile = "BaseManager_undo";
+        private class UndoState { public BaseSave Save; public Dictionary<int, ulong> Owners = new Dictionary<int, ulong>(); public float X, Z; public string Why, Time; }
+        private class UndoList
+        {
+            public List<UndoState> List = new List<UndoState>();                 // newest first
+            [JsonIgnore] public int At = -1;                           // this one stands here now, as long as the island looks like Look
+            [JsonIgnore] public ulong Look;
+            [JsonIgnore] public bool Cleared;                          // newer than the newest: the empty island
+        }
+        private Dictionary<ulong, UndoList> _undo = new Dictionary<ulong, UndoList>();
+
+        // everything of players on the plot, and a number that changes with any part, grade, skin or item
+        private HashSet<BaseEntity> PartsOn(Vector4 plot, out ulong look)
+        {
+            var parts = new HashSet<BaseEntity>();
+            look = 0;
+            foreach (var n in BaseNetworkable.serverEntities)
+            {
+                var e = n as BaseEntity;
+                if (e == null || e.IsDestroyed || e.OwnerID == 0 || !OnPlot(e.transform.position, plot, plot.w) || !Savable(e)) continue;
+                parts.Add(e);
+                var block = e as BuildingBlock;
+                ulong one = e.net.ID.Value * 31 + (block != null ? (ulong)block.grade * 7 + block.skinID : 0);
+                var box = InventoryOf(e);
+                if (box != null) foreach (var item in box.itemList) one = one * 31 + (ulong)(item.info.itemid + item.amount * 17 + item.position);
+                look += one * 2654435761UL;
+            }
+            return parts;
+        }
+
+        // a preview, an unfinished load or an open question: what stands there is not the base
+        private bool Unsettled(BasePlayer player, HashSet<BaseEntity> parts)
+        {
+            var s = SessionOf(player);
+            return s != null && (s.Selecting || s.Held || s.Ask != null) || Partial(player, s) ||
+                _jobs.Values.Any(j => (j.Restore || j.Fake || j.Hidden.Count > 0 || !j.Closed && j.Cursor < j.Target) && j.Live.Values.Any(parts.Contains));
+        }
+
+        // true: what stands here now can be brought back with /undo
+        private bool UndoPoint(BasePlayer player, string why)
+        {
+            var plot = RoomOf(player.userID) == 0 ? Lobby?.Call("BuildPlot", player) as Vector4? : null;
+            return plot.HasValue && UndoPoint(player, plot.Value, why);
+        }
+
+        private bool UndoPoint(BasePlayer player, Vector4 plot, string why)
+        {
+            try
+            {
+                ulong look;
+                var parts = PartsOn(plot, out look);
+                UndoList u;
+                if (!_undo.TryGetValue(player.userID, out u)) _undo[player.userID] = u = new UndoList();
+                if (u.List.RemoveAll(x => Mathf.Abs(x.X - plot.x) > 1f || Mathf.Abs(x.Z - plot.z) > 1f) > 0) { u.At = -1; u.Cleared = false; }     // another island
+                if (parts.Count == 0 || Unsettled(player, parts)) return false;
+                if (u.At >= 0 && u.Look == look) return true;
+                var s = new Session { Base = new BaseSave { Name = "undo", Quick = true }, Only = parts, Backup = true };
+                if (SavePhase(player, s, "Undo", true, true, true) != Saved.Done) return false;
+                s.Base.Phases[0].Open = false;
+                var snap = new UndoState { Save = s.Base, X = plot.x, Z = plot.z, Why = why, Time = DateTime.Now.ToString("HH:mm") };
+                foreach (var e in parts) { int id; if (s.Map.TryGetValue(e.net.ID.Value, out id)) snap.Owners[id] = e.OwnerID; }
+                if (u.At > 0) u.List.RemoveRange(0, u.At);            // built on after an undo: the newer states are history
+                u.List.Insert(0, snap);
+                if (u.List.Count > BackupsKept) u.List.RemoveRange(BackupsKept, u.List.Count - BackupsKept);
+                u.At = 0;
+                u.Look = look;
+                u.Cleared = false;
+                return true;
+            }
+            catch (Exception e) { PrintWarning("Undo point failed: " + e); return false; }
+        }
+
+        [ChatCommand("undo")]
+        private void CmdUndo(BasePlayer player, string command, string[] args) => UndoStep(player, true);
+
+        [ChatCommand("redo")]
+        private void CmdRedo(BasePlayer player, string command, string[] args) => UndoStep(player, false);
+
+        private void UndoStep(BasePlayer player, bool back)
+        {
+            if (!CanUse(player)) return;
+            var plot = RoomOf(player.userID) == 0 ? Lobby?.Call("BuildPlot", player) as Vector4? : null;
+            if (!plot.HasValue) { SendReply(player, "/undo and /redo work on your build island."); return; }
+            var s = SessionOf(player);
+            bool recorded = s != null && s.Tracking;
+            string text = UndoStep(player, plot.Value, back);
+            SendReply(player, text);
+            if (recorded || back) if (SessionOf(player) == null && !text.StartsWith("Nothing") && !text.StartsWith("Not")) ScanIsland(player);
+        }
+
+        private string UndoStep(BasePlayer player, Vector4 plot, bool back)
+        {
+            ulong look;
+            var parts = PartsOn(plot, out look);
+            if (Unsettled(player, parts)) return "Not now: end the preview, the load or the open question first.";
+            bool saved = parts.Count > 0 && (back ? UndoPoint(player, plot, "before /undo") : true);
+            UndoList u;
+            if (!_undo.TryGetValue(player.userID, out u) || u.List.Count == 0 || Mathf.Abs(u.List[0].X - plot.x) > 1f || Mathf.Abs(u.List[0].Z - plot.z) > 1f)
+                return "Nothing to " + (back ? "undo" : "redo") + " on this island yet. A state is kept every 2 minutes and before /clear.";
+            int to;
+            if (back)
+            {
+                if (!saved && parts.Any(e => IsFoundation(e as BuildingBlock))) return "Not done: what stands here now could not be saved.";
+                to = saved ? u.At + 1 : Mathf.Max(u.At, 0);
+                if (to >= u.List.Count) return "Nothing older is kept (" + u.List.Count + " of at most " + BackupsKept + " states).";
+                if (!saved) u.Cleared = to == 0;
+            }
+            else
+            {
+                if (parts.Count == 0 || u.At < 0 || u.Look != look || u.At == 0 && !u.Cleared) return "Nothing to redo.";
+                to = u.At - 1;
+            }
+            // the recording goes on with what is built now, see ScanIsland; what it has so far is saved first
+            var s = SessionOf(player);
+            if (s != null)
+            {
+                if (s.Tracking) SaveRunning(player, s);
+                _sessions.Remove(player.userID);
+            }
+            Job old;
+            if (_jobs.TryGetValue(player.userID, out old)) { old.XRay = false; old.Closed = true; _jobs.Remove(player.userID); UiKit.Hide(player, BuildUi); }
+            _quiet = true;
+            try { foreach (var e in parts) if (e != null && !e.IsDestroyed) Vanish(e); }
+            finally { _quiet = false; }
+            if (to < 0) { u.At = 0; u.Look = 0; return "Cleared again. /undo brings it back."; }
+            int missing = Rebuild(player, u.List[to]);
+            u.At = to;
+            PartsOn(plot, out look);
+            u.Look = _backedUp[player.userID] = look;
+            // power and ammo arrive a moment later, that is no change by the player
+            timer.Once(1f, () => { ulong now; if (u.At == to && player != null) { PartsOn(plot, out now); if (u.Look == look) u.Look = _backedUp[player.userID] = now; } });
+            var snap = u.List[to];
+            return "<color=#40ff40>State " + (to + 1) + " of " + u.List.Count + "</color> (" + snap.Time + ", " + snap.Why + "): " + snap.Save.Phases[0].Blocks + " parts" + (missing > 0 ? ", " + missing + " could not be built" : "") +
+                "\n" + (to + 1 < u.List.Count ? "/undo = older" : "This is the oldest") + (to > 0 || u.Cleared ? "  ·  /redo = newer" : "");
+        }
+
+        // at once and exactly where it stood; how many parts are missing
+        private int Rebuild(BasePlayer player, UndoState snap)
+        {
+            var b = snap.Save;
+            var job = new Job { Player = player, Owner = player.userID, Base = b, O = new Vector3(b.AX, b.AY, b.AZ), Yaw = b.AYaw, ByEnt = b.Ents.ToDictionary(e => e.Id), S = new Session { Base = b }, XRay = false, Team = TeamOf(player.userID), Code = UnityEngine.Random.Range(1000, 10000).ToString() };
+            _quiet = true;
+            try
+            {
+                foreach (var ev in b.Events)
+                {
+                    Ent ent;
+                    if (!job.ByEnt.TryGetValue(ev.E, out ent)) continue;
+                    try { Apply(job.St, ev); if (ev.T == 0) Spawn(job, ent, ev); }
+                    catch (Exception e) { PrintWarning("Undo: " + ent.Prefab + ": " + e.Message); }
+                }
+                Physics.SyncTransforms();
+                RegroupJob(job);
+                Reg reg;
+                ulong owner;
+                foreach (var pair in job.Live)
+                {
+                    if (pair.Value == null || pair.Value.IsDestroyed) continue;
+                    if (snap.Owners.TryGetValue(pair.Key, out owner)) pair.Value.OwnerID = owner;
+                    if (_reg.TryGetValue(pair.Value.net.ID.Value, out reg)) reg.Base = null;
+                }
+                foreach (var phase in b.Phases) ApplyWires(job, phase);
+                if (player.IsConnected) PowerJob(job);
+            }
+            finally { _quiet = false; }
+            return b.Ents.Count - job.Live.Values.Count(e => e != null && !e.IsDestroyed);
+        }
+
+        private void OnServerSave() => WriteSafe(UndoFile, _undo);
 
         // /base backup: list; /base backup now; /base backup 1: that one joins the list of bases and can be loaded
         private void BackupCommand(BasePlayer player, string arg)
@@ -1119,6 +1293,7 @@ namespace Oxide.Plugins
 
         private void Autosave()
         {
+            foreach (var player in BasePlayer.activePlayerList.ToList()) UndoPoint(player, "autosave");
             if (++_backupRound % 3 == 0) foreach (var player in BasePlayer.activePlayerList.ToList()) BackupIsland(player, Building);
             foreach (var player in BasePlayer.activePlayerList.ToList())
             {
@@ -1465,7 +1640,7 @@ namespace Oxide.Plugins
             });
         }
 
-        // AdminChatCommands' /clear buildings + /confirm wiped what was built, so the running recording (and its area) goes too
+        // AdminChatCommands' /clear wiped what was built, so the running recording (and its area) goes too
         private void OnBuildingsCleared(BasePlayer player)
         {
             if (player == null) return;
@@ -8478,6 +8653,43 @@ namespace Oxide.Plugins
                     if (saved.Phases[0].Blocks != parts || !saved.Ents.Any(e => e.Items != null && e.Items.Any(i => i.N == "wood" && i.A == 555)) || BasesOf(bot).Count != bases) problems.Add("backup: " + saved.Phases[0].Blocks + " of " + parts + " parts, items or list wrong");
                     BackupCommand(bot, "1");
                     if (BasesOf(bot).Count != bases + 1) problems.Add("backup: does not come back into the list");
+                }
+                // undo and redo on the same plot
+                {
+                    ulong look;
+                    System.Action<string, string, int> step = (what, part, blocks) =>
+                    {
+                        string said = UndoStep(bot, plot, what == "undo");
+                        int now = PartsOn(plot, out look).Count(e => e is BuildingBlock);
+                        if (!said.Contains(part) || now != blocks) problems.Add(what + ": " + now + " blocks instead of " + blocks + ", said: " + said);
+                    };
+                    _undo.Remove(TestId);
+                    if (!UndoPoint(bot, plot, "test")) problems.Add("undo: no state kept");
+                    int whole = PartsOn(plot, out look).Count(e => e is BuildingBlock), all0 = PartsOn(plot, out look).Count;
+                    step("redo", "Nothing", whole);
+                    foreach (var e in PartsOn(plot, out look)) if (!e.IsDestroyed) Vanish(e);           // like /clear
+                    step("undo", "State 1 of 1", whole);
+                    var back = PartsOn(plot, out look);
+                    if (back.Count != all0 || !back.OfType<StorageContainer>().Any(x => x.inventory.GetAmount(ItemManager.FindItemDefinition("wood").itemid, false) == 555) || back.Any(e => e.OwnerID != TestId))
+                        problems.Add("undo: " + back.Count + " things instead of " + all0 + ", or box or owner wrong");
+                    step("redo", "Cleared", 0);
+                    step("undo", "State 1 of 1", whole);
+                    var gone = PartsOn(plot, out look).OfType<BuildingBlock>().First(e => e.ShortPrefabName == "wall");
+                    gone.Kill();
+                    step("undo", "State 2 of 2", whole);
+                    step("undo", "Nothing older", whole);
+                    step("redo", "State 1 of 2", whole - 1);
+                    step("redo", "Nothing", whole - 1);
+                    step("undo", "State 2 of 2", whole);
+                    PartsOn(plot, out look).OfType<BuildingBlock>().First(e => e.ShortPrefabName == "wall").Kill();
+                    PartsOn(plot, out look).OfType<BuildingBlock>().Last(e => e.ShortPrefabName == "foundation").Kill();
+                    step("redo", "Nothing", whole - 2);
+                    step("undo", "State 2 of 2", whole);
+                    for (int i = 0; i < 9; i++) { PartsOn(plot, out look).OfType<BuildingBlock>().First(e => e.ShortPrefabName == "foundation").SetGrade((BuildingGrade.Enum)(1 + i % 4)); UndoPoint(bot, plot, "test " + i); }
+                    if (_undo[TestId].List.Count != BackupsKept) problems.Add("undo: " + _undo[TestId].List.Count + " states kept");
+                    _undo.Remove(TestId);
+                    root = PartsOn(plot, out look).OfType<BuildingBlock>().First(e => e.ShortPrefabName == "foundation");
+                    tc = PartsOn(plot, out look).OfType<BuildingPrivlidge>().First();
                 }
                 // a file cut off by a crash: the one before it is used, the broken one is kept
                 const string file = "BaseManager_filetest";

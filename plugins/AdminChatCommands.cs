@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.25.0")]
+    [Info("Admin Chat Commands", "Alex", "1.25.1")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -332,8 +332,11 @@ namespace Oxide.Plugins
                 "/clear inventory", "empty your inventory",
                 "/autoturretgun", "auto turrets get the gun in your hand, with its ammo and attachments (reset = Python)",
                 "/doors [close]", "open or close every door of the base you look at",
+                "/clear entities", "items, wrecks, crates and corpses away",
                 "/clearground", "remove everything that lies on the ground",
-                "/clear buildings [type] [radius]", "delete buildings around you, then /confirm",
+                "/clear", "delete all buildings of your island",
+                "/undo, /redo", "the last 8 states of your island",
+                "/clear buildings [type] [radius]", "delete only some, /undo works too",
                 "/clear except", "pick foundations to keep, then /clear buildings" },
             new[] { "base", "Save and load bases (Base Manager)",
                 "/base", "menu: bases, phases, costs, raid calculator",
@@ -502,10 +505,11 @@ namespace Oxide.Plugins
         private class PendingClear { public List<DecayEntity> Doomed; public int Radius; public float Until; }
         private readonly Dictionary<ulong, PendingClear> _pending = new Dictionary<ulong, PendingClear>();
 
-        private const string ClearUsage = "/clear inventory = empty your inventory\n" +
-            "/clear buildings [type] [radius in foundations, 1-300, default 80], then /confirm\n" +
+        private const string ClearUsage = "/clear inventory = empty your inventory\n/clear entities = items on the ground, wrecks and crates of bradley, helicopter and chinook, corpses\n" +
+            "/clear = delete all buildings of your build island at once, /undo brings them back\n" +
+            "/clear buildings [type] [radius in foundations, 1-300, default 80] = the same for a part. Away from the islands there is no /undo: there it asks for /confirm\n" +
             "Type: walls, floors, foundations, doors, deployables (no type = everything)\n" +
-            "/clear except = pick foundations to keep, then /clear buildings [radius] and /confirm; /clear cancel drops the pick";
+            "/clear except = pick foundations to keep, then /clear buildings [radius]; /clear cancel drops the pick";
 
         // every door, garage door, hatch and shutter of the building the player looks at, else of the one he stands in
         [ChatCommand("doors")]
@@ -562,17 +566,24 @@ namespace Oxide.Plugins
         {
             if (!IsBuffAllowed(player)) return;
             var plot = Lobby?.Call("BuildPlot", player);
-            int n = plot is Vector4 ? ClearGround((Vector4)plot, IslandReach) : ClearGround(player.transform.position, 100f);
+            bool wrecks = command == "entities";
+            int n = plot is Vector4 ? ClearGround((Vector4)plot, IslandReach, wrecks) : ClearGround(player.transform.position, 100f, wrecks);
+            if (wrecks) { SendReply(player, n == 0 ? "Nothing to clear." : n + (n == 1 ? " thing" : " things") + " removed: items, bags, wrecks, crates and corpses."); return; }
             SendReply(player, n == 0 ? "Nothing lies on the ground." : n + (n == 1 ? " item" : " items") + " removed from the ground.");
         }
 
-        private static int ClearGround(Vector3 center, float half)
+        // wrecks and their fire, the crates of a bradley, helicopter or chinook, and corpses
+        private static bool IsWreck(BaseEntity e) => e is ServerGib || e is FireBall || e is LockedByEntCrate || e is HackableLockedCrate || e is BaseCorpse;
+
+        private static int ClearGround(Vector3 center, float half, bool wrecks = false)
         {
-            var lying = BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => (e is DroppedItem || e is DroppedItemContainer) && !e.IsDestroyed &&
+            var lying = BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => (e is DroppedItem || e is DroppedItemContainer || wrecks && IsWreck(e)) && !e.IsDestroyed &&
                 Mathf.Abs(e.transform.position.x - center.x) <= half && Mathf.Abs(e.transform.position.z - center.z) <= half).ToList();
             foreach (var e in lying)
             {
                 (e as DroppedItemContainer)?.inventory?.Clear();        // a bag would drop its content
+                (e as StorageContainer)?.inventory?.Clear();
+                if (e is LootableCorpse && ((LootableCorpse)e).containers != null) foreach (var c in ((LootableCorpse)e).containers) c?.Clear();
                 e.Kill();
             }
             return lying.Count;
@@ -595,22 +606,87 @@ namespace Oxide.Plugins
             var box = GameManager.server.CreateEntity("assets/prefabs/deployable/large wood storage/box.wooden.large.prefab", at + Vector3.right * 6f);
             box.enableSaving = false;
             box.Spawn();
+            // wrecks only go with /clear entities
+            var wreck = new List<BaseEntity>();
+            foreach (var path in new[] { "assets/prefabs/npc/m2bradley/bradley_crate.prefab", "assets/prefabs/npc/m2bradley/servergibs_bradley.prefab", "assets/prefabs/npc/m2bradley/oilfireball2.prefab", "assets/prefabs/deployable/chinooklockedcrate/codelockedhackablecrate.prefab" })
+            {
+                var e = GameManager.server.CreateEntity(path, at + Vector3.right * (9f + wreck.Count));
+                if (e == null) { Puts("ground.test: no " + path); continue; }
+                e.enableSaving = false;
+                e.Spawn();
+                wreck.Add(e);
+            }
             int n = ClearGround(at, 30f);
+            bool stayed = wreck.All(e => !e.IsDestroyed);
+            int w = ClearGround(at, 30f, true);
+            bool wrecksOk = wreck.Count == 4 && stayed && w == 4 && wreck.All(e => e == null || e.IsDestroyed);
             NextTick(() =>
             {
-                bool ok = n == 2 && (near == null || near.IsDestroyed) && (bag == null || bag.IsDestroyed) && far != null && !far.IsDestroyed && box != null && !box.IsDestroyed && ClearGround(at, 30f) == 0;
-                Puts("ground.test: " + (ok ? "PASS" : "FAIL, removed " + n));
+                bool ok = wrecksOk && n == 2 && (near == null || near.IsDestroyed) && (bag == null || bag.IsDestroyed) && far != null && !far.IsDestroyed && box != null && !box.IsDestroyed && ClearGround(at, 30f) == 0;
+                Puts("ground.test: " + (ok ? "PASS" : "FAIL, removed " + n + ", wrecks " + w + " of " + wreck.Count + " " + stayed));
                 if (far != null && !far.IsDestroyed) far.Kill();
                 if (box != null && !box.IsDestroyed) box.Kill();
             });
         }
 
-        // /clear inventory at once; /clear buildings only counts, /confirm removes: building blocks plus everything attached (doors, TCs, boxes ...)
+        private Vector4? _testIsland;
+
+        // RCON: what asks and what does not, with one foundation high up
+        [ConsoleCommand("clear.test")]
+        private void CcClearTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var at = new Vector3(0f, 720f, -900f);
+            var bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", at) as BasePlayer;
+            bot.enableSaving = false;
+            bot.userID = 996;
+            bot.UserIDString = "996";
+            bot.displayName = "Clear test";
+            bot.Spawn();
+            bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);
+            var bad = new List<string>();
+            BuildingBlock block = null;
+            System.Action<string, string, bool> want = (command, words, removed) =>
+            {
+                if (block == null || block.IsDestroyed)
+                {
+                    block = GameManager.server.CreateEntity("assets/prefabs/building core/foundation/foundation.prefab", at) as BuildingBlock;
+                    block.enableSaving = false;
+                    block.grounded = true;
+                    block.Spawn();
+                    block.AttachToBuilding(BuildingManager.server.NewBuildingID());
+                }
+                CmdClear(bot, command, words.Split(new[] { ' ' }, System.StringSplitOptions.RemoveEmptyEntries));
+                if (block.IsDestroyed != removed) bad.Add((_testIsland.HasValue ? "island: " : "elsewhere: ") + command + " " + words + (removed ? " removed nothing" : " removed at once"));
+            };
+            try
+            {
+                if (!IsBuffAllowed(bot)) bad.Add("the bot may not build");
+                want("clear", "buildings 2", false);
+                CmdConfirm(bot, "confirm", new string[0]);
+                if (!block.IsDestroyed) bad.Add("/confirm removed nothing");
+                _testIsland = new Vector4(at.x, at.y, at.z, 80f);
+                want("clear", "help", false);
+                want("clear", "buildings walls", false);
+                want("clear", "", true);
+                want("clear", "buildings", true);
+            }
+            catch (System.Exception e) { bad.Add(e.ToString()); }
+            _testIsland = null;
+            _pending.Remove(996);
+            if (block != null && !block.IsDestroyed) block.Kill();
+            bot.Kill();
+            Puts("clear.test: " + (bad.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", bad.ToArray())));
+        }
+
+        // On a build island /clear removes at once, after keeping the state for /undo (BaseManager). Where that is not possible, away
+        // from the islands or during a preview, it only counts and /confirm removes. Removed are building blocks plus everything attached (doors, TCs, boxes ...)
         [ChatCommand("clear")]
         private void CmdClear(BasePlayer player, string command, string[] args)
         {
             if (!IsBuffAllowed(player)) return;
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            if (sub == "") args = new[] { sub = "buildings" };
             if (sub == "inventory" || sub == "inv")
             {
                 var inv = player.inventory;      // slots from 24 on are hidden: ammo and build material of the Lobby plugin
@@ -618,12 +694,13 @@ namespace Oxide.Plugins
                 SendReply(player, "Inventory emptied.");
                 return;
             }
+            if (sub == "entities" || sub == "entity") { CmdClearGround(player, "entities", args); return; }
             if (sub == "ground") { CmdClearGround(player, command, args); return; }
             if (sub == "except")
             {
                 _keep[player.userID] = new HashSet<BuildingBlock>();
                 SendReply(player, "Hit the foundations you want to keep with the hammer (again = deselect). " +
-                    "Then /clear buildings [radius] and /confirm delete everything else, /clear cancel aborts.");
+                    "Then /clear buildings [radius] deletes everything else, /clear cancel aborts.");
                 return;
             }
             if (sub == "cancel")
@@ -656,7 +733,7 @@ namespace Oxide.Plugins
             // Vis has a fixed collider buffer that a 240 m radius can overflow, so scan every entity by distance
             float range = radius * FoundationSize;
             Vector3 centre = player.transform.position;
-            var island = Lobby?.Call("BuildPlot", player) as Vector4?;       // on a build island only what stands there, never the neighbour's base
+            var island = _testIsland ?? Lobby?.Call("BuildPlot", player) as Vector4?;       // on a build island only what stands there, never the neighbour's base
             var doomed = new List<DecayEntity>();
             foreach (var networkable in BaseNetworkable.serverEntities)
             {
@@ -670,7 +747,8 @@ namespace Oxide.Plugins
             }
             if (doomed.Count == 0) { SendReply(player, "Nothing to remove within " + radius + " foundations."); return; }
             _pending[player.userID] = new PendingClear { Doomed = doomed, Radius = radius, Until = Time.realtimeSinceStartup + ConfirmTime };
-            SendReply(player, string.Format("{0} building parts and objects within {1} foundations ({2:0} m){3} would be removed. Type /confirm within {4:0} s.",
+            if (island.HasValue && (_testIsland.HasValue || BaseManager?.Call("UndoPoint", player, "before /clear") is true)) { CmdConfirm(player, "undo", args); return; }
+            SendReply(player, string.Format("{0} building parts and objects within {1} foundations ({2:0} m){3} would be removed. No /undo here: type /confirm within {4:0} s.",
                 doomed.Count, radius, radius * FoundationSize, keep != null ? ", without the kept foundations," : "", ConfirmTime));
         }
 
@@ -682,7 +760,7 @@ namespace Oxide.Plugins
             if (!_pending.TryGetValue(player.userID, out p) || Time.realtimeSinceStartup > p.Until)
             {
                 _pending.Remove(player.userID);
-                SendReply(player, "Nothing to confirm. First /clear buildings.");
+                SendReply(player, "Nothing to confirm. First /clear.");
                 return;
             }
             _pending.Remove(player.userID);
@@ -696,7 +774,7 @@ namespace Oxide.Plugins
                 removed++;
             }
             Interface.CallHook("OnBuildingsCleared", player);
-            SendReply(player, string.Format("Removed {0} building parts and building objects within {1} foundations ({2:0} m).", removed, p.Radius, p.Radius * FoundationSize));
+            SendReply(player, string.Format("Removed {0} building parts and building objects within {1} foundations ({2:0} m).", removed, p.Radius, p.Radius * FoundationSize) + (command == "undo" ? " <color=#40ff40>/undo brings them back.</color>" : ""));
             Puts(string.Format("{0} cleared {1} entities in {2} m", player.displayName, removed, p.Radius * FoundationSize));
         }
 
@@ -3084,6 +3162,7 @@ namespace Oxide.Plugins
                 case "spawn": CmdSpawn(player, name, args); break;
                 case "rambo": CmdRambo(player, name, args); break;
                 case "time": CmdTime(player, name, args); break;
+                case "undo": case "redo": BaseManager?.Call(name == "undo" ? "CmdUndo" : "CmdRedo", player, name, args); break;
                 case "raise": BaseManager?.Call("CmdRaise", player, name, args); break;
                 case "showtc": BaseManager?.Call("CmdShowTc", player, name, args); break;
                 case "base": BaseManager?.Call("CmdBase", player, name, args); break;

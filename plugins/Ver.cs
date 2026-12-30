@@ -11,7 +11,7 @@ using Oxide.Core.Libraries;
 
 namespace Oxide.Plugins
 {
-    [Info("Ver", "Alex", "1.0.0")]
+    [Info("Ver", "Alex", "1.1.0")]
     [Description("/ver compares the plugins of this server with GitHub, /ver update copies them from there, /ver back undoes that")]
     public class Ver : RustPlugin
     {
@@ -53,31 +53,63 @@ namespace Oxide.Plugins
         private static List<string> Missing(State state) => state.Files.Keys.Where(f => !File.Exists(Path.Combine(Folder, f))).ToList();
         private static int Differs(State state) => Old(state).Count + Missing(state).Count;
 
-        private static string Short(State state, BasePlayer player)
+        private string Short(State state, BasePlayer player)
         {
             int n = Differs(state);
             return n == 0 ? "<color=#40ff40>Plugins up to date</color> (" + state.Commit.Substring(0, 7) + ", " + state.Date + ")"
-                : "<color=#ffb040>" + n + (n == 1 ? " plugin is" : " plugins are") + " not the same as on GitHub</color> (" + state.Commit.Substring(0, 7) + ", " + state.Date + "). /ver shows which" + (player != null && IsHead(player.userID) ? ", /ver update copies them." : ".");
+                : "<color=#ffb040>" + n + (n == 1 ? " plugin is" : " plugins are") + " not the same as on GitHub</color> (" + state.Commit.Substring(0, 7) + ", " + state.Date + "). /ver shows which" + (player != null && May(player.userID) ? ", /ver update copies them." : ".");
         }
 
         [ChatCommand("ver")]
         private void CmdVer(BasePlayer player, string command, string[] args) =>
-            Run(args.Length > 0 ? args[0].ToLowerInvariant() : "", IsHead(player.userID), text => { if (player != null && player.IsConnected) SendReply(player, text); });
+            Run(args, player.userID, text => { if (player != null && player.IsConnected) SendReply(player, text); });
 
-        // RCON or server window: ver, ver update, ver back
+        // RCON or server window: the same words without the slash
         [ConsoleCommand("ver")]
         private void CcVer(ConsoleSystem.Arg arg)
         {
-            if (arg.Connection == null) Run(arg.GetString(0, "").ToLowerInvariant(), true, text => Puts(Regex.Replace(text, "<.*?>", "")));
+            if (arg.Connection == null) Run(arg.FullString.ToString().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries), 0, text => Puts(Regex.Replace(text, "<.*?>", "")));
         }
 
-        // Updating runs code from the internet on this machine: only the owner from users.cfg, not those who got admin from /admin give
+        // Updating runs code from the internet on this machine: only the owner from users.cfg (not those who got admin from
+        // /admin give) and whoever he put on the list. The list stays on the server, data/Ver_List.json: id -> name
+        private Dictionary<ulong, string> _list = new Dictionary<ulong, string>();
+
+        private void Init() => _list = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, string>>("Ver_List") ?? new Dictionary<ulong, string>();
+
+        private bool May(ulong id) => id == 0 || IsHead(id) || _list.ContainsKey(id);      // 0 = RCON
+
+        private void List(string what, string who, Action<string> say)
+        {
+            if (what == "list") { say("May update: the owner of the server" + string.Concat(_list.Values.Select(n => ", " + n).ToArray())); return; }
+            if (who == "") { say("/ver " + what + " <name or SteamID64>"); return; }
+            var found = what == "add"
+                ? BasePlayer.allPlayerList.Where(p => p != null && p.userID.IsSteamId()).GroupBy(p => (ulong)p.userID).ToDictionary(g => g.Key, g => g.First().displayName)
+                : new Dictionary<ulong, string>(_list);
+            var hits = found.Where(p => p.Key.ToString() == who || string.Equals(p.Value, who, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (hits.Count == 0) hits = found.Where(p => p.Value.IndexOf(who, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            ulong id;
+            if (hits.Count == 0 && what == "add" && ulong.TryParse(who, out id) && id.IsSteamId()) hits.Add(new KeyValuePair<ulong, string>(id, who));
+            if (hits.Count != 1) { say(hits.Count == 0 ? "Nobody found with '" + who + "'. The name of somebody who was on this server, or the SteamID64." : "More than one fits: " + string.Join(", ", hits.Select(h => h.Value).ToArray())); return; }
+            if (what == "add") _list[hits[0].Key] = hits[0].Value; else _list.Remove(hits[0].Key);
+            Interface.Oxide.DataFileSystem.WriteObject("Ver_List", _list);
+            say(hits[0].Value + (what == "add" ? " may use /ver update now." : " may not update any more."));
+        }
+
         private static bool IsHead(ulong id) => ServerUsers.Is(id, ServerUsers.UserGroup.Owner) && !(ServerUsers.Get(id).notes ?? "").StartsWith("giveadmin by");
 
-        private void Run(string what, bool head, Action<string> say)
+        private void Run(string[] args, ulong by, Action<string> say)
         {
-            if (what != "" && what != "update" && what != "back") { say("/ver = compare with GitHub, /ver update = copy the plugins from there, /ver back = undo the last update"); return; }
-            if (what != "" && !head) { say("Only the owner of the server can do that."); return; }
+            string what = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            bool head = May(by);
+            if (what == "add" || what == "remove" || what == "list")
+            {
+                if (what != "list" && by != 0 && !IsHead(by)) { say("Only the owner of the server changes the list."); return; }
+                List(what, string.Join(" ", args.Skip(1).ToArray()).Trim(), say);
+                return;
+            }
+            if (what != "" && what != "update" && what != "back") { say("/ver = compare with GitHub, /ver update = copy the plugins from there, /ver back = undo the last update, /ver list, /ver add <name>, /ver remove <name> = who may update"); return; }
+            if (what != "" && !head) { say("You are not on the list. The owner of the server can add you: /ver add <name>"); return; }
             if (_busy) { say("Already working on it, a moment ..."); return; }
             if (what == "back") { Back(say); return; }
             Ask(what == "update" ? 0f : 2f, say, state =>
@@ -174,6 +206,32 @@ namespace Oxide.Plugins
                 catch (Exception e) { PrintWarning("ver: " + e); say("That did not work, see the log of the server."); }
                 _busy = false;
             }, this, RequestMethod.GET, Headers, 30f);
+        }
+
+        // RCON: who may do what; the list is as before afterwards
+        [ConsoleCommand("ver.test")]
+        private void CcTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            const ulong friend = 76561199999999003UL, given = 76561199999999002UL;
+            var before = new Dictionary<ulong, string>(_list);
+            var bad = new List<string>();
+            string said = "";
+            Action<ulong, string, string> want = (by, words, part) => { said = ""; Run(words.Split(' '), by, t => said += t); if (!said.Contains(part)) bad.Add(words + ": " + said); };
+            try
+            {
+                ServerUsers.Set(given, ServerUsers.UserGroup.Owner, "TestGiven", "giveadmin by TestOwner", -1L);
+                want(friend, "update", "not on the list");
+                want(given, "update", "not on the list");
+                want(friend, "add " + friend, "Only the owner");
+                want(0, "add " + friend, "may use");
+                if (!May(friend)) bad.Add("friend may not after add");
+                want(friend, "add " + given, "Only the owner");
+                want(0, "remove " + friend, "not update any more");
+                if (May(friend)) bad.Add("friend still may after remove");
+            }
+            finally { ServerUsers.Remove(given); _list = before; Interface.Oxide.DataFileSystem.WriteObject("Ver_List", _list); }
+            Puts("ver.test: " + (bad.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", bad.ToArray())));
         }
 
         // RCON: the lines players see by themselves
