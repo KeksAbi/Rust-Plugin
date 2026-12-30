@@ -186,6 +186,8 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
 - Build islands (console `lobby.plottest`): each belongs to one player. Nobody else gets in, there is an invisible wall around it; your team may come in if you switch
   "Private plot" off. Leaving saves everything that stands there and empties the island, the next island brings it back (flat islands; what stands
   on a godrock island comes back only there). `/home` = back to your plot. After an update from an older version whoever built most on an island is its owner
+- You may build past the edge of your island: those parts count to it (`/undo`, `/clear`, save, leaving). Only not on somebody else's island and not within 60 m of an arena or
+  a running raid. Admins beyond 130 m past the edge build on the map itself. A raid stays limited to the raid plot. Guests of your team can build and `/undo` their own steps, only the owner uses `/clear`, `/raise` and the states of the island
 - Tab "Plot": private plot, stability off (nothing falls), TC range, isolate (you see no other island), hide yours, a copy every 5 minutes, save, load, recenter,
   height (`/height`, `/hoehe`), clear; and your own switches: noclip, god mode, cost panel, no overlays, always plan and hammer, empty the inventory
 - Cost panel (tab Plot or Settings, instead of the build HUD): cost of blocks, twig and deployables, upkeep, and a raid counter for every explosive you use, on wish in sulfur and charcoal
