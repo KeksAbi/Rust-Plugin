@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.23.0")]
+    [Info("Admin Chat Commands", "Alex", "1.24.0")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
@@ -123,7 +123,7 @@ namespace Oxide.Plugins
             SaveBuildStates();
             Interface.Oxide.DataFileSystem.WriteObject(LobbyBuffsFile, _lobbyBuffs.Where(p => BasePlayer.FindByID(p.Key) != null).ToDictionary(p => p.Key, p => p.Value));
             foreach (var boost in UnityEngine.Object.FindObjectsOfType<VehicleSpeedBoost>()) UnityEngine.Object.Destroy(boost);
-            foreach (var player in BasePlayer.activePlayerList) CloseMenu(player);
+            foreach (var player in BasePlayer.activePlayerList) { CloseMenu(player); UiKit.Hide(player, GradeBarUi); }
             _instance = null;
         }
 
@@ -223,6 +223,7 @@ namespace Oxide.Plugins
             var player = BasePlayer.FindByID(id);
             if (player == null) return;
             ApplyMode(player);
+            GradeBar(player, player.GetActiveItem());
             if (state is bool && !(bool)state)
             {
                 _godPlayers.Remove(id);
@@ -318,6 +319,7 @@ namespace Oxide.Plugins
                 "Map marker", "teleport there" },
             new[] { "build", "Build",
                 "/menu", "build menu (middle-click with hammer/plan if switched on there)",
+                "F1: bind rightarrow grade.next", "arrow keys change the grade you build in (also: bind leftarrow grade.prev, bind uparrow grade.skin)",
                 "/bgrade hammer", "on/off: hammer left click = one grade up, right click = one down, with your skins",
                 "/bgrade all 1-4|skin [force]", "your parts within 100 m to this grade, force = better ones too",
                 "/showtc", "building blocked zones as spheres, hammer on a tool cupboard: only its building stays visible",
@@ -1597,6 +1599,7 @@ namespace Oxide.Plugins
 
         private void OnActiveItemChanged(BasePlayer player, Item oldItem, Item newItem)
         {
+            GradeBar(player, newItem);
             if (newItem == null || !InfiniteAmmo(player)) return;
             RefillMagazine(newItem.GetHeldEntity() as BaseProjectile);
         }
@@ -2329,6 +2332,7 @@ namespace Oxide.Plugins
             SaveBuildStates(); // every menu change ends here, so this is the one save point
             bool tabs = BaseManager != null && (player.IsAdmin || Lobby?.Call("CanUseBases", player) is true);
             UiKit.ShowBuild(player, ToolsPage, !tabs, true, ui => DrawTools(ui, player, state));
+            GradeBar(player, player.GetActiveItem());
         }
 
         // answers go to the chat, and on top of the build menu while that covers the chat
@@ -2730,6 +2734,103 @@ namespace Oxide.Plugins
             });
         }
 
+        // ---------- grade bar: what you build in, above the hotbar while you hold plan or hammer ----------
+
+        private const string GradeBarUi = "AdminChatCommands.Grade";
+        private static readonly string[] GradeWords = { "TWIG", "WOOD", "STONE", "METAL", "HQM" };
+
+        private static bool BuildsWith(Item item) => item != null && (item.info.shortname == "building.planner" || item.info.shortname == "hammer");
+
+        private void GradeBar(BasePlayer player, Item held)
+        {
+            if (player == null || !player.IsConnected) return;
+            if (BuildsWith(held) && HasBuffs(player)) DrawGradeBar(player, StateOf(player));
+            else UiKit.Hide(player, GradeBarUi);
+        }
+
+        private void DrawGradeBar(BasePlayer player, BuildState state)
+        {
+            if (_grades.Count == 0) LoadGradeOptions();
+            var chosen = ChosenGrade(state);
+            int now = chosen == null ? 0 : (int)chosen.Grade;
+            UiKit.Panel(player, GradeBarUi, "Hud", 0.5f, 0f, 0, 88, 372, 72, false, ui =>
+            {
+                ui.Text(ui.Root, 8, 2, 200, 18, "PLACING  <color=#FF6B12>" + GradeWords[now] + "</color>", 12, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(ui.Root, 164, 2, 200, 18, "SKIN  <color=#FF6B12>" + (chosen == null || chosen.Skin == 0 ? "DEFAULT" : GradeName(chosen).ToUpperInvariant()) + "</color>", 12, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
+                // clickable while the mouse is free (inventory or chat open)
+                for (int i = 0; i < GradeWords.Length; i++) BarCell(ui, i, 0, GradeWords[i], "grade.set " + i, i == now);
+                BarCell(ui, 5, 0, "SKIN", "grade.skin", false);
+                BarCell(ui, 0, 1, "MENU", "menu.open", false);
+                BarCell(ui, 1, 1, "BUILDS", "base.ui tab bases", false);
+                BarCell(ui, 2, 1, "PHASES", "base.ui tab phases", false);
+                BarCell(ui, 3, 1, "LIST", "base.ui tab checklist", false);
+                BarCell(ui, 4, 1, "SETTINGS", "base.ui tab base.settings", false);
+                BarCell(ui, 5, 1, "SAVE", "menu.run base quicksave", false);
+            }, true);
+        }
+
+        private static void BarCell(UiKit.Ui ui, int column, int row, string text, string command, bool on)
+        {
+            float x = 6 + column * 60.4f, y = 21 + row * 24;
+            string c = on ? ui.Panel(ui.Root, x, y, 58, 22, ui.T.Accent) : ui.Tap(ui.Root, x, y, 58, 22, command, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 0);
+            ui.Text(c, 0, 0, 58, 22, text, 11, on ? UiKit.Hex("#160A02") : ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+        }
+
+        // 0 = twig, else the grade with the skin last picked for it
+        private static void SetGrade(BuildState state, int grade)
+        {
+            state.BgradeOn = grade > 0;
+            if (grade == 0) return;
+            ulong skin;
+            state.GradeType = grade;
+            state.SkinId = state.Skins.TryGetValue(grade, out skin) ? skin : 0;
+        }
+
+        private void StepGrade(BuildState state, int step) => SetGrade(state, Cycle(ChosenGrade(state) == null ? 0 : state.GradeType, step, 0, GradeWords.Length - 1));
+
+        // from a key or the bar; does nothing without plan or hammer in the hand, he would not see what changes
+        private void ChangeGradeOf(ConsoleSystem.Arg arg, System.Action<BuildState> change)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null || !BuildsWith(player.GetActiveItem())) return;
+            if (_grades.Count == 0) LoadGradeOptions();
+            change(StateOf(player));
+            if (UiKit.PageOf(player) == ToolsPage) ShowMenu(player);
+            else GradeBar(player, player.GetActiveItem());
+        }
+
+        [ConsoleCommand("grade.next")] private void ConGradeNext(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, s => StepGrade(s, 1));
+        [ConsoleCommand("grade.prev")] private void ConGradePrev(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, s => StepGrade(s, -1));
+        [ConsoleCommand("grade.set")] private void ConGradeSet(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, s => SetGrade(s, Mathf.Clamp(arg.GetInt(0, 0), 0, GradeWords.Length - 1)));
+        [ConsoleCommand("grade.skin")] private void ConGradeSkin(ConsoleSystem.Arg arg) => ChangeGradeOf(arg, StepSkin);
+
+        private void StepSkin(BuildState state)
+        {
+            var now = ChosenGrade(state);
+            if (now == null) return;
+            var skins = _skins[now.Grade];
+            state.SkinId = state.Skins[(int)now.Grade] = skins[(skins.IndexOf(now) + 1) % skins.Count].Skin;
+        }
+
+        // RCON: once around in both directions, and a picked skin is still there afterwards
+        [ConsoleCommand("grade.test")]
+        private void ConGradeTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            if (_grades.Count == 0) LoadGradeOptions();
+            var state = new BuildState { BgradeOn = false };
+            string way = "";
+            for (int i = 0; i < 5; i++) { StepGrade(state, 1); way += ChosenGrade(state) == null ? 0 : (int)ChosenGrade(state).Grade; }
+            for (int i = 0; i < 5; i++) { StepGrade(state, -1); way += ChosenGrade(state) == null ? 0 : (int)ChosenGrade(state).Grade; }
+            SetGrade(state, 2);
+            StepSkin(state);
+            ulong skin = ChosenGrade(state).Skin;
+            StepGrade(state, 1);
+            StepGrade(state, -1);
+            bool kept = ChosenGrade(state).Skin == skin && (skin != 0 || _skins[BuildingGrade.Enum.Stone].Count == 1);
+            Puts("grade.test: " + (way == "1234043210" && kept ? "PASS" : "FAIL " + way + " skin kept " + kept));
+        }
+
         // ---------- commands of the page ----------
 
         // The buttons run the chat commands, so each keeps its own checks.
@@ -2848,6 +2949,10 @@ namespace Oxide.Plugins
             var state = new BuildState();
             System.Action<string> draw = name => { UiKit.ShowBuild(bot, ToolsPage, false, true, ui => DrawTools(ui, bot, state)); snap(name); };
             draw("tools-empty");
+            DrawGradeBar(bot, new BuildState { BgradeOn = false });
+            snap("hud-grade-twig");
+            DrawGradeBar(bot, new BuildState { GradeType = 2 });
+            snap("hud-grade");
             state.BgradeOn = true;
             state.GradeType = (int)BuildingGrade.Enum.Metal;
             foreach (var option in _skins[BuildingGrade.Enum.Metal]) if (PaletteFor(option) != null) state.SkinId = option.Skin;

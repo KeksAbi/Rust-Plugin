@@ -599,6 +599,7 @@ namespace Oxide.Plugins
                 ui.Text(bar, x + w + 8f, 0f, 300f, h, key[1], 12, Board.Muted, TextAnchor.MiddleLeft, Strong);
                 x += w + 8f + Ui.Width(key[1], 12) * 0.9f + 24f;
             }
+            ui.Text(bar, BoardW - 470f, 0f, 460f, h, "Grade on the arrow keys, once in F1:  bind rightarrow grade.next  ·  bind leftarrow grade.prev", 11, Board.Muted, TextAnchor.MiddleRight);
         }
 
         // what a plugin answers in the chat while the build menu covers it
@@ -632,20 +633,21 @@ namespace Oxide.Plugins
         // ---------- side panels and HUD pieces ----------
 
         // Anchored at one point of the screen (0 0 = bottom left, 1 1 = top right), offset away from it; drawing again swaps the content only.
-        public static void Panel(BasePlayer player, string name, string layer, float ax, float ay, float dx, float dy, float w, float h, bool cursor, Action<Ui> draw)
+        public static void Panel(BasePlayer player, string name, string layer, float ax, float ay, float dx, float dy, float w, float h, bool cursor, Action<Ui> draw, bool square = false)
         {
             var s = SessionOf(player);
             var prefs = PrefsOf(player);
             string inner = name + ".in", size = w + "x" + h, shown;
             bool fresh = !s.Panels.TryGetValue(name, out shown) || shown != size;
-            var ui = new Ui(inner, Hud, !prefs.NoMotion);
+            var ui = new Ui(inner, square ? Board : Hud, !prefs.NoMotion);
+            int round = square ? 0 : Mathf.Min(18, (int)(h / 2f));
             if (fresh)
             {
                 if (cursor && shown == null) ui.Add(name + ".cursor", "Overlay", "{\"type\":\"NeedsCursor\"},{\"type\":\"RectTransform\",\"anchormin\":\"0 0\",\"anchormax\":\"0 0\",\"offsetmin\":\"0 0\",\"offsetmax\":\"0 0\"}", 0f, name + ".cursor");
                 float x0 = dx - ax * w, y0 = dy - ay * h;
-                ui.Add(name, layer, Ui.Group(ui.Motion && shown == null ? OpenTime : 0f) + Ui.Rounded(Mathf.Min(18, (int)(h / 2f)), Hud.Window, cursor) +
+                ui.Add(name, layer, Ui.Group(ui.Motion && shown == null ? OpenTime : 0f) + Ui.Rounded(round, ui.T.Window, cursor) +
                     ",{\"type\":\"RectTransform\",\"anchormin\":\"" + F(ax) + " " + F(ay) + "\",\"anchormax\":\"" + F(ax) + " " + F(ay) + "\",\"offsetmin\":\"" + F(x0) + " " + F(y0) + "\",\"offsetmax\":\"" + F(x0 + w) + " " + F(y0 + h) + "\"}", ui.Motion ? CloseTime : 0f, name);
-                ui.Outline(name, 0f, 0f, w, h, Hud.Edge, Mathf.Min(18, (int)(h / 2f)));
+                ui.Outline(name, 0f, 0f, w, h, ui.T.Edge, round);
             }
             ui.Add(inner, name, "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + Ui.Full, 0f, fresh ? null : inner);
             draw(ui);
