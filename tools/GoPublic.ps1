@@ -73,6 +73,10 @@ if (-not $online) {
 $answer = Send-Rcon "public.map $url"
 if ("$answer" -notlike "*$url*") { Write-Host "The server did not take the link: $answer" -ForegroundColor Red; exit 1 }
 }
+# Rust cannot do IPv6 ("Oops - no IPV6 support yet"), and the name leads some players there: give them the IPv4 number
+$name, $udp = $Address -split ':'
+$ip = try { [Net.Dns]::GetHostAddresses($name) | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1 } catch {}
+if ($ip) { $Address = "${ip}:$udp" }
 $join = "client.connect $Address"
 Set-Clipboard $join
 Write-Host "The server is open. Friends press F1 and enter (already in your clipboard):" -ForegroundColor Green
