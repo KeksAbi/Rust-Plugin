@@ -3190,6 +3190,13 @@ namespace Oxide.Plugins
             state.AutoParts["floor.frame"] = "floor.ladder.hatch";
             _rambo[bot.userID] = "hv";
             draw("tools");
+            state.Shape = new List<float> { 1.5f, 1.5f, 1.5f, -1.5f, -1.5f, -1.5f, -1.5f, 1.5f };
+            state.Orders = new List<int> { MirrorA, MirrorB, Quad, 2, 4 };
+            draw("tools-square");
+            state.Shape = new List<float>();
+            for (int i = 0; i < 6; i++) { state.Shape.Add(Mathf.Sin(i * Mathf.PI / 3f) * 3f); state.Shape.Add(Mathf.Cos(i * Mathf.PI / 3f) * 3f); }
+            state.Orders = new List<int> { MirrorA, MirrorB, Quad, 2, 3, 6 };
+            draw("tools-hexagon");
             // from the main menu here and back: other frame, same cursor
             UiKit.Show(bot, "switch", "play", ui => ui.Header("Main menu", "before"));
             UiKit.ShowBuild(bot, ToolsPage, false, true, ui => DrawTools(ui, bot, state));

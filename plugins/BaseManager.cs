@@ -7683,6 +7683,47 @@ namespace Oxide.Plugins
                                 check(next != null && next.OfType<BuildingBlock>().Count() == 5 && next.OfType<BuildingBlock>().Any(x => x.ShortPrefabName == "foundation") && !doubled(foot), "beside on the ground: " + (next == null ? reason : next.OfType<BuildingBlock>().Count() + " blocks"));
                             }
                     }
+                    // the way a player does it: aim, click, tool in hand, R, E, right and left click, undo
+                    {
+                        var home = put("foundation", new Vector3(0f, 900f, 70f), 0f, BuildingManager.server.NewBuildingID());
+                        room(new Vector3(12f, 900f, 70f), false);
+                        var box = all.OfType<StorageContainer>().Last();
+                        var kept = new Reg();
+                        _reg[box.net.ID.Value] = kept;          // it belongs to a base that is being recorded
+                        Action<Vector3, Vector3> look = (from, to) =>
+                        {
+                            bot.transform.position = from - bot.eyes.offset;
+                            bot.eyes.bodyRotation = Quaternion.LookRotation(to - from);
+                            Physics.SyncTransforms();
+                        };
+                        Func<BUTTON, bool> press = button => { var input = new InputState(); input.current.buttons = (int)button; return ModuleInput(bot, input); };
+                        var s = ModuleStateOf(bot);
+                        s.Capture = true;
+                        look(new Vector3(12f, 906f, 64f), new Vector3(12f, 903f, 70f));
+                        check(press(BUTTON.FIRE_PRIMARY) && ModulesOf(997).Count == 1, "click: not saved");
+                        Reg now;
+                        check(_reg.TryGetValue(box.net.ID.Value, out now) && now == kept, "click: took the box out of its base");
+                        _reg.Remove(box.net.ID.Value);
+                        var m = ModulesOf(997).FirstOrDefault();
+                        if (m != null)
+                        {
+                            UiKit.Close(bot);
+                            GiveModule(bot, m, s);
+                            var item = bot.inventory.containerBelt.itemList.FirstOrDefault(IsModuleTool);
+                            if (item != null) bot.UpdateActiveItem(item.uid);
+                            check(HeldModule(bot) == m, "tool: not found by its name");
+                            look(new Vector3(0f, 904f, 66f), home.transform.position);
+                            check(press(BUTTON.RELOAD) && s.Turn == 1, "R does not turn");
+                            check(press(BUTTON.FIRE_SECONDARY) && s.Beside && press(BUTTON.FIRE_SECONDARY) && !s.Beside, "right click does not switch");
+                            check(press(BUTTON.FIRE_PRIMARY) && s.Last != null && s.Last.OfType<BuildingBlock>().Count() == 5, "left click does not place");
+                            if (s.Last != null)
+                            {
+                                foreach (var e in s.Last) { e.enableSaving = false; all.Add(e); gone.Add(e); }
+                                UndoModule(bot, s);
+                                check(gone.All(e => e == null || e.IsDestroyed) && !home.IsDestroyed, "undo");
+                            }
+                        }
+                    }
                     // stability itself: a room whose foundation became a floor with nothing around it
                     var lost = FindSpot(square.Save, null, new Vector3(90f, 930f, 30f), 0f, false, 0, 0);
                     foreach (var e in square.Save.Ents.Where(e => ShortOf(e.Prefab) == "foundation")) lost.Swap[e.Id] = core + "floor/floor.prefab";
@@ -7701,7 +7742,7 @@ namespace Oxide.Plugins
                 for (int i = all.Count - 1; i >= 0; i--) if (all[i] != null && !all[i].IsDestroyed) Vanish(all[i]);
                 if (!bot.IsDestroyed) bot.Kill();
                 _moduleStates.Remove(997);
-                _modules.Remove(997);
+                if (_modules.Remove(997)) WriteSafe(ModuleFile, _modules);
                 if (fallen > 0) bad.Add(fallen + " parts fell down");
                 Puts("module.test: " + (bad.Count == 0 ? "PASS " + passed : "FAIL " + string.Join("; ", bad.ToArray())));
             });
