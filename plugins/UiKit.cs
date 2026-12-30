@@ -118,6 +118,12 @@ namespace Oxide.Plugins
             return Store("icon " + name, () => Convert.FromBase64String(data));
         }
 
+        private static uint PicturePng(string name)
+        {
+            string data;
+            return UiAssets.Pictures.TryGetValue(name, out data) ? Store("picture " + name, () => Convert.FromBase64String(data)) : 0;
+        }
+
         // ---------- drawing ----------
 
         public class Ui
@@ -212,6 +218,13 @@ namespace Oxide.Plugins
                 Add(Id(), mask, "{\"type\":\"UnityEngine.UI.RawImage\",\"png\":\"" + crc + "\",\"color\":\"1 1 1 1\",\"blocksRaycast\":false}" + Full);
             }
 
+            // one of tools/ui/pictures
+            public void Picture(string parent, string name, float x, float y, float w, float h, int radius)
+            {
+                uint crc = PicturePng(name);
+                if (crc != 0) Photo(parent, crc, x, y, w, h, radius);
+            }
+
             // the Steam picture of a player, the client loads it itself; until then a grey tile
             public void Avatar(string parent, ulong steamId, float x, float y, float size, int radius)
             {
@@ -223,13 +236,13 @@ namespace Oxide.Plugins
 
             // A list that scrolls when its content is higher than the view, one per page, on top of everything else. It lives beside the
             // page, not in it: while its size stays the same only the content is swapped, so an update does not jump back to the top.
-            public string Scroll(float x, float y, float w, float h, float content)
+            public string Scroll(float x, float y, float w, float h, float content, float start = 0f)      // start: how far down it opens
             {
-                ScrollNow = F(x) + " " + F(y) + " " + F(w) + " " + F(h) + " " + F(content);
+                ScrollNow = F(x) + " " + F(y) + " " + F(w) + " " + F(h) + " " + F(content) + " " + F(start);
                 bool same = ScrollNow == ScrollWas;
                 if (!same)
                     Add(ScrollBox, Window, Group(Motion && Entering ? PageTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\"}," +   // the picture catches the mouse wheel between the cards
-                        "{\"type\":\"UnityEngine.UI.ScrollView\",\"vertical\":true,\"horizontal\":false,\"movementType\":\"Clamped\",\"inertia\":true,\"decelerationRate\":0.1,\"scrollSensitivity\":30,\"contentTransform\":{\"anchormin\":\"0 1\",\"anchormax\":\"1 1\",\"pivot\":\"0.5 1\",\"offsetmin\":\"0 " + F(-content) + "\",\"offsetmax\":\"0 0\"}" +
+                        "{\"type\":\"UnityEngine.UI.ScrollView\",\"vertical\":true,\"horizontal\":false,\"movementType\":\"Clamped\",\"inertia\":true,\"decelerationRate\":0.1,\"scrollSensitivity\":30,\"contentTransform\":{\"anchormin\":\"0 1\",\"anchormax\":\"1 1\",\"pivot\":\"0.5 1\",\"offsetmin\":\"0 " + F(start - content) + "\",\"offsetmax\":\"0 " + F(start) + "\"}" +
                         (content > h ? ",\"verticalScrollbar\":{\"size\":6,\"handleColor\":\"1 1 1 0.5\",\"highlightColor\":\"1 1 1 0.7\",\"pressedColor\":\"1 1 1 0.8\",\"trackColor\":\"1 1 1 0.15\"}" : "") + "}" + Rect(x, NavH + y, w, h), 0f, ScrollBox);
                 return Add(ScrollBox + ".in", ScrollBox, "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + Full, 0f, same ? ScrollBox + ".in" : null);
             }
@@ -343,7 +356,7 @@ namespace Oxide.Plugins
 
         // ---------- per player ----------
 
-        public class Prefs { public bool NoMotion, NoAimStats, NoHint; }
+        public class Prefs { public bool NoMotion, NoAimStats, NoHint, NoCost, NoOverlay; }
 
         private static Dictionary<ulong, Prefs> _prefs = new Dictionary<ulong, Prefs>();
 
@@ -483,6 +496,12 @@ namespace Oxide.Plugins
             Send(player, ui.Json);
         }
 
+        public static bool IsShown(BasePlayer player, string name)
+        {
+            Session s;
+            return _sessions.TryGetValue(player.userID, out s) && s.Panels.ContainsKey(name);
+        }
+
         // changes single texts of an open panel, for numbers that count up
         public static void Patch(BasePlayer player, string name, Action<Ui> draw)
         {
@@ -554,6 +573,7 @@ namespace Oxide.Plugins
             Shadow(28, 40);
             Shadow(20, 24);
             foreach (var icon in UiAssets.Icons.Keys) IconPng(icon);
+            foreach (var picture in UiAssets.Pictures.Keys) PicturePng(picture);
             foreach (var player in BasePlayer.activePlayerList) Preload(player);
         }
 

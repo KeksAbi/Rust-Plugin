@@ -14,28 +14,17 @@ namespace Oxide.Plugins
     [Description("Save whole bases in phases (tracked build order), load them anywhere with a preview and an animated build, raid cost calculator")]
     public class BaseManager : RustPlugin
     {
-        // Container skin colours exist only on staging (and future builds), not on main: reach them by
-        // reflection so one plugin file compiles and runs on both server branches.
-        private static readonly System.Reflection.PropertyInfo ColourProp = typeof(BuildingBlock).GetProperty("customColour");
-        private static readonly System.Reflection.MethodInfo SetColourMethod = typeof(BuildingBlock).GetMethod("SetCustomColour", new[] { typeof(uint) });
-        private static readonly System.Reflection.MethodInfo PlayerColourMethod = typeof(BuildingBlock).GetMethod("GetShippingContainerBlockColourForPlayer");
-        private static readonly System.Reflection.MethodInfo GradeColourMethod = typeof(BuildingBlock).GetMethod("ChangeGradeAndSkin",
-            new[] { typeof(BuildingGrade.Enum), typeof(ulong), typeof(bool), typeof(bool), typeof(uint?) });
+        private static uint ColourOf(BuildingBlock block) => block.colorId;
 
-        private static uint ColourOf(BuildingBlock block) => ColourProp != null ? (uint)ColourProp.GetValue(block) : 0u;
-
-        private static void SetColour(BuildingBlock block, uint colour)
-        {
-            if (SetColourMethod != null) SetColourMethod.Invoke(block, new object[] { colour });
-        }
-
-        private static uint PlayerColour(BasePlayer player) => PlayerColourMethod != null ? (uint)PlayerColourMethod.Invoke(null, new object[] { player }) : 0u;
+        private static void SetColour(BuildingBlock block, uint colour) => block.SetColorId(colour);
 
         private static void ChangeGrade(BuildingBlock block, BuildingGrade.Enum grade, ulong skin, uint? colour)
         {
-            if (GradeColourMethod != null) GradeColourMethod.Invoke(block, new object[] { grade, skin, false, true, colour });
-            else block.ChangeGradeAndSkin(grade, skin, false, true);
+            block.playerColorIdToApply = colour ?? 0;       // the new look may come a moment later and asks for this one
+            block.ChangeGradeAndSkin(grade, skin, false, true);
+            if (colour > 0) block.SetColorId(colour.Value);
         }
+
         // ---------- tuning knobs ----------
 
         private const float AimRange = 80f;
@@ -68,7 +57,7 @@ namespace Oxide.Plugins
         private const uint ColourNew = 2, ColourPhase = 13, ColourUp = 1, ColourWarn = 11, ColourOld = 0; // palette: green, yellow, blue, red; 0 = plain grey sheet metal
         private const float MatchDistance = 0.2f;     // a world entity is the saved one when it stands this close
 
-        [PluginReference] private Plugin Lobby;
+        [PluginReference] private Plugin Lobby, AdminChatCommands;
 
         private int _groundMask;
         private int _constructionMask;
@@ -157,6 +146,15 @@ namespace Oxide.Plugins
             public List<Ent> Ents = new List<Ent>();
             public List<Ev> Events = new List<Ev>();
             public List<Phase> Phases = new List<Phase>();
+            public List<string> Tags = new List<string>();
+            public bool Public;                       // in the base browser
+            public string Author;
+            public string From;                       // a copy from the browser: "owner|name" of the original
+            public int Loads;                         // how often others loaded it
+            public string On;                         // the island it was saved on ("build_..." flat, "godrock_..."), null = somewhere else
+            public float RX, RY, RZ, RYaw;            // the anchor seen from the middle of that island
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public float PX, PY, PZ;      // before that: the middle of the island, see Init
+            public bool Empty;                        // a saved plot: its owner left an empty island, nothing comes back by itself
         }
 
         // ---------- runtime ----------
@@ -203,6 +201,19 @@ namespace Oxide.Plugins
             catch (Exception e) { PrintWarning("Could not read photos: " + e.Message); }
             if (_photos == null) _photos = new Dictionary<string, string>();
             if (_bases.Count == 0) MigrateFootprints();
+            foreach (var b in _bases.Values.SelectMany(x => x).Where(x => x.PX != 0f || x.PZ != 0f))
+            {
+                Relate(b, b.Name == AutoName ? "build_" : b.Name.Substring(b.Name.IndexOf('-') + 1), new Vector3(b.PX, b.PY, b.PZ));
+                b.PX = b.PY = b.PZ = 0f;
+            }
+        }
+
+        // remembers where on its island a base stands
+        private static void Relate(BaseSave b, string on, Vector3 center)
+        {
+            b.On = on;
+            b.RX = b.AX - center.x; b.RY = b.AY - center.y; b.RZ = b.AZ - center.z;
+            b.RYaw = b.AYaw;
         }
 
         private void OnServerInitialized()
@@ -216,6 +227,18 @@ namespace Oxide.Plugins
             timer.Every(SelectionInterval, SelectionTick);
             timer.Every(JobTick, JobTickAll);
             timer.Every(5f, KeepAlive);
+            // loaded before cupboards got their owner: nobody could build there
+            int opened = BaseNetworkable.serverEntities.OfType<BuildingPrivlidge>().ToList().Count(Authorize);
+            if (opened > 0) Puts("authorized the owner on " + opened + " tool cupboards");
+        }
+
+        // a cupboard that nobody is authorized on blocks everybody, also whoever loaded the base
+        private static bool Authorize(BuildingPrivlidge tc)
+        {
+            if (tc == null || tc.OwnerID == 0 || tc.authorizedPlayers.Count > 0) return false;
+            tc.authorizedPlayers.Add(tc.OwnerID);
+            tc.SendNetworkUpdateImmediate();
+            return true;
         }
 
         private void Unload()
@@ -363,6 +386,7 @@ namespace Oxide.Plugins
                 case "real": SetFake(player, false); break;
                 case "delete": Delete(player, a1); break;
                 case "list": ListBases(player); break;
+                case "browser": DrawBrowser(player); break;
                 case "snap": SnapBuild(player, a1); break;
                 case "tol": SetTolerance(player, a1); break;
                 case "lock": ToggleLock(player); break;
@@ -808,7 +832,9 @@ namespace Oxide.Plugins
 
         private void OnEntityKill(BaseNetworkable entity)
         {
-            if (_quiet || entity == null || entity.net == null || _sessions.Count == 0) return;
+            if (_quiet || entity == null || entity.net == null) return;
+            LetGo(entity as StabilityEntity);
+            if (_sessions.Count == 0) return;
             ulong nid = entity.net.ID.Value;
             foreach (var s in _sessions.Values)
             {
@@ -817,6 +843,117 @@ namespace Oxide.Plugins
                 s.Map.Remove(nid);
                 if (s.Tracking) s.Pending.Add(new Ev { E = id, T = 2, G = -1 });
             }
+        }
+
+        // ---------- loaded parts stand by themselves until somebody takes the base apart ----------
+
+        private static readonly Dictionary<uint, bool> _naturalGround = new Dictionary<uint, bool>();
+
+        // foundations stand on their own in the game too, everything else only because we loaded it
+        private static bool NaturalGround(StabilityEntity e)
+        {
+            bool ground;
+            if (!_naturalGround.TryGetValue(e.prefabID, out ground))
+            {
+                var prefab = GameManager.server.FindPrefab(e.PrefabName)?.GetComponent<StabilityEntity>();
+                _naturalGround[e.prefabID] = ground = prefab == null || prefab.grounded;
+            }
+            return ground;
+        }
+
+        // The first part that is removed by hand gives its building the game's normal stability. Parts that have no support
+        // although everything still stands (a door off its socket, the layers of a sandwich) keep standing.
+        private void LetGo(StabilityEntity removed)
+        {
+            if (removed == null || removed.buildingID == 0) return;
+            var building = BuildingManager.server.GetBuilding(removed.buildingID);
+            if (building == null) return;
+            var parts = building.decayEntities.OfType<StabilityEntity>().Where(e => e != null && !e.IsDestroyed).ToList();
+            var held = parts.Where(e => e.grounded && !NaturalGround(e)).ToList();
+            if (held.Count == 0) return;
+            foreach (var job in _jobs.Values) if (!job.Closed && job.Cursor < job.Target && job.Live.ContainsValue(removed)) return;     // still being built
+            bool floats = !parts.Any(NaturalGround) && !held.Any(e => Physics.OverlapSphere(e.transform.position, 0.5f, LayerMask.GetMask("Construction"))
+                .Any(c => { var other = c.gameObject.ToBaseEntity() as StabilityEntity; return other != null && other.buildingID != removed.buildingID; }));
+            foreach (var e in held)
+            {
+                e.grounded = false;
+                e.RefreshEntityLinks();
+                e.InitializeSupports();
+            }
+            // the distances to the ground first, the support is worth nothing without them
+            var loose = parts.Where(e => !e.grounded).ToList();
+            foreach (var e in loose) e.cachedDistanceFromGround = int.MaxValue;
+            for (int i = 0; i < 30; i++)
+            {
+                bool changed = false;
+                foreach (var e in loose)
+                {
+                    int d = e.DistanceFromGround();
+                    if (d != e.cachedDistanceFromGround) { e.cachedDistanceFromGround = d; changed = true; }
+                }
+                if (!changed) break;
+            }
+            StabilityEntity by;
+            foreach (var e in loose) e.cachedStability = e.SupportValue(out by);
+            if (!floats)
+                foreach (var e in held.Where(x => x.cachedStability < ConVar.Stability.collapse)) { e.grounded = true; e.cachedStability = 1f; e.cachedDistanceFromGround = 1; }
+            NextTick(() => { foreach (var e in loose) if (e != null && !e.IsDestroyed && !e.grounded) { e.UpdateStability(); e.SendNetworkUpdate(); } });
+        }
+
+        // the first saved base in the sky: one part removed = the rest stands, all foundations removed = everything falls
+        [ConsoleCommand("base.stabilitytest")]
+        private void CmdStabilityTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var b = _bases.Values.SelectMany(x => x).FirstOrDefault(x => x.Ents.Count > 20);
+            if (b == null) { Puts("stability: no saved base to test with"); return; }
+            var st = Replay(b, b.Events.Count);
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            var ids = new Dictionary<int, uint>();
+            var parts = new List<StabilityEntity>();
+            _quiet = true;
+            try
+            {
+                foreach (var ent in b.Ents)
+                {
+                    State x;
+                    if (ent.Parent >= 0 || !ent.Prefab.Contains("/building core/") || !st.TryGetValue(ent.Id, out x) || !x.Built) continue;
+                    Quaternion rot;
+                    var pos = EntWorld(new Vector3(0f, 600f, 0f), 0f, ent, byEnt, out rot);
+                    var e = GameManager.server.CreateEntity(ent.Prefab, pos, rot) as StabilityEntity;
+                    if (e == null) continue;
+                    e.enableSaving = false;
+                    e.grounded = true;
+                    e.Spawn();
+                    uint id;
+                    if (!ids.TryGetValue(ent.Group, out id)) ids[ent.Group] = id = BuildingManager.server.NewBuildingID();
+                    e.AttachToBuilding(id);
+                    parts.Add(e);
+                }
+            }
+            finally { _quiet = false; }
+            System.Func<List<StabilityEntity>> alive = () => parts.Where(e => e != null && !e.IsDestroyed).ToList();
+            int all = parts.Count, feet = parts.Count(NaturalGround);
+            timer.Once(2f, () =>
+            {
+                // one window or wall of every building
+                foreach (var group in alive().GroupBy(e => e.buildingID).ToList()) group.Where(e => e.ShortPrefabName.StartsWith("wall.window") || e.ShortPrefabName == "wall.low" || e.ShortPrefabName == "wall.doorway").FirstOrDefault()?.Kill();
+                int after = alive().Count, still = alive().Count(e => e.grounded && !NaturalGround(e));
+                timer.Once(15f, () =>
+                {
+                    int stand = alive().Count;
+                    foreach (var e in alive().Where(NaturalGround).ToList()) e.Kill();
+                    timer.Once(25f, () =>
+                    {
+                        var rest = alive();
+                        Puts("stability: " + b.Name + " with " + all + " parts, " + feet + " foundations. One part per building removed: " + after + " left, 15 s later " + stand + " (held because unsupported: " + still +
+                             "). Foundations removed: " + rest.Count + " still float " + string.Join(" ", rest.GroupBy(e => e.ShortPrefabName).Select(g => g.Key + "*" + g.Count())));
+                        Puts("stability: " + (stand >= after * 0.95f && rest.Count == 0 ? "PASS" : "FAIL"));
+                        _quiet = true;
+                        try { foreach (var e in rest) e.Kill(); } finally { _quiet = false; }
+                    });
+                });
+            });
         }
 
         // ---------- area: two corners with the hammer ----------
@@ -1373,6 +1510,8 @@ namespace Oxide.Plugins
             s.Selecting = false;
             UiKit.Hide(player, AreaUi);
             StoreAnchor(s);
+            var plot = Lobby?.Call("BuildPlot", player) as object[];
+            if (plot != null && OnPlot(s.O, (Vector3)plot[1], (float)plot[2])) Relate(b, (string)plot[0], (Vector3)plot[1]); else b.On = null;
             InvalidateCaches(b);
             SaveData();
             if (s.Only != null) return;               // the quick save has its own answer
@@ -1415,21 +1554,7 @@ namespace Oxide.Plugins
                 if (bp != null) AddCost(p.Cost, bp.ingredients);
             }
             if (world == null) return;
-            foreach (var e in world)
-            {
-                var tc = e as BuildingPrivlidge;
-                if (tc == null || tc.IsDestroyed) continue;
-                var list = new List<ItemAmount>();
-                tc.CalculateUpkeepCostAmounts(list);
-                var building = tc.GetBuilding();
-                if (list.Count == 0 && building != null)
-                {
-                    // the server's cached upkeep is still empty right after building: add it up per part
-                    float parts = tc.CalculateUpkeepCostFraction(false), doors = tc.CalculateUpkeepCostFraction(true);
-                    foreach (var d in building.decayEntities) d.CalculateUpkeepCostAmounts(list, tc.GetEntityUpkeepMultiplier(d, parts, doors));
-                }
-                AddCost(p.Upkeep, list);
-            }
+            p.Upkeep = UpkeepOf(world);
         }
 
         private static void AddCost(Dictionary<string, int> into, IEnumerable<ItemAmount> list)
@@ -1497,6 +1622,8 @@ namespace Oxide.Plugins
             // at the base (the one being recorded, or any built copy near the player): swap the phase in place;
             // away from it: the placement tool
             // raid room: always the tool, a second copy of a base (or the same base of a teammate) must never be replaced
+            var plot = raid || modeText != null ? null : Lobby?.Call("BuildPlot", player) as object[];
+            if (plot != null && b.Phases.Count == 1 && LoadOnPlot(player, b, 1, plot)) return;
             var s = SessionOf(player);
             if (!raid && s != null && s.Base == b && s.HasAnchor && Standing(s) && Dist2D(player.transform.position, s.O) <= CopyRange) { PreviewInPlace(player, s, phase); return; }
             var copy = raid ? null : FindCopy(player, b);
@@ -1511,6 +1638,7 @@ namespace Oxide.Plugins
                 PreviewInPlace(player, s, phase);
                 return;
             }
+            if (plot != null && LoadOnPlot(player, b, phaseText == null ? b.Phases.Count : phase, plot)) return;
             if (FootprintOf(player, b, phase) == null) { SendReply(player, "Phase " + phase + " of '" + b.Name + "' has no foundation."); return; }
             var item = ItemManager.CreateByName(ToolItem, 1);
             if (item == null) { SendReply(player, "Tool item '" + ToolItem + "' is missing in the game."); return; }
@@ -1988,7 +2116,9 @@ namespace Oxide.Plugins
             job.Closed = true;
             Job now;
             if (_jobs.TryGetValue(job.Owner, out now) && now == job) _jobs.Remove(job.Owner);
-            if (job.Player != null) UiKit.Hide(job.Player, BuildUi);
+            if (job.Player == null) return;
+            UiKit.Hide(job.Player, BuildUi);
+            AdminChatCommands?.Call("PowerAgain", job.Player);
         }
 
         // is the session's base standing in this world (any saved part alive)?
@@ -2178,6 +2308,7 @@ namespace Oxide.Plugins
             if (decay != null && decay.buildingID == 0) decay.AttachToBuilding(null);
             if (decay != null && decay.buildingID != 0 && ent.Group >= 0) job.S.Groups[(ulong)decay.buildingID] = ent.Group;
             if (block != null) Paint(job, block, ent.Id);
+            Authorize(e as BuildingPrivlidge);
             var crop = e as GrowableEntity;
             if (crop != null && job.Base.CropsGrown) NextTick(() => Ripen(crop));
             Authorise(e, job.Team, job.Code);
@@ -2561,10 +2692,10 @@ namespace Oxide.Plugins
             return team;
         }
 
-        // the client draws ddraw only for admins: everyone else is one for the moment his lines are sent
+        // The client draws ddraw for admins and developers (builders have that flag, it lets them fly). Everyone else is an admin for the
         private static void AsAdmin(BasePlayer player, Action draw)
         {
-            if (player.IsAdmin) { draw(); return; }
+            if (player.IsAdmin || player.IsDeveloper) { draw(); return; }
             player.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);
             player.SendNetworkUpdateImmediate();
             try { draw(); }
@@ -2944,18 +3075,17 @@ namespace Oxide.Plugins
             if (!ValidName(name)) { SendReply(player, "Name: 1-24 characters, letters, numbers, _ and - only."); return; }
             var old = FindBase(player, name);
             if (old != null && !old.Quick) { SendReply(player, "'" + old.Name + "' is a base saved in phases and stays as it is. Pick another name."); return; }
-            var b = QuickSave(player, tc, name);
+            var b = QuickSave(player, WholeBase(tc), name);
             if (b == null) return;
             var p = b.Phases[0];
             SendReply(player, "<color=#40ff40>'" + b.Name + "' saved</color>" + (old != null ? " (replaced)" : "") + ": " + p.Blocks + " parts, " + p.Deployables + " deployables, " + p.Tcs + " TC" + StoredText(b) +
                 ".\nLoad it with /base load " + b.Name + " or in the menu (/base).");
         }
 
-        // the whole base of this TC as a finished one-phase base; null = nothing changed, the old save of that name included
-        private BaseSave QuickSave(BasePlayer player, BuildingPrivlidge tc, string name)
+        // these parts as a finished one-phase base; null = nothing changed, the old save of that name included
+        private BaseSave QuickSave(BasePlayer player, HashSet<BaseEntity> parts, string name, bool floating = false)
         {
-            var parts = WholeBase(tc);
-            if (!parts.Any(e => IsFoundation(e as BuildingBlock))) { SendReply(player, "This building has no foundation, it could not be placed again."); return null; }
+            if (!floating && !parts.Any(e => IsFoundation(e as BuildingBlock))) { SendReply(player, "This building has no foundation, it could not be placed again."); return null; }
             if (_jobs.Values.Any(j => (j.Fake || j.Hidden.Count > 0 || !j.Closed && j.Cursor < j.Target) && j.Live.Values.Any(parts.Contains)))
             {
                 SendReply(player, "This base is still being built (or shows phase colors or hides its roofs). Use \"Build all\" and \"Real look\" in the build menu first.");
@@ -2963,7 +3093,7 @@ namespace Oxide.Plugins
             }
             var list = BasesOf(player);
             var old = FindBase(player, name);
-            var b = new BaseSave { Name = old != null ? old.Name : name, Quick = true, Desc = old != null ? old.Desc : "" };
+            var b = new BaseSave { Name = old != null ? old.Name : name, Quick = true, Desc = old != null ? old.Desc : "", Author = player.displayName, Tags = old != null ? old.Tags : new List<string>(), Public = old != null && old.Public, Loads = old != null ? old.Loads : 0 };
             var s = new Session { Base = b, Only = parts };
             int at = old != null ? list.IndexOf(old) : list.Count;
             if (old != null) list[at] = b; else list.Add(b);
@@ -3093,6 +3223,782 @@ namespace Oxide.Plugins
         {
             var feet = fp.Foundations.Select(p => PivotAt(snap.Point, snap.Rotation, p, snap.Height, 0)).ToList();
             return !(Lobby?.Call("BasePlaceError", player, feet) is string) && !Clash(fp, feet, snap.Rotation.eulerAngles.y, world, null);
+        }
+
+        // ---------- save window: title, tags, description, and who may see it ----------
+
+        private const string SavePage = "base-save", BrowserPage = "base-browser";
+        private const int MaxTags = 8;
+        private static readonly string[] UsualTags = { "solo", "duo", "trio", "4man", "6man", "8man", "bunker", "cheap", "starter", "boat" };
+
+        private class Draft
+        {
+            public string Edit;                       // an existing base is changed; null = the standing one becomes a new save
+            public string Title = "", Desc = "";
+            public List<string> Tags = new List<string>();
+            public bool Public;
+            public string Error;
+            public bool Picking;                      // the list of saves to override is open
+            public string Pick;                       // clicked once there
+            public int Page;
+        }
+
+        private readonly Dictionary<ulong, Draft> _drafts = new Dictionary<ulong, Draft>();
+
+        // a title may be typed as people write it; the name behind it goes into commands, so it has no spaces
+        private static string NameOf(string title)
+        {
+            string name = System.Text.RegularExpressions.Regex.Replace((title ?? "").Trim(), @"\s+", "-");
+            name = System.Text.RegularExpressions.Regex.Replace(name, "[^A-Za-z0-9_-]", "");
+            return name.Length > 24 ? name.Substring(0, 24) : name;
+        }
+
+        private static string TagOf(string text)
+        {
+            string tag = NameOf(text).ToLowerInvariant();
+            return tag.Length > 12 ? tag.Substring(0, 12) : tag;
+        }
+
+        private void OpenSave(BasePlayer player, BaseSave b)
+        {
+            _drafts[player.userID] = b == null ? new Draft() : new Draft { Edit = b.Name, Title = b.Name, Desc = b.Desc ?? "", Tags = b.Tags.ToList(), Public = b.Public };
+            DrawSave(player);
+        }
+
+        private void DrawSave(BasePlayer player)
+        {
+            Draft d;
+            if (!_drafts.TryGetValue(player.userID, out d)) return;
+            UiKit.Show(player, SavePage, "play", ui => { if (d.Picking) DrawPickPage(ui, d, Overridable(player)); else DrawSavePage(ui, d); });
+        }
+
+        // the own saves, newest first; what the server writes by itself is replaced by itself
+        private List<BaseSave> Overridable(BasePlayer player) => BasesOf(player).Where(b => b.Name != AutoName && !b.Name.StartsWith(AutoName + "-") && b.Name != MoveName && b.Name != LoadName)
+            .OrderByDescending(b => b.Phases.Count > 0 ? b.Phases[b.Phases.Count - 1].Saved : "").ToList();
+
+        private static void DrawPickPage(UiKit.Ui ui, Draft d, List<BaseSave> saves)
+        {
+            int pages = Mathf.Max(1, (saves.Count + BrowserPageSize - 1) / BrowserPageSize);
+            d.Page = Mathf.Clamp(d.Page, 0, pages - 1);
+            ui.Header("Override a save", "What stands on your island replaces the save you click. Its title stays.", "base.ui save back");
+            const float cw = 306f, ch = 116f;
+            for (int i = 0; i < BrowserPageSize && d.Page * BrowserPageSize + i < saves.Count; i++)
+            {
+                var b = saves[d.Page * BrowserPageSize + i];
+                var p = b.Phases.Count > 0 ? b.Phases[b.Phases.Count - 1] : null;
+                float x = 28 + i % 3 * (cw + 13f), y = 86 + i / 3 * (ch + 10f);
+                bool picked = b.Quick && d.Pick == b.Name;
+                string card = !b.Quick ? ui.Panel(ui.Root, x, y, cw, ch, ui.T.Quiet, 14)
+                    : picked ? ui.Tap(ui.Root, x, y, cw, ch, "base.ui save pick " + b.Name, UiKit.Alpha(UiKit.Pvp, 0.42f), UiKit.Alpha(UiKit.Pvp, 0.54f), UiKit.Alpha(UiKit.Pvp, 0.64f), 14)
+                    : ui.CardTap(ui.Root, x, y, cw, ch, "base.ui save pick " + b.Name, 14);
+                ui.Text(card, 14, 8, cw - 28, 22, b.Name, 15, b.Quick ? ui.T.Text : ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(card, 14, 29, cw - 28, 18, p == null ? "Nothing saved yet" : p.Blocks + " parts, " + p.Saved, 12, ui.T.Muted);
+                if (picked)
+                {
+                    ui.Icon(card, "triangle-alert", 14, 74, 18, ui.T.Text);
+                    ui.Text(card, 40, 70, cw - 54, 26, "Click again to override", 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                    continue;
+                }
+                if (!b.Quick) { ui.Text(card, 14, 70, cw - 28, 26, "Recorded in phases, cannot be overridden", 12, ui.T.Muted); continue; }
+                float cx = 14f;
+                foreach (var c in p.Cost.OrderByDescending(c => c.Value).Take(4))
+                {
+                    ui.Item(card, c.Key, cx, 58, 15);
+                    ui.Text(card, cx + 19, 57, 52, 18, c.Value < 10000 ? c.Value.ToString() : c.Value / 1000 + "k", 12, ui.T.Text);
+                    cx += 70f;
+                }
+                float tx = 14f;
+                foreach (var tag in b.Tags.Take(4))
+                {
+                    if (tx + UiKit.Ui.Width(tag, 11) * 0.88f + 20f > cw - 10f) break;
+                    tx += ui.Badge(card, tx, 84, tag, UiKit.Build) + 5f;
+                }
+            }
+            if (d.Error != null) ui.Text(ui.Root, 28, 472, 620, 34, d.Error, 13, UiKit.Ink(UiKit.Pvp));
+            if (pages == 1) return;
+            ui.Secondary(ui.Root, 808, 472, 40, 34, null, d.Page > 0 ? "base.ui save page " + (d.Page - 1) : null, "chevron-left");
+            ui.Text(ui.Root, 848, 472, 84, 34, d.Page + 1 + " / " + pages, 13, ui.T.Muted, TextAnchor.MiddleCenter);
+            ui.Secondary(ui.Root, 932, 472, 40, 34, null, d.Page < pages - 1 ? "base.ui save page " + (d.Page + 1) : null, "chevron-right");
+        }
+
+        private static void DrawSavePage(UiKit.Ui ui, Draft d)
+        {
+            ui.Header(d.Edit == null ? "Save build" : "Edit save", d.Edit == null ? "Everything on your island, with what is in the boxes." : "Title, tags, description and who can load it.", "base.ui open");
+            string card = ui.Card(ui.Root, 200, 76, 600, 438);
+            ui.Text(card, 24, 14, 300, 20, "Title", 13, ui.T.Muted);
+            ui.Field(card, 24, 36, 552, 34, d.Title, "base.ui save title", 24);
+            ui.Text(card, 24, 80, 300, 20, "Tags, up to " + MaxTags + ". Type one and press Enter", 13, ui.T.Muted);
+            for (int i = 0; i < MaxTags; i++)
+            {
+                float x = 24 + i % 4 * 140, y = 102 + i / 4 * 36;
+                if (i < d.Tags.Count)
+                {
+                    string chip = ui.Tap(card, x, y, 132, 30, "base.ui save untag " + d.Tags[i], UiKit.Alpha(UiKit.Build, 0.55f), UiKit.Alpha(UiKit.Build, 0.7f), UiKit.Alpha(UiKit.Build, 0.4f), 10);
+                    ui.Text(chip, 12, 0, 92, 30, d.Tags[i], 13, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                    ui.Icon(chip, "x", 110, 9, 12, ui.T.Text);
+                }
+                else if (i == d.Tags.Count) ui.Field(card, x, y, 132, 30, "", "base.ui save tag", 12);
+                else ui.Panel(card, x, y, 132, 30, ui.T.Quiet, 10);
+            }
+            float tx = 24f;
+            foreach (var tag in UsualTags.Where(t => !d.Tags.Contains(t)))
+            {
+                float w = UiKit.Ui.Width(tag, 12) + 20f;
+                if (tx + w > 576f) break;
+                ui.Secondary(card, tx, 178, w, 24, tag, d.Tags.Count < MaxTags ? "base.ui save chip " + tag : null, null, 12);
+                tx += w + 6f;
+            }
+            ui.Text(card, 24, 212, 300, 20, "Description (optional)", 13, ui.T.Muted);
+            ui.Field(card, 24, 234, 552, 34, d.Desc, "base.ui save desc", 200);
+            ui.Text(card, 24, 284, 480, 24, "Published", 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            ui.Text(card, 24, 306, 480, 20, "Everybody on this server finds it in the base browser and can load it.", 12, ui.T.Muted);
+            ui.Toggle(card, 532, 290, d.Public, "base.ui save public");
+            if (d.Error != null) ui.Text(card, 24, 344, 552, 22, d.Error, 13, UiKit.Ink(UiKit.Pvp), TextAnchor.MiddleCenter);
+            ui.Secondary(card, 24, 380, 176, 38, "Cancel", "base.ui open");
+            if (d.Edit != null) { ui.Primary(card, 212, 380, 364, 38, "Save changes", "base.ui save apply", UiKit.Build, "check"); return; }
+            ui.Secondary(card, 212, 380, 176, 38, "Override", "base.ui save override");
+            ui.Primary(card, 400, 380, 176, 38, "Create", "base.ui save create", UiKit.Build, "plus");
+        }
+
+        private static string Rest(ConsoleSystem.Arg arg, int from) => arg.Args != null && arg.Args.Length > from ? string.Join(" ", Enumerable.Range(from, arg.Args.Length - from).Select(i => arg.GetString(i))) : "";
+
+        private void SaveAction(BasePlayer player, string action, ConsoleSystem.Arg arg)
+        {
+            if (action == "open") { OpenSave(player, null); return; }
+            if (action == "edit") { var sel = FindBase(player, UiOf(player).Base); if (sel != null) OpenSave(player, sel); return; }
+            Draft d;
+            if (!_drafts.TryGetValue(player.userID, out d)) { OpenSave(player, null); return; }      // a window from before a plugin reload
+            d.Error = null;
+            switch (action)
+            {
+                // A field sends its text when somebody clicks elsewhere. Drawing the page anew right then would take away the
+                // button under the mouse, and the click on Create would be lost.
+                case "title": d.Title = NameOf(Rest(arg, 2)); return;
+                case "desc": d.Desc = Rest(arg, 2).Trim(); if (d.Desc.Length > 200) d.Desc = d.Desc.Substring(0, 200); return;
+                case "tag": case "chip":
+                    string tag = TagOf(Rest(arg, 2));
+                    if (tag.Length > 0 && d.Tags.Count < MaxTags && !d.Tags.Contains(tag)) d.Tags.Add(tag);
+                    if (action == "chip") break;
+                    timer.Once(0.4f, () => { if (player != null && player.IsConnected && UiKit.PageOf(player) == SavePage) DrawSave(player); });
+                    return;
+                case "untag": d.Tags.Remove(arg.GetString(2)); break;
+                case "public": d.Public = !d.Public; break;
+                case "create":
+                    if (StoreDraft(player, d, null)) return;
+                    break;
+                case "override":
+                    if (Overridable(player).Count == 0) d.Error = "You have no save yet. Use Create.";
+                    else { d.Picking = true; d.Pick = null; d.Page = 0; }
+                    break;
+                case "back": d.Picking = false; break;
+                case "page": d.Page = arg.GetInt(2); d.Pick = null; break;
+                case "pick":
+                    var chosen = d.Picking ? Overridable(player).FirstOrDefault(x => x.Quick && x.Name == arg.GetString(2)) : null;
+                    if (chosen == null) break;
+                    if (d.Pick != chosen.Name) { d.Pick = chosen.Name; break; }        // it is gone for good: the second click does it
+                    d.Pick = null;
+                    if (StoreDraft(player, d, chosen)) return;
+                    break;
+                case "apply":
+                    if (ApplyDraft(player, d)) return;
+                    break;
+            }
+            DrawSave(player);
+        }
+
+        // over = this save is replaced and keeps its title, null = a new one
+        private bool StoreDraft(BasePlayer player, Draft d, BaseSave over)
+        {
+            string name = over != null ? over.Name : NameOf(d.Title);
+            if (over == null && !ValidName(name)) { d.Error = "Give it a title first."; return false; }
+            if (over == null && FindBase(player, name) != null) { d.Error = "You already have a base with this title. Use Override or another title."; return false; }
+            HashSet<BaseEntity> parts;
+            var plot = Lobby?.Call("BuildPlot", player) as object[];
+            if (plot != null) parts = PlotParts((Vector3)plot[1], (float)plot[2]);
+            else
+            {
+                var tc = TcFor(player);
+                if (tc == null) { d.Error = "No base here. Stand next to its tool cupboard."; return false; }
+                parts = WholeBase(tc);
+            }
+            var b = QuickSave(player, parts, name);
+            if (b == null) { d.Error = "Nothing was saved: there is no foundation here, or a base is still being built."; return false; }
+            if (over != null)        // what was not filled in stays as it was
+            {
+                if (d.Desc == "") d.Desc = over.Desc ?? "";
+                if (d.Tags.Count == 0) d.Tags = over.Tags.ToList();
+                d.Public |= over.Public;
+            }
+            Describe(player, b, d);
+            UiOf(player).Base = b.Name;
+            OpenMain(player, b.Name);
+            UiKit.Toast(player, "'" + b.Name + "' " + (over != null ? "overridden" : "saved") + (b.Public ? " and published" : "") + ": " + b.Phases[0].Blocks + " parts.", "circle-check", UiKit.Success);
+            return true;
+        }
+
+        private bool ApplyDraft(BasePlayer player, Draft d)
+        {
+            var b = FindBase(player, d.Edit);
+            string name = NameOf(d.Title);
+            if (b == null) { d.Error = "This base is gone."; return false; }
+            if (!ValidName(name)) { d.Error = "Give it a title first."; return false; }
+            var other = FindBase(player, name);
+            if (other != null && other != b) { d.Error = "You already have a base with this title."; return false; }
+            if (d.Public && b.Phases.Count == 0) { d.Error = "Save a phase first, then publish it."; return false; }
+            if (b.Name != name) Rename(player, b, name);
+            Describe(player, b, d);
+            OpenMain(player, b.Name);
+            UiKit.Toast(player, b.Public ? "Saved, everybody can load it." : "Saved, only you can load it.", "circle-check", UiKit.Success);
+            return true;
+        }
+
+        private void Describe(BasePlayer player, BaseSave b, Draft d)
+        {
+            b.Desc = d.Desc;
+            b.Tags = d.Tags.ToList();
+            b.Public = d.Public;
+            b.Author = player.displayName;
+            SaveData();
+        }
+
+        private void Rename(BasePlayer player, BaseSave b, string name)
+        {
+            string from = player.userID + "|" + b.Name + "|", to = player.userID + "|" + name + "|";
+            foreach (var key in _photos.Keys.Where(k => k.StartsWith(from)).ToList()) { _photos[to + key.Substring(from.Length)] = _photos[key]; _photos.Remove(key); }
+            foreach (var key in _images.Keys.Where(k => k.Contains(from)).ToList()) _images.Remove(key);
+            SavePhotos();
+            InvalidateCaches(b);
+            b.Name = name;
+            Unlock(PreviewOf(player));
+        }
+
+        // ---------- base browser: what others published ----------
+
+        private class Browse
+        {
+            public string Query = "", Tag;
+            public int Page;
+        }
+
+        private class Shared
+        {
+            public ulong Owner;
+            public BaseSave Base;
+        }
+
+        private readonly Dictionary<ulong, Browse> _browse = new Dictionary<ulong, Browse>();
+        private const int BrowserPageSize = 9;
+
+        private List<Shared> Published() => _bases.SelectMany(p => p.Value.Where(b => b.Public && b.Phases.Count > 0).Select(b => new Shared { Owner = p.Key, Base = b }))
+            .OrderByDescending(x => x.Base.Loads).ThenByDescending(x => x.Base.Phases[x.Base.Phases.Count - 1].Saved).ToList();
+
+        // every word has to be in the title or in a tag
+        private static bool Matches(BaseSave b, string query, string tag)
+        {
+            if (tag != null && !b.Tags.Contains(tag)) return false;
+            foreach (var word in (query ?? "").ToLowerInvariant().Split(new[] { ' ', ',', '#' }, StringSplitOptions.RemoveEmptyEntries))
+                if (!b.Name.ToLowerInvariant().Contains(word) && !b.Tags.Any(t => t.Contains(word))) return false;
+            return true;
+        }
+
+        private void DrawBrowser(BasePlayer player)
+        {
+            Browse s;
+            if (!_browse.TryGetValue(player.userID, out s)) _browse[player.userID] = s = new Browse();
+            UiKit.Show(player, BrowserPage, "play", ui => DrawBrowserPage(ui, Published(), s, player.userID));
+        }
+
+        private void DrawBrowserPage(UiKit.Ui ui, List<Shared> all, Browse s, ulong viewer)
+        {
+            var found = all.Where(x => Matches(x.Base, s.Query, s.Tag)).ToList();
+            ui.Header("Base browser", all.Count + (all.Count == 1 ? " published base" : " published bases") + (found.Count != all.Count ? ", " + found.Count + " found" : ""), "base.ui open");
+            ui.Field(ui.Root, 612, 18, 320, 36, s.Query, "base.ui browse find", 40);
+            ui.Text(ui.Root, 440, 18, 160, 36, "Search title or tag", 13, ui.T.Muted, TextAnchor.MiddleRight);
+            ui.Secondary(ui.Root, 936, 18, 36, 36, null, "base.ui browse reset", "x", 13);
+
+            // the tags people really use, most used first
+            float x0 = 28f;
+            foreach (var tag in all.SelectMany(x => x.Base.Tags).GroupBy(t => t).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key))
+            {
+                float w = UiKit.Ui.Width(tag, 12) + 24f;
+                if (x0 + w > 972f) break;
+                if (tag == s.Tag) ui.Primary(ui.Root, x0, 72, w, 26, tag, "base.ui browse tag " + tag, UiKit.Build, null, 12);
+                else ui.Secondary(ui.Root, x0, 72, w, 26, tag, "base.ui browse tag " + tag, null, 12);
+                x0 += w + 6f;
+            }
+
+            int pages = Mathf.Max(1, (found.Count + BrowserPageSize - 1) / BrowserPageSize);
+            s.Page = Mathf.Clamp(s.Page, 0, pages - 1);
+            if (found.Count == 0)
+            {
+                string empty = ui.Card(ui.Root, 28, 110, 944, 366);
+                ui.Icon(empty, "search", 455, 110, 34, ui.T.Faint);
+                ui.Text(empty, 0, 160, 944, 30, all.Count == 0 ? "Nobody has published a base yet" : "Nothing found", 20, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
+                ui.Text(empty, 0, 194, 944, 24, all.Count == 0 ? "Save a build and switch on Published, then it shows up here." : "Try another word or another tag.", 13, ui.T.Muted, TextAnchor.MiddleCenter);
+            }
+            const float cw = 306f, ch = 116f;
+            for (int i = 0; i < BrowserPageSize && s.Page * BrowserPageSize + i < found.Count; i++)
+            {
+                var hit = found[s.Page * BrowserPageSize + i];
+                var b = hit.Base;
+                var p = b.Phases[b.Phases.Count - 1];
+                string box = ui.Box(ui.Root, 28 + i % 3 * (cw + 13f), 110 + i / 3 * (ch + 10f), cw, ch, ui.Step(i / 3));
+                string card = ui.Card(box, 0, 0, cw, ch, 14);
+                ui.Text(card, 14, 8, 196, 22, b.Name, 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(card, 14, 28, 196, 18, "by " + UiKit.Plain(b.Author ?? "somebody") + ", " + p.Blocks + " parts", 12, ui.T.Muted);
+                ui.Text(card, 14, 46, 278, 18, b.Desc.Length > 46 ? UiKit.Plain(b.Desc.Substring(0, 45)) + "…" : UiKit.Plain(b.Desc), 12, ui.T.Muted);
+                float cx = 14f;
+                foreach (var c in p.Cost.OrderByDescending(c => c.Value).Take(4))
+                {
+                    ui.Item(card, c.Key, cx, 67, 15);
+                    ui.Text(card, cx + 19, 66, 52, 18, c.Value < 10000 ? c.Value.ToString() : c.Value / 1000 + "k", 12, ui.T.Text);
+                    cx += 70f;
+                }
+                float tx = 14f;
+                foreach (var tag in b.Tags.Take(4))
+                {
+                    if (tx + UiKit.Ui.Width(tag, 11) * 0.88f + 20f > cw - 10f) break;
+                    tx += ui.Badge(card, tx, 88, tag, UiKit.Build) + 5f;
+                }
+                ui.Primary(card, cw - 86, 12, 74, 30, "Load", "base.ui browse load " + hit.Owner + " " + b.Name, UiKit.Build, null, 13);
+            }
+            if (pages < 2) return;
+            ui.Secondary(ui.Root, 420, 488, 32, 30, null, s.Page > 0 ? "base.ui browse prev" : null, "chevron-left", 13);
+            ui.Text(ui.Root, 452, 488, 96, 30, s.Page + 1 + " / " + pages, 13, ui.T.Muted, TextAnchor.MiddleCenter);
+            ui.Secondary(ui.Root, 548, 488, 32, 30, null, s.Page < pages - 1 ? "base.ui browse next" : null, "chevron-right", 13);
+        }
+
+        private void BrowseAction(BasePlayer player, string action, ConsoleSystem.Arg arg)
+        {
+            Browse s;
+            if (!_browse.TryGetValue(player.userID, out s)) _browse[player.userID] = s = new Browse();
+            switch (action)
+            {
+                case "find": s.Query = Rest(arg, 2).Trim(); s.Page = 0; break;
+                case "tag": s.Tag = s.Tag == arg.GetString(2) ? null : arg.GetString(2); s.Page = 0; break;
+                case "reset": s.Query = ""; s.Tag = null; s.Page = 0; break;
+                case "prev": s.Page--; break;
+                case "next": s.Page++; break;
+                case "load":
+                    ulong owner;
+                    if (!ulong.TryParse(arg.GetString(2), out owner)) return;
+                    var hit = Published().FirstOrDefault(x => x.Owner == owner && x.Base.Name == arg.GetString(3));
+                    if (hit == null) { UiKit.Toast(player, "This base is not published any more.", "triangle-alert", UiKit.Warn); break; }
+                    LoadShared(player, hit);
+                    return;
+            }
+            DrawBrowser(player);
+        }
+
+        private void LoadShared(BasePlayer player, Shared hit)
+        {
+            if (hit.Owner != player.userID)
+            {
+                if (!player.blueprints.steamInventory.IsLoaded) { UiKit.Toast(player, "Steam has not sent your inventory yet, try again in a moment.", "info", UiKit.Warn); return; }
+                hit.Base.Loads++;
+            }
+            var b = hit.Owner == player.userID ? hit.Base : CopyFor(player, hit);
+            UiOf(player).Base = b.Name;
+            Load(player, b.Name, "final", null);
+        }
+
+        // Your own copy: the original may be changed or deleted by its author. Skins and DLC items you do not own on Steam
+        // become the normal ones, the game's rules allow nothing else.
+        private BaseSave CopyFor(BasePlayer player, Shared hit)
+        {
+            string from = hit.Owner + "|" + hit.Base.Name;
+            var copy = JsonConvert.DeserializeObject<BaseSave>(JsonConvert.SerializeObject(hit.Base));
+            var list = BasesOf(player);
+            var old = list.FirstOrDefault(b => b.From == from);
+            copy.From = from;
+            copy.Public = copy.HasAnchor = copy.HasArea = false;
+            copy.Finished = true;
+            copy.Loads = 0;
+            copy.Name = old != null ? old.Name : hit.Base.Name;
+            for (int n = 2; old == null && FindBase(player, copy.Name) != null; n++) copy.Name = (hit.Base.Name.Length > 20 ? hit.Base.Name.Substring(0, 20) : hit.Base.Name) + "-" + n;
+            OwnOnly(copy, id => OwnsSkin(player, id), def => def.steamDlc == null || def.steamDlc.HasLicense(player));
+            if (old != null) { Forget(player, old); InvalidateCaches(old); Unlock(PreviewOf(player)); list[list.IndexOf(old)] = copy; }
+            else list.Add(copy);
+            SaveData();
+            return copy;
+        }
+
+        // parts and items carry the workshop number of a skin, what somebody owns is a Steam item with another number
+        private static Dictionary<ulong, int> _steamItem;
+
+        private static Dictionary<ulong, int> SteamItems()
+        {
+            if (_steamItem != null) return _steamItem;
+            var map = new Dictionary<ulong, int>();
+            bool complete = false;
+            foreach (var def in ItemManager.itemList)
+            {
+                foreach (var s in def.skins) map[(ulong)s.id] = s.id;
+                if (def.skins2 == null) continue;       // Steam sends this list a while after the start
+                foreach (var s in def.skins2) if (s.WorkshopDownload != 0) { map[s.WorkshopDownload] = s.DefinitionId; complete = true; }
+            }
+            if (complete) _steamItem = map;
+            return map;
+        }
+
+        // the same check as in Skins; what cannot be looked up counts as not owned
+        private static bool OwnsSkin(BasePlayer player, ulong skin)
+        {
+            int id;
+            if (!SteamItems().TryGetValue(skin, out id))
+            {
+                if (skin > int.MaxValue) return false;
+                id = (int)skin;
+            }
+            var steam = player.blueprints.steamInventory;
+            return player.AllSkinsUnlocked ? steam.Items != null && steam.Items.Any(i => i.DefinitionId == id) : player.blueprints.CheckSkinOwnership(id, player);
+        }
+
+        private void OwnOnly(BaseSave b, Func<ulong, bool> owns, Func<ItemDefinition, bool> licensed)
+        {
+            var known = new Dictionary<ulong, bool>();
+            Func<ulong, ulong> skin = id =>
+            {
+                bool ok;
+                if (id == 0) return 0;
+                if (!known.TryGetValue(id, out ok)) known[id] = ok = owns(id);
+                return ok ? id : 0;
+            };
+            var gone = new HashSet<int>();
+            foreach (var e in b.Ents)
+            {
+                e.Skin = skin(e.Skin);
+                ItemDefinition def;
+                if (_deployItem.TryGetValue(StringPool.Get(e.Prefab), out def))
+                {
+                    // a door that is a skin of its own becomes the door it replaces
+                    if (def.isRedirectOf != null && (def.steamItem != null && skin((ulong)def.steamItem.id) == 0 || !licensed(def))) e.Prefab = DeployPrefab(def.isRedirectOf.shortname) ?? e.Prefab;
+                    else if (def.isRedirectOf == null && !licensed(def)) gone.Add(e.Id);
+                }
+                if (e.Items != null) OwnItems(e.Items, skin, licensed);
+            }
+            foreach (var e in b.Ents) if (e.Parent >= 0 && gone.Contains(e.Parent)) gone.Add(e.Id);
+            foreach (var ev in b.Events) ev.S = skin(ev.S);
+            if (gone.Count == 0) return;
+            var before = new int[b.Events.Count + 1];
+            var kept = new List<Ev>();
+            for (int i = 0; i < b.Events.Count; i++)
+            {
+                before[i] = kept.Count;
+                if (!gone.Contains(b.Events[i].E)) kept.Add(b.Events[i]);
+            }
+            before[b.Events.Count] = kept.Count;
+            foreach (var p in b.Phases) { p.End = before[p.End]; p.Wires.RemoveAll(w => gone.Contains(w.From) || gone.Contains(w.To)); }
+            b.Events = kept;
+            b.Ents.RemoveAll(e => gone.Contains(e.Id));
+        }
+
+        private static void OwnItems(List<Stored> items, Func<ulong, ulong> skin, Func<ItemDefinition, bool> licensed)
+        {
+            foreach (var i in items)
+            {
+                i.S = skin(i.S);
+                var def = ItemManager.FindItemDefinition(i.N);
+                if (def?.isRedirectOf != null && (def.steamItem != null && skin((ulong)def.steamItem.id) == 0 || !licensed(def))) i.N = def.isRedirectOf.shortname;
+                if (i.In != null) OwnItems(i.In, skin, licensed);
+            }
+            items.RemoveAll(i => { var def = ItemManager.FindItemDefinition(i.N); return def == null || def.isRedirectOf == null && !licensed(def); });
+        }
+
+        // ---------- for PlotTools: everything on a build island ----------
+
+        private HashSet<BaseEntity> PlotParts(Vector3 center, float half)
+        {
+            var set = new HashSet<BaseEntity>();
+            foreach (var n in BaseNetworkable.serverEntities)
+            {
+                var e = n as BaseEntity;
+                if (e != null && Savable(e) && OnPlot(e.transform.position, center, half) && e.GetParentEntity() == null) set.Add(e);      // the cheap test first: 100,000 entities
+            }
+            return set;
+        }
+
+        private void PlotMenu(BasePlayer player) { if (CanUse(player)) OpenMain(player, null); }
+        private void PlotSaveWindow(BasePlayer player) { if (CanUse(player)) OpenSave(player, null); }
+
+        // Saves the island under a name that is always replaced: 1 = saved, 0 = the island is empty, 2 = the last save is still
+        // being put up there, so it stays the valid one, -1 = it did not work and nothing may be cleared
+        private int PlotStore(BasePlayer player, string name, Vector3 center, float half)
+        {
+            foreach (var job in _jobs.Values.Where(j => OnPlot(j.O, center, half) && !j.Closed).ToList())
+            {
+                if (job.Owner == player.userID && job.Base.Name == name && job.Cursor < job.Target) return 2;
+                if (job.Cursor < job.Target || job.Fake || job.Hidden.Count > 0) FinishJob(job);
+            }
+            var old = FindBase(player, name);
+            if (old != null && !old.Quick) return -1;
+            var parts = PlotParts(center, half);
+            if (parts.Count == 0)
+            {
+                if (old != null && !old.Empty) { old.Empty = true; SaveData(); }
+                return 0;
+            }
+            var b = QuickSave(player, parts, name, true);
+            if (b == null) return -1;
+            b.Desc = "Saved by itself";
+            Relate(b, name == AutoName ? "build_" : name.Substring(AutoName.Length + 1), center);
+            SaveData();
+            return 1;
+        }
+
+        private long _restoreMs = 12;
+
+        // puts that save onto an island, at the same place as on the one it comes from; a few milliseconds of work per frame
+        private bool PlotRestore(BasePlayer player, string name, Vector3 center, float half)
+        {
+            PlotClear(player, center, half);
+            var b = FindBase(player, name);
+            if (b == null || b.Empty || !b.Quick || b.Phases.Count == 0 || b.On == null) return false;
+            var job = BeginJob(player, b, center + new Vector3(b.RX, b.RY, b.RZ), b.RYaw, b.Phases.Count - 1);
+            BuildNow(job, () =>
+            {
+                EndJob(job);
+                if (player != null && player.IsConnected) UiKit.Toast(player, "Your build is back: " + b.Phases[b.Phases.Count - 1].Blocks + " parts.", "circle-check", UiKit.Success);
+            });
+            return true;
+        }
+
+        // the whole build without the animation, a few milliseconds of work per frame
+        private void BuildNow(Job job, Action done)
+        {
+            job.XRay = false;
+            job.Paused = true;          // the ticker with its menu and messages leaves this one alone
+            job.Target = job.Base.Phases[job.PhaseIndex].End;
+            Action next = null;
+            next = () =>
+            {
+                if (job.Closed) return;
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                while (job.Cursor < job.Target && watch.ElapsedMilliseconds < _restoreMs) Step(job, true);
+                if (job.Cursor < job.Target) { NextTick(next); return; }
+                done();
+            };
+            next();
+        }
+
+        private const string LoadName = "before-load";
+        private readonly Dictionary<ulong, long> _loaded = new Dictionary<ulong, long>();      // what stood there right after a load
+
+        private static long Sign(HashSet<BaseEntity> parts)
+        {
+            long sum = parts.Count;
+            foreach (var e in parts) { var block = e as BuildingBlock; sum += (long)e.net.ID.Value * 31 + (block != null ? (int)block.grade * 7 + ColourOf(block) : 0) + (long)e.skinID; }
+            return sum;
+        }
+
+        // On the own island a base comes up at once, the way it was saved: at the same place when it was saved on such an island,
+        // else in the middle. false = the placement tool has to do it: next to a rock it was not built for, or as a guest.
+        // What stands there is replaced and kept as "before-load", unless it is just the last load without a change.
+        private bool LoadOnPlot(BasePlayer player, BaseSave b, int phase, object[] plot)
+        {
+            string on = (string)plot[0];
+            var center = (Vector3)plot[1];
+            float half = (float)plot[2], yaw = b.RYaw;
+            bool flat = on.StartsWith("build_");
+            if (!(bool)plot[3] || !flat && b.On != on) return false;
+            var at = center + new Vector3(b.RX, b.RY, b.RZ);
+            if (flat && (b.On == null || !b.On.StartsWith("build_")))
+            {
+                var st = Replay(b, b.Phases[phase - 1].End);
+                var feet = b.Ents.Where(e => { State x; return e.Parent < 0 && e.Corners != null && e.Corners.Count >= 6 && st.TryGetValue(e.Id, out x) && x.Built; }).ToList();
+                if (feet.Count == 0) return false;
+                at = center + new Vector3(-(feet.Min(e => e.X) + feet.Max(e => e.X)) / 2f, 0.5f - feet.Min(e => e.Y), -(feet.Min(e => e.Z) + feet.Max(e => e.Z)) / 2f);
+                yaw = 0f;
+            }
+            var parts = PlotParts(center, half);
+            bool kept = false;
+            if (parts.Count > 0)
+            {
+                if (Building(parts)) { UiKit.Toast(player, "A base is still being built here, wait a moment.", "info", UiKit.Warn); return true; }
+                long was;
+                if (!_loaded.TryGetValue(player.userID, out was) || was != Sign(parts))
+                {
+                    var old = FindBase(player, LoadName);
+                    var copy = old != null && !old.Quick ? null : QuickSave(player, parts, LoadName, true);
+                    if (copy == null) { UiKit.Toast(player, "Your build could not be saved, so nothing was changed.", "triangle-alert", UiKit.Warn); return true; }
+                    copy.Desc = "Safety copy of what stood here before the last load";
+                    kept = true;
+                }
+                Release(center, half);
+                Wipe(parts);
+            }
+            UiKit.Close(player);
+            var job = BeginJob(player, b, at, yaw, phase - 1);
+            BuildNow(job, () =>
+            {
+                _loaded[player.userID] = Sign(PlotParts(center, half));
+                if (b.Phases.Count > 1 && player.IsConnected) { job.Paused = false; ShowBuildUi(player, job); }      // steps through the phases
+                else EndJob(job);
+                if (player.IsConnected) UiKit.Toast(player, "'" + b.Name + "' loaded." + (kept ? " Your last build is kept as '" + LoadName + "'." : ""), "circle-check", UiKit.Success);
+            });
+            return true;
+        }
+
+        private void ForgetTester(ulong id) { if (_bases.Remove(id)) SaveData(); }
+
+        private const string AutoName = "autosave", MoveName = "before-recenter";
+
+        // the upkeep per day of all these tool cupboards together
+        private Dictionary<string, int> UpkeepOf(List<BaseEntity> cupboards)
+        {
+            var total = new Dictionary<string, int>();
+            foreach (var tc in cupboards.OfType<BuildingPrivlidge>())
+            {
+                if (tc.IsDestroyed) continue;
+                var list = new List<ItemAmount>();
+                tc.CalculateUpkeepCostAmounts(list);
+                var building = tc.GetBuilding();
+                if (list.Count == 0 && building != null)
+                {
+                    // the server's cached upkeep is still empty right after building: add it up per part
+                    float parts = tc.CalculateUpkeepCostFraction(false), doors = tc.CalculateUpkeepCostFraction(true);
+                    foreach (var d in building.decayEntities) d.CalculateUpkeepCostAmounts(list, tc.GetEntityUpkeepMultiplier(d, parts, doors));
+                }
+                AddCost(total, list);
+            }
+            return total;
+        }
+
+        // Moves the whole build so that its foundations lie around the middle of the island. It is saved first and that
+        // save stays in the list. null = done, else why not
+        private string PlotRecenter(BasePlayer player, Vector3 center, float half)
+        {
+            var parts = PlotParts(center, half);
+            var feet = parts.Where(e => IsFoundation(e as BuildingBlock)).Select(e => e.transform.position).ToList();
+            if (feet.Count == 0) return "There is no foundation on your island.";
+            if (Building(parts)) return "A base is still being built here.";
+            var middle = new Vector3((feet.Min(f => f.x) + feet.Max(f => f.x)) / 2f, 0f, (feet.Min(f => f.z) + feet.Max(f => f.z)) / 2f);
+            var shift = new Vector3(center.x - middle.x, 0f, center.z - middle.z);
+            if (shift.magnitude < 0.5f) return "It already stands in the middle.";
+            return PlotMove(player, parts, center, half, shift);
+        }
+
+        // Moves the whole build up or down. null = under way, "" = something is being built there right now, else why not
+        private string PlotLift(BasePlayer player, Vector3 center, float half, float by)
+        {
+            var parts = PlotParts(center, half);
+            if (Building(parts) || _jobs.Values.Any(j => !j.Closed && j.Cursor < j.Target && OnPlot(j.O, center, half))) return "";
+            var feet = parts.Where(e => IsFoundation(e as BuildingBlock)).Select(e => e.transform.position.y - center.y).ToList();
+            if (feet.Count == 0) return "There is no foundation on your island.";
+            float low = feet.Min(), to = Mathf.Clamp(low + by, Mathf.Min(low, -3f), Mathf.Max(low, 20f));
+            if (Mathf.Abs(to - low) < 0.01f) return by > 0f ? "It cannot go any higher." : "It cannot go any lower.";
+            return PlotMove(player, parts, center, half, Vector3.up * (to - low));
+        }
+
+        private string PlotMove(BasePlayer player, HashSet<BaseEntity> parts, Vector3 center, float half, Vector3 shift)
+        {
+            var old = FindBase(player, MoveName);
+            if (old != null && !old.Quick) return "Delete your base '" + MoveName + "' first, its name is needed for the safety copy.";
+            var b = QuickSave(player, parts, MoveName);
+            if (b == null) return "It could not be saved, so nothing was moved.";
+            b.Desc = "Safety copy from before the last move";
+            // who stands in the build would fall through while it is gone
+            var riders = new Dictionary<BasePlayer, Vector3>();
+            foreach (var p in BasePlayer.activePlayerList)
+            {
+                RaycastHit hit;
+                if (p.IsFlying || p.isMounted || p.IsDead() || !OnPlot(p.transform.position, center, half)) continue;
+                if (Physics.Raycast(p.transform.position + Vector3.up * 0.3f, Vector3.down, out hit, 1f, _constructionMask) && parts.Contains(hit.GetEntity())) riders[p] = p.transform.position + shift + Vector3.up * 0.05f;
+            }
+            Release(center, half);
+            Wipe(parts);                // boats, cars and what lies around are not in the save, so they stay
+            var job = BeginJob(player, b, new Vector3(b.AX, b.AY, b.AZ) + shift, b.AYaw, b.Phases.Count - 1);
+            BuildNow(job, () =>
+            {
+                EndJob(job);
+                SaveData();
+                foreach (var r in riders) if (r.Key != null && r.Key.IsConnected && !r.Key.IsDead() && !r.Key.IsFlying && OnPlot(r.Key.transform.position, center, half)) r.Key.Teleport(r.Value);
+            });
+            return null;
+        }
+
+        // something a load is still putting up, or one with phase colours or without its roof
+        private bool Building(HashSet<BaseEntity> parts) => _jobs.Values.Any(j => (j.Fake || j.Hidden.Count > 0 || !j.Closed && j.Cursor < j.Target) && j.Live.Values.Any(parts.Contains));
+
+        // everything players put on the island, boats, cars and dropped things included; returns how many
+        private int PlotClear(BasePlayer player, Vector3 center, float half)
+        {
+            Release(center, half);
+            var doomed = new List<BaseEntity>();
+            foreach (var n in BaseNetworkable.serverEntities)
+            {
+                var e = n as BaseEntity;
+                if (e == null || e.IsDestroyed || e is BasePlayer || e is ResourceEntity) continue;
+                bool ours = e.OwnerID != 0 || e is BaseVehicle || e is DroppedItem || e is DroppedItemContainer || e is BaseCorpse || Savable(e);
+                if (!ours && !(e is PlayerBoat || e is BoatBuildingBlock)) continue;
+                var at = e.transform.position;
+                bool station = at.x > center.x && at.x < center.x + half + 60f && Mathf.Abs(at.z - center.z) < 25f;      // what floats at the boat station
+                if (!OnPlot(at, center, half) && !(station && (e is PlayerBoat || e is BoatBuildingBlock || e.OwnerID != 0))) continue;
+                if (ours && e.GetParentEntity() == null) doomed.Add(e);
+            }
+            doomed.RemoveAll(e => { var st = e as BoatBuildingStation; return st != null && st.IsStatic; });
+            Wipe(doomed);
+            return doomed.Count;
+        }
+
+        // running loads and recordings there end, they would follow parts that are gone
+        private void Release(Vector3 center, float half)
+        {
+            foreach (var job in _jobs.Values.Where(j => OnPlot(j.O, center, half)).ToList()) { job.Hidden.Clear(); EndJob(job); }
+            foreach (var s in _sessions.Values) if (s.HasAnchor && OnPlot(s.O, center, half)) { s.Tracking = false; s.Pending.Clear(); }
+        }
+
+        private void Wipe(IEnumerable<BaseEntity> parts)
+        {
+            _quiet = true;
+            try { foreach (var e in parts.ToList()) if (e != null && !e.IsDestroyed) e.Kill(); }
+            finally { _quiet = false; }
+        }
+
+        // RCON self-check without a world: titles, tags, search and the skin rule
+        [ConsoleCommand("base.browsertest")]
+        private void CmdBrowserTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            Action<bool, string> check = (ok, text) => { if (!ok) problems.Add(text); };
+            check(NameOf(" 6 man  Bunker! ") == "6-man-Bunker", "title: " + NameOf(" 6 man  Bunker! "));
+            check(NameOf(new string('a', 40)).Length == 24 && !ValidName(NameOf("!!!")), "title length or empty title");
+            check(TagOf("Big Bunker") == "big-bunker" && TagOf("#Solo") == "solo", "tag: " + TagOf("#Solo"));
+            check(Rest(new ConsoleSystem.Arg(ConsoleSystem.Option.Server, "base.ui save title Big Bunker 2"), 2) == "Big Bunker 2" && Rest(new ConsoleSystem.Arg(ConsoleSystem.Option.Server, "base.ui save tag solo"), 2) == "solo", "typed text arrives as " + Rest(new ConsoleSystem.Arg(ConsoleSystem.Option.Server, "base.ui save title Big Bunker 2"), 2));
+            var b = new BaseSave { Name = "6man-Bunker", Tags = { "trio", "cheap" } };
+            check(Matches(b, "", null) && Matches(b, "BUNK", null) && Matches(b, "tri 6man", null) && Matches(b, "#cheap", null), "search misses a title or tag");
+            check(!Matches(b, "bunker duo", null) && !Matches(b, "", "duo") && Matches(b, "6man", "trio"), "search finds too much");
+
+            var chair = _deployItem.Values.FirstOrDefault(d => d.steamDlc != null && d.isRedirectOf == null);
+            var door = _deployItem.Values.FirstOrDefault(d => d.isRedirectOf != null && d.steamItem != null);
+            b.Ents.Add(new Ent { Id = 1, Prefab = "assets/prefabs/building core/wall/wall.prefab" });
+            b.Ents.Add(new Ent { Id = 2, Prefab = chair != null ? DeployPrefab(chair.shortname) : "", Skin = 5 });
+            b.Ents.Add(new Ent { Id = 3, Prefab = door != null ? DeployPrefab(door.shortname) : "", Skin = 7 });
+            b.Events.AddRange(new[] { new Ev { E = 1 }, new Ev { E = 2 }, new Ev { E = 3 }, new Ev { E = 1, T = 1, G = 3, S = 10220 } });
+            b.Phases.Add(new Phase { Name = "a", End = 2 });
+            b.Phases.Add(new Phase { Name = "b", End = 4 });
+            var mine = JsonConvert.DeserializeObject<BaseSave>(JsonConvert.SerializeObject(b));
+            OwnOnly(mine, id => true, def => true);
+            check(mine.Ents.Count == 3 && mine.Ents[2].Skin == 7 && mine.Events[3].S == 10220, "an owner lost something");
+            OwnOnly(b, id => false, def => def.steamDlc == null);
+            check(b.Events.Last().S == 0 && b.Ents.All(e => e.Skin == 0), "a skin nobody owns is left");
+            if (chair != null) check(b.Ents.Count == 2 && b.Phases[0].End == 1 && b.Phases[1].End == 3, "the DLC item is left or the phases are off: " + b.Phases[0].End + " " + b.Phases[1].End);
+            if (door != null) check(b.Ents.Last().Prefab == DeployPrefab(door.isRedirectOf.shortname), "the skin door stayed: " + b.Ents.Last().Prefab);
+            // the real question, asked for somebody who owns nothing: only what the game gives to everybody may stay
+            var poor = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", Vector3.up * 500f) as BasePlayer;
+            poor.enableSaving = false;
+            poor.userID = TestId;
+            poor.UserIDString = TestId.ToString();
+            poor.Spawn();
+            var items = SteamItems();
+            int big = items.Keys.Count(v => v > int.MaxValue), kept = items.Count(x => OwnsSkin(poor, x.Key)), free = items.Count(x => ItemSkinDirectory.FindByInventoryDefinitionId(x.Value).invItem?.HasUnlocked(poor) ?? false);
+            check(big > 0, "no workshop skin above the int range to test with");
+            check(kept == free && kept < items.Count / 10, "a stranger keeps " + kept + " of " + items.Count + " skins, free for all are " + free);
+            check(!OwnsSkin(poor, 99999999999UL), "an unknown skin counts as owned");
+            poor.Kill();
+            Puts("browser: " + items.Count + " skins known (" + big + " workshop), " + kept + " free for all; " + _bases.Sum(x => x.Value.Count) + " saves, " + Published().Count + " published, DLC item " + (chair?.shortname ?? "none") + ", skin door " + (door?.shortname ?? "none") + ". " +
+                (problems.Count == 0 ? "PASS" : problems.Count + " problems\n  " + string.Join("\n  ", problems.ToArray())));
         }
 
         // ---------- the raid starts ----------
@@ -3255,17 +4161,20 @@ namespace Oxide.Plugins
 
         private void DrawBases(UiKit.Ui ui, BasePlayer player, List<BaseSave> list, UiState state)
         {
-            ui.Header("Saved bases", (list.Count == 1 ? "1 base" : list.Count + " bases") + ". Save a standing one: /build quicksave Name. Record a new one: /base start Name", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
+            ui.Header("Saved bases", (list.Count == 1 ? "1 base" : list.Count + " bases") + ". Record one while you build: /base start Name", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
+            ui.Secondary(ui.Root, 430, 18, 130, 36, "Base browser", "base.ui browse open", "search", 13);
+            ui.Secondary(ui.Root, 568, 18, 120, 36, "Save build", "base.ui save open", "plus", 13);
             var sel = list.FirstOrDefault(b => b.Name == state.Base);
             if (sel == null)
             {
                 string empty = ui.Card(ui.Root, 28, 76, 944, 438);
                 ui.Icon(empty, "folder-open", 450, 120, 44, ui.T.Faint);
                 ui.Text(empty, 0, 180, 944, 32, "No base saved yet", 22, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
-                ui.Text(empty, 172, 216, 600, 70, "/build quicksave Name saves the base you stand in, with everything in its boxes.\n/base start Name records a new one while you build, /base save finishes a phase,\n/base save finish ends the base.", 14, ui.T.Muted, TextAnchor.UpperCenter);
+                ui.Text(empty, 172, 216, 600, 70, "Save build keeps what stands here, with everything in its boxes.\n/base start Name records a new one while you build, /base save finishes a phase,\n/base save finish ends the base.", 14, ui.T.Muted, TextAnchor.UpperCenter);
                 return;
             }
             int k = sel.Phases.Count - 1;             // the base as it is now: its last saved phase
+            ui.Secondary(ui.Root, 696, 18, 128, 36, sel.Public ? "Published" : "Edit, publish", "base.ui save edit", sel.Public ? "users" : "lock", 13);
             if (k >= 0) ui.Primary(ui.Root, 832, 18, 140, 36, "Load base", "base.ui main load", UiKit.Build, "download", 13);
 
             // left: the bases
@@ -3507,10 +4416,12 @@ namespace Oxide.Plugins
                 case "ask": Answer(player, action == "yes"); break;
                 case "build": BuildAction(player, action); break;
                 case "desc":
-                    SetDesc(player, arg.Args != null && arg.Args.Length > 1 ? string.Join(" ", arg.Args, 1, arg.Args.Length - 1) : "");
+                    SetDesc(player, Rest(arg, 1));
                     DrawMain(player);
                     break;
                 case "main": MainAction(player, action, arg); break;
+                case "save": SaveAction(player, action, arg); break;
+                case "browse": BrowseAction(player, action, arg); break;
             }
         }
 
@@ -4515,6 +5426,35 @@ namespace Oxide.Plugins
             var state = new UiState();
             UiKit.Show(bot, BasesPage, "play", ui => DrawBases(ui, bot, new List<BaseSave>(), state));
             snap("bases-empty");
+            var draft = new Draft();
+            UiKit.Show(bot, SavePage, "play", ui => DrawSavePage(ui, draft));
+            snap("bases-save-new");
+            var mine = new List<BaseSave>();
+            foreach (var x in new[] { "2x2-Shield solo,cheap", "Trio-Widegap trio,bunker", "Old-Recording", "Boat-Base boat,duo", "6man-Bunker 6man", "Tiny-2x1 solo", "Test-1", "Test-2", "Test-3", "Test-4" })
+            {
+                var one = new BaseSave { Name = x.Split(' ')[0], Quick = x != "Old-Recording", Tags = x.Contains(" ") ? x.Split(' ')[1].Split(',').ToList() : new List<string>() };
+                one.Phases.Add(new Phase { Name = "a", Blocks = 180 + 40 * mine.Count, Saved = "2026-12-21 17:34", Cost = new Dictionary<string, int> { { "stones", 42000 }, { "metal.fragments", 18500 }, { "metal.refined", 640 } } });
+                mine.Add(one);
+            }
+            draft = new Draft { Picking = true, Pick = "Trio-Widegap" };
+            UiKit.Show(bot, SavePage, "play", ui => DrawPickPage(ui, draft, mine));
+            snap("bases-save-pick");
+            draft = new Draft { Edit = "6man-Bunker", Title = "6man-Bunker", Desc = "Two entrances, shooting floor on top", Tags = { "6man", "bunker", "open-core" }, Public = true, Error = "You already have a base with this title." };
+            UiKit.Show(bot, SavePage, "play", ui => DrawSavePage(ui, draft));
+            snap("bases-save-edit");
+            UiKit.Show(bot, BrowserPage, "play", ui => DrawBrowserPage(ui, new List<Shared>(), new Browse(), bot.userID));
+            snap("bases-browser-empty");
+            var shared = new List<Shared>();
+            foreach (var x in new[] { "6man-Bunker 6man,bunker,open-core", "Solo-Starter solo,cheap,starter", "Trio-Widegap trio,bunker", "Boat-Base boat,duo", "Quad-Honeycomb 4man,expensive,wide-gap,bunker,roof", "Tiny-2x1 solo" })
+            {
+                var one = new BaseSave { Name = x.Split(' ')[0], Author = "Builder " + shared.Count, Desc = "Two entrances, shooting floor on top, honeycomb all around", Public = true, Tags = x.Split(' ')[1].Split(',').ToList() };
+                one.Phases.Add(new Phase { Name = "a", Blocks = 180 + 40 * shared.Count, Cost = new Dictionary<string, int> { { "stones", 42000 }, { "metal.fragments", 18500 }, { "metal.refined", 640 } } });
+                shared.Add(new Shared { Owner = 1, Base = one });
+            }
+            UiKit.Show(bot, BrowserPage, "play", ui => DrawBrowserPage(ui, shared, new Browse { Tag = "bunker" }, bot.userID));
+            snap("bases-browser-tag");
+            UiKit.Show(bot, BrowserPage, "play", ui => DrawBrowserPage(ui, shared, new Browse(), bot.userID));
+            snap("bases-browser");
             var sample = (Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<BaseSave>>>("UiKit_SampleBases") ?? new Dictionary<ulong, List<BaseSave>>()).Values.FirstOrDefault(l => l.Any(b => b.Phases.Count > 0));
             if (sample == null) return;
             var big = sample.OrderByDescending(b => b.Phases.Count).First();
@@ -4634,7 +5574,7 @@ namespace Oxide.Plugins
             Dictionary<string, string> want = null;
             BaseSave saved = null;
             Job job = null;
-            string info = "";
+            string info = ""; int plotParts = 0; BaseEntity loose = null;
             Action<bool, string> check = (ok, text) => { if (!ok) problems.Add(text); };
             Action<string> compare = when =>
             {
@@ -4661,7 +5601,7 @@ namespace Oxide.Plugins
                 {
                     want = old.Where(e => InventoryOf(e) != null).ToDictionary(e => e.ShortPrefabName, TestText);
                     check(want.Count == 4, "expected 4 containers with contents, got " + want.Count);
-                    saved = QuickSave(bot, old.OfType<BuildingPrivlidge>().First(), "contenttest");
+                    saved = QuickSave(bot, WholeBase(old.OfType<BuildingPrivlidge>().First()), "contenttest");
                     if (saved == null) throw new Exception("quick save refused");
                     check(saved.Finished && saved.Quick && saved.Phases.Count == 1, "the quick save is not a finished one-phase base");
                     check(saved.Ents.Count == old.Count, "saved " + saved.Ents.Count + " of " + old.Count + " parts");
@@ -4719,6 +5659,116 @@ namespace Oxide.Plugins
                     int loose = stab.Count(e => !e.grounded);
                     check(loose >= 10, "only " + loose + " of " + stab.Count + " parts can fall");
                     info = loose + " of " + stab.Count + " parts can fall" + (ConVar.Server.stability ? "" : " (server.stability is off, nothing falls)") + ", " + TestRange(bot, at, check);
+                },
+                // the plot tools: auto save, move to the middle, clear. The island is 30 m around a point next to the base
+                () =>
+                {
+                    var middle = there + new Vector3(9f, 0f, -7f);
+                    plotParts = PlotParts(middle, 30f).Count;
+                    check(plotParts > 10, "the plot has only " + plotParts + " parts");
+                    check(PlotStore(bot, AutoName, middle, 30f) == 1 && FindBase(bot, AutoName) != null && PlotStore(bot, AutoName, middle, 30f) == 1 && BasesOf(bot).Count(x => x.Name == AutoName) == 1, "auto save");
+                    // the save window as somebody uses it: type a title, click a tag, click Create
+                    var tc = PlotParts(middle, 30f).OfType<BuildingPrivlidge>().First();
+                    tc.authorizedPlayers.Add(bot.userID);
+                    bot.Teleport(tc.transform.position + tc.transform.forward * 1.5f);
+                    Physics.SyncTransforms();
+                    Func<string, ConsoleSystem.Arg> typed = text => new ConsoleSystem.Arg(ConsoleSystem.Option.Server, "base.ui save " + text);
+                    OpenSave(bot, null);
+                    SaveAction(bot, "title", typed("title Big Bunker 2"));
+                    SaveAction(bot, "chip", typed("chip solo"));
+                    SaveAction(bot, "create", typed("create"));
+                    var made = FindBase(bot, "Big-Bunker-2");
+                    check(made != null && string.Join(",", made.Tags) == "solo", "the save window made " + string.Join(" ", BasesOf(bot).Select(x => x.Name + "[" + string.Join(",", x.Tags) + "]")) + ", error " + (_drafts.ContainsKey(bot.userID) ? _drafts[bot.userID].Error : "none"));
+                    // override: a list to click, the second click does it, title and tags stay
+                    int saves = BasesOf(bot).Count;
+                    OpenSave(bot, null);
+                    SaveAction(bot, "override", typed("override"));
+                    check(Overridable(bot).Any(x => x.Name == "Big-Bunker-2") && Overridable(bot).All(x => x.Name != AutoName), "the list to override: " + string.Join(" ", Overridable(bot).Select(x => x.Name)));
+                    SaveAction(bot, "pick", typed("pick Big-Bunker-2"));
+                    check(made != null && FindBase(bot, "Big-Bunker-2") == made, "one click already overrides");
+                    SaveAction(bot, "pick", typed("pick Big-Bunker-2"));
+                    var again = FindBase(bot, "Big-Bunker-2");
+                    check(again != null && again != made && BasesOf(bot).Count == saves && string.Join(",", again.Tags) == "solo", "override left " + BasesOf(bot).Count + " of " + saves + " saves, error " + _drafts[bot.userID].Error);
+                    made = again;
+                    _drafts.Remove(bot.userID);
+                    if (made != null) BasesOf(bot).Remove(made);
+                    loose = ItemManager.CreateByName("wood", 5).Drop(middle + new Vector3(20f, 1f, 20f), Vector3.zero) as BaseEntity;
+                    string why = PlotRecenter(bot, middle, 30f);
+                    check(why == null, "recenter refused: " + why);
+                    check(loose != null && !loose.IsDestroyed, "recenter took away something it has not saved");
+                },
+                () =>
+                {
+                    var middle = there + new Vector3(9f, 0f, -7f);
+                    var now = PlotParts(middle, 30f);
+                    check(now.Count == plotParts, "recenter left " + now.Count + " of " + plotParts + " parts");
+                    var feet = now.Where(e => IsFoundation(e as BuildingBlock)).Select(e => e.transform.position).ToList();
+                    check(feet.Count > 0 && Mathf.Abs(feet.Min(x => x.x) + feet.Max(x => x.x) - 2f * middle.x) < 0.2f && Mathf.Abs(feet.Min(x => x.z) + feet.Max(x => x.z) - 2f * middle.z) < 0.2f, "the base is not in the middle");
+                    check(now.Count(e => InventoryOf(e) != null && InventoryOf(e).itemList.Count > 0) == 4, "boxes lost their contents");
+                    var turret = now.OfType<AutoTurret>().FirstOrDefault();
+                    check(turret != null && turret.inputs[0].connectedTo.Get(true) is ElectricBattery, "the moved turret has no wire");
+                    check(PlotRecenter(bot, middle, 30f) == "It already stands in the middle.", "it would move again");
+                    int gone = PlotClear(bot, middle, 30f);
+                    check(gone >= plotParts && PlotParts(middle, 30f).Count == 0, "clear removed " + gone + " and left " + PlotParts(middle, 30f).Count);
+                    // onto an island he leaves before anything stands there, then onto another one; the old place was 9 m beside the middle
+                    _restoreMs = 0;
+                    check(PlotRestore(bot, AutoName, middle + new Vector3(0f, 90f, 0f), 30f) && PlotStore(bot, AutoName, middle + new Vector3(0f, 90f, 0f), 30f) == 2, "leaving early loses the save");
+                    PlotClear(bot, middle + new Vector3(0f, 90f, 0f), 30f);
+                    _restoreMs = 12;
+                    check(PlotRestore(bot, AutoName, middle + new Vector3(0f, 20f, 0f), 30f), "nothing to put back");
+                    check(PlotStore(bot, AutoName, middle + new Vector3(0f, 20f, 0f), 30f) >= 1, "a save while it is put back");
+                    check(old.All(e => e != null && !e.IsDestroyed), "clear reached the neighbour");
+                    if (loose != null && !loose.IsDestroyed) loose.Kill();      // it has fallen out of the plot by now
+                },
+                () =>
+                {
+                    var middle = there + new Vector3(9f, 20f, -7f);
+                    var now = PlotParts(middle, 30f);
+                    check(now.Count == plotParts, "put back " + now.Count + " of " + plotParts + " parts");
+                    var feet = now.Where(e => IsFoundation(e as BuildingBlock)).Select(e => e.transform.position - middle).ToList();
+                    var was = old.Where(e => IsFoundation(e as BuildingBlock)).Select(e => e.transform.position - at).ToList();
+                    check(feet.Count == was.Count && feet.Count > 0 && Mathf.Abs(feet.Average(x => x.y) - (was.Average(x => x.y))) < 0.5f && feet.Average(x => x.x) < -5f, "it stands somewhere else than before");
+                    // loading on the island: same place, what stood there is kept
+                    check(now.OfType<AutoTurret>().First().inputs[0].connectedTo.Get(true) is ElectricBattery, "the turret put back has no wire");
+                    check(LoadOnPlot(bot, FindBase(bot, AutoName), 1, new object[] { "build_test", middle, 30f, true }), "load refused");
+                    check(FindBase(bot, LoadName)?.Phases[0].Blocks == FindBase(bot, AutoName).Phases[0].Blocks, "nothing kept before the load");
+                    check(!LoadOnPlot(bot, FindBase(bot, AutoName), 1, new object[] { "godrock_x", middle, 30f, true }) && !LoadOnPlot(bot, FindBase(bot, AutoName), 1, new object[] { "build_test", middle, 30f, false }), "it loads next to a strange rock or for a guest");
+                },
+                () =>
+                {
+                    var middle = there + new Vector3(9f, 20f, -7f);
+                    var now = PlotParts(middle, 30f);
+                    var feet = now.Where(e => IsFoundation(e as BuildingBlock)).Select(e => e.transform.position - middle).ToList();
+                    check(now.Count == plotParts && feet.Average(x => x.x) < -5f, "loaded " + now.Count + " of " + plotParts + " parts, middle " + feet.Average(x => x.x));
+                    // one that was not saved on an island: in the middle; the unchanged last load needs no safety copy
+                    BasesOf(bot).Remove(FindBase(bot, LoadName));
+                    var far = FindBase(bot, AutoName);
+                    far.On = null;
+                    check(LoadOnPlot(bot, far, 1, new object[] { "build_test", middle, 30f, true }) && FindBase(bot, LoadName) == null, "a second load keeps the first one");
+                },
+                () =>
+                {
+                    var middle = there + new Vector3(9f, 20f, -7f);
+                    var now = PlotParts(middle, 30f);
+                    var feet = now.Where(e => IsFoundation(e as BuildingBlock)).Select(e => e.transform.position - middle).ToList();
+                    check(now.Count == plotParts && Mathf.Abs(feet.Min(x => x.x) + feet.Max(x => x.x)) < 0.2f && Mathf.Abs(feet.Min(x => x.z) + feet.Max(x => x.z)) < 0.2f && Mathf.Abs(feet.Min(x => x.y) - 0.5f) < 0.1f, "a base from elsewhere: " + now.Count + " parts, middle " + feet.Min(x => x.x) + " " + feet.Max(x => x.x) + ", height " + feet.Min(x => x.y));
+                    string why = PlotLift(bot, middle, 30f, 1.1f);
+                    check(why == null, "lift refused: " + why);
+                },
+                () =>
+                {
+                    var middle = there + new Vector3(9f, 20f, -7f);
+                    var now = PlotParts(middle, 30f);
+                    var feet = now.Where(e => IsFoundation(e as BuildingBlock)).Select(e => e.transform.position - middle).ToList();
+                    check(now.Count == plotParts && Mathf.Abs(feet.Min(x => x.y) - 1.6f) < 0.1f && Mathf.Abs(feet.Min(x => x.x) + feet.Max(x => x.x)) < 0.2f, "lifted: " + now.Count + " of " + plotParts + " parts, height " + feet.Min(x => x.y));
+                    check(now.OfType<AutoTurret>().First().inputs[0].connectedTo.Get(true) is ElectricBattery && now.Count(e => InventoryOf(e) != null && InventoryOf(e).itemList.Count > 0) == 4, "the lift lost a wire or what was in the boxes");
+                    PlotClear(bot, middle, 30f);
+                    check(PlotStore(bot, AutoName, middle, 30f) == 0 && !PlotRestore(bot, AutoName, middle, 30f), "an empty island brings the old build back");
+                    // a wall alone, without any foundation
+                    var wall = GameManager.server.CreateEntity("assets/prefabs/building core/wall/wall.prefab", middle) as BuildingBlock;
+                    wall.grounded = true; wall.OwnerID = TestId; wall.Spawn(); wall.AttachToBuilding(BuildingManager.server.NewBuildingID());
+                    check(PlotStore(bot, AutoName, middle, 30f) == 1, "a build without foundation is not saved");
+                    PlotClear(bot, middle, 30f);
                 },
             };
             Action<int> run = null;

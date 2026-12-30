@@ -1,0 +1,1 @@
+Raid simulator: new switch "Everything powered" in the settings of the raid room

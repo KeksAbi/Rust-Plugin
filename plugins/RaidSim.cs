@@ -12,7 +12,7 @@ namespace Oxide.Plugins
     [Description("Raid simulator: two teams prepare their bases, then one raids the other with what lies in the boxes. Rooms and plots come from Lobby, bases from BaseManager")]
     public class RaidSim : RustPlugin
     {
-        [PluginReference] private Plugin Lobby, BaseManager;
+        [PluginReference] private Plugin Lobby, BaseManager, AdminChatCommands;
 
         // ---------- knobs ----------
 
@@ -64,6 +64,7 @@ namespace Oxide.Plugins
             public string Phase = "prep";
             public float Since, Ends;         // Ends 0 = no limit
             public int LastLeft = int.MaxValue, PrepMin = 15, RaidMin = 60, Salvos = 2;     // 0 minutes = no limit
+            public bool Power;                // everything electric runs without wires, furnaces without wood
             public bool Frozen;               // 3, 2, 1
             public HashSet<ulong> Before = new HashSet<ulong>();                            // stood on the plot before anybody came
             public readonly Dictionary<ulong, int> Side = new Dictionary<ulong, int>();     // cupboard -> team, set by /raid side
@@ -677,9 +678,15 @@ namespace Oxide.Plugins
             });
         }
 
-        // Batteries are the only source: the game lets a charged one with a wire deliver without any input. A little more than full,
+        // Without the switch "Everything powered" batteries are the only source: the game lets a charged one with a wire deliver without any input. A little more than full,
         // so the "full" output does not flicker between two visits. Everything else gets power through its wires or not at all.
-        private static void Charge(Room r) { foreach (var b in On<ElectricBattery>(r)) b.SetCharge(b.maxCapactiySeconds + b.maxOutput * (ChargeEvery + 2f)); }
+        private void Charge(Room r)
+        {
+            foreach (var b in On<ElectricBattery>(r)) b.SetCharge(b.maxCapactiySeconds + b.maxOutput * (ChargeEvery + 2f));
+            if (r.Power) PowerPlot(r);        // also what was placed since the last visit
+        }
+
+        private void PowerPlot(Room r) => AdminChatCommands?.Call("PowerPlot", r.Center, r.Half + 5f, r.Power);
 
         // ---------- MLRS ----------
 
@@ -986,6 +993,7 @@ namespace Oxide.Plugins
                 case "prep": if (r.Phase != "prep") return; r.PrepMin = Step(r.PrepMin, step * 5, 5, 60); SetLimit(r, r.PrepMin); break;
                 case "time": if (r.Phase != "prep") return; r.RaidMin = Step(r.RaidMin, step * 15, 15, 120); break;
                 case "salvos": if (r.Phase != "prep") return; r.Salvos = Mathf.Clamp(r.Salvos + step, 0, 10); break;
+                case "power": if (r.Phase != "prep") return; r.Power = !r.Power; PowerPlot(r); break;
                 case "start": if (!Begin(r)) Redraw(r); return;
                 case "end": EndByOwner(r, player); return;
                 case "again": Again(r); return;
@@ -1120,29 +1128,31 @@ namespace Oxide.Plugins
 
             string set = ui.Card(ui.Root, 652, 76, 320, 438);
             ui.Text(set, 18, 10, 200, 26, "Settings", 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-            ui.Stepper(set, 18, 44, 284, "Preparation", Minutes(r.PrepMin), edit ? "raid.ui prep -1" : null, "raid.ui prep 1");
-            ui.Stepper(set, 18, 78, 284, "Raid time", Minutes(r.RaidMin), edit ? "raid.ui time -1" : null, "raid.ui time 1");
-            ui.Stepper(set, 18, 112, 284, "MLRS salvos per team", r.Salvos == 0 ? "Off" : r.Salvos.ToString(), edit ? "raid.ui salvos -1" : null, "raid.ui salvos 1");
-            ui.Stepper(set, 18, 146, 284, "Players", info.Players.Count + " / " + info.Max, owner ? "lobby.ui max -1" : null, "lobby.ui max 1");
-            ui.Text(set, 18, 180, 200, 28, "Private, with a code", 13, ui.T.Text);
-            ui.Toggle(set, 258, 181, info.Code != "", owner ? "lobby.ui privacy" : null);
+            ui.Stepper(set, 18, 40, 284, "Preparation", Minutes(r.PrepMin), edit ? "raid.ui prep -1" : null, "raid.ui prep 1");
+            ui.Stepper(set, 18, 72, 284, "Raid time", Minutes(r.RaidMin), edit ? "raid.ui time -1" : null, "raid.ui time 1");
+            ui.Stepper(set, 18, 104, 284, "MLRS salvos per team", r.Salvos == 0 ? "Off" : r.Salvos.ToString(), edit ? "raid.ui salvos -1" : null, "raid.ui salvos 1");
+            ui.Stepper(set, 18, 136, 284, "Players", info.Players.Count + " / " + info.Max, owner ? "lobby.ui max -1" : null, "lobby.ui max 1");
+            ui.Text(set, 18, 168, 230, 28, "Everything powered", 13, ui.T.Text);
+            ui.Toggle(set, 258, 169, r.Power, edit ? "raid.ui power" : null);
+            ui.Text(set, 18, 200, 200, 28, "Private, with a code", 13, ui.T.Text);
+            ui.Toggle(set, 258, 201, info.Code != "", owner ? "lobby.ui privacy" : null);
             if (info.Code != "")
             {
-                string code = ui.Panel(set, 18, 218, 284, 44, ui.T.Quiet, 12);
-                ui.Text(code, 14, 0, 120, 44, "Invite code", 12, ui.T.Muted);
-                ui.Text(code, 120, 0, 150, 44, info.Code, 20, ui.T.Text, TextAnchor.MiddleRight, UiKit.Display);
+                string code = ui.Panel(set, 18, 236, 284, 38, ui.T.Quiet, 12);
+                ui.Text(code, 14, 0, 120, 38, "Invite code", 12, ui.T.Muted);
+                ui.Text(code, 120, 0, 150, 38, info.Code, 20, ui.T.Text, TextAnchor.MiddleRight, UiKit.Display);
             }
             if (!prep)
             {
                 for (int team = 0; team < 2; team++)
                 {
-                    ui.Text(set, 18, 276 + team * 24, 180, 24, "MLRS left, " + Names[team], 13, UiKit.Ink(ColorOf(team)));
-                    ui.Text(set, 202, 276 + team * 24, 100, 24, (r.Salvos - r.Fired[team]).ToString(), 13, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
+                    ui.Text(set, 18, 284 + team * 24, 180, 24, "MLRS left, " + Names[team], 13, UiKit.Ink(ColorOf(team)));
+                    ui.Text(set, 202, 284 + team * 24, 100, 24, (r.Salvos - r.Fired[team]).ToString(), 13, ui.T.Text, TextAnchor.MiddleRight, UiKit.Strong);
                 }
                 if (owner) ui.Danger(set, 18, 376, 284, 44, "End raid", "raid.ui end", "flag", 15);
                 return;
             }
-            ui.Secondary(set, 18, 280, 284, 36, "Saved bases", "base.ui open", "folder-open");
+            ui.Secondary(set, 18, 284, 284, 36, "Saved bases", "base.ui open", "folder-open");
             ui.Text(set, 18, 326, 284, 40, owner ? "All inventories are emptied at the start.\nOnly boxes and lockers count." : "The owner starts the raid, or the timer does.\nOnly boxes and lockers count.", 12, ui.T.Muted, TextAnchor.MiddleCenter);
             if (owner) ui.Primary(set, 18, 376, 284, 44, "Start raid", "raid.ui start", UiKit.Pvp, "swords", 16);
         }
@@ -1240,7 +1250,7 @@ namespace Oxide.Plugins
                 SetPhase(r, "prep", 15);
                 RaidPage(bot); snap("raid-prep");
                 RaidHud(bot); snap("hud-raid-prep");
-                info.Owner = 101; info.Code = "";
+                info.Owner = 101; info.Code = ""; r.Power = true;
                 RaidPage(bot); snap("raid-prep-guest");
                 info.Owner = bot.userID;
                 SetPhase(r, "raid", 60);
@@ -1377,6 +1387,14 @@ namespace Oxide.Plugins
                     battery.Kill();
                     for (float end = Now + 10f; Now < end && turret.IsPowered();) yield return null;
                     if (turret.IsPowered()) problems.Add("the turret lives on without its battery");
+                    r.Power = true;
+                    Charge(r);
+                    for (float end = Now + 10f; Now < end && !turret.IsPowered();) yield return null;
+                    if (!turret.IsPowered()) problems.Add("Everything powered leaves the turret without power");
+                    r.Power = false;
+                    PowerPlot(r);
+                    for (float end = Now + 10f; Now < end && turret.IsPowered();) yield return null;
+                    if (turret.IsPowered()) problems.Add("the turret keeps its power with the switch off");
                 }
                 Scan(r);
                 if (r.Bases.Count != 2) problems.Add(r.Bases.Count + " bases found instead of 2");

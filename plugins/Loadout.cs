@@ -176,10 +176,43 @@ namespace Oxide.Plugins
         {
             PlayerLoadouts mine;
             string names = _data.TryGetValue(player.userID, out mine) && mine.Sets.Count > 0
-                ? string.Join(", ", mine.Sets.Keys.OrderBy(k => k).ToArray()) : "(none)";
+                ? string.Join(", ", mine.Sets.Keys.Where(k => k != BuildSet).OrderBy(k => k).ToArray()) : "(none)";
             SendReply(player, "<color=#ffcc00>Your loadouts:</color> " + names);
             Usage(player);
         }
+
+        // ---------- for Lobby: what a builder carries, kept while he is somewhere else ----------
+
+        private const string BuildSet = "#build";       // no command can name it
+
+        private void SaveBuild(BasePlayer player)
+        {
+            PlayerLoadouts mine;
+            if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
+            mine.Sets[BuildSet] = Content(player);
+            SaveData();
+        }
+
+        private bool LoadBuild(BasePlayer player)
+        {
+            PlayerLoadouts mine;
+            Container3 set;
+            if (!_data.TryGetValue(player.userID, out mine) || !mine.Sets.TryGetValue(BuildSet, out set)) return false;
+            player.inventory.Strip();
+            Restore(set.Main, player.inventory.containerMain, player);
+            Restore(set.Belt, player.inventory.containerBelt, player);
+            Restore(set.Wear, player.inventory.containerWear, player);
+            return true;
+        }
+
+        private void ForgetTester(ulong id) { if (_data.Remove(id)) SaveData(); }
+
+        private static Container3 Content(BasePlayer player) => new Container3
+        {
+            Main = Capture(player.inventory.containerMain),
+            Belt = Capture(player.inventory.containerBelt),
+            Wear = Capture(player.inventory.containerWear)
+        };
 
         // ---------- save ----------
 
@@ -187,12 +220,7 @@ namespace Oxide.Plugins
         {
             PlayerLoadouts mine;
             if (!_data.TryGetValue(player.userID, out mine)) _data[player.userID] = mine = new PlayerLoadouts();
-            var set = new Container3
-            {
-                Main = Capture(player.inventory.containerMain),
-                Belt = Capture(player.inventory.containerBelt),
-                Wear = Capture(player.inventory.containerWear)
-            };
+            var set = Content(player);
             mine.Sets[name] = set;   // overwrites an existing loadout of the same name
             SaveData();
             SendReply(player, "Loadout \"" + name + "\" saved (" + (set.Main.Count + set.Belt.Count + set.Wear.Count) + " items).");
@@ -202,7 +230,7 @@ namespace Oxide.Plugins
         {
             var list = new List<ItemData>();
             if (container == null) return list;
-            foreach (var item in container.itemList) list.Add(Capture(item));
+            foreach (var item in container.itemList) if (item.position < 24) list.Add(Capture(item));      // after that come hidden helpers: lobby ammo, craft stock
             return list;
         }
 

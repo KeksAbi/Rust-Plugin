@@ -27,6 +27,10 @@ namespace Oxide.Plugins
         private const string HighWood = "assets/prefabs/building/wall.external.high.wood/wall.external.high.wood.prefab";
         private const string Trees = "assets/bundled/prefabs/autospawn/resource/";
 
+        private const string BoatStation = "assets/prefabs/deployable/boat building platform/boatbuildingstation.static.prefab";
+        private const float PlotHalf = 80f;       // as in MapForge
+        private const float StationOut = 94f;     // from the middle of a build island to the platform of its station, in the water behind the east edge
+
         private const float Cell = 3f;
         private const float Lift = 0.6f;     // foundation tops stand this far above the flat plot
 
@@ -85,6 +89,8 @@ namespace Oxide.Plugins
             foreach (var p in AnimalPopulations) ConsoleSystem.Run(ConsoleSystem.Option.Server.Quiet(), p, 0);
             foreach (var animal in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(IsAnimal).ToList()) animal.Kill();
             foreach (var tree in BaseNetworkable.serverEntities.OfType<TreeEntity>().Where(BlocksView).ToList()) tree.Kill();
+            FindPlots();
+            foreach (var wild in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(OnBuildPlot).ToList()) wild.Kill();
             // the server may have a new name
             foreach (var id in _signs)
             {
@@ -100,15 +106,39 @@ namespace Oxide.Plugins
             "bear.population", "polarbear.population", "boar.population", "chicken.population", "cow.population", "crabs.population", "crocodile.population", "frog.population",
             "jellyfish.population", "birdflock.crowpopulation", "birdflock.seagullpopulation", "panther.population", "rabbit.population", "ridablehorse.population", "seagullgroup.population",
             "seaturtle.population", "sheep.population", "snakehazard.population", "squirrel.population", "stag.population", "tiger.population", "wolf2.population",
+            "hotairballoon.population", "xmasdungeon.xmaspopulation", "halloweendungeon.population",       // gingerbread houses and their like stand in the way too
         };
 
         // the game keeps every animal in this folder, next to the human NPCs
         private static bool IsAnimal(BaseEntity entity) =>
             entity is RidableHorse || (entity.PrefabName.StartsWith("assets/rust.ai/agents/") && !entity.PrefabName.Contains("/npcplayer/"));
 
+        // the only one: with a second one for trees the server would call just that for a tree
         private void OnEntitySpawned(BaseEntity entity)
         {
-            if (entity != null && IsAnimal(entity)) NextTick(() => { if (entity != null && !entity.IsDestroyed) entity.Kill(); });
+            if (entity != null && (IsAnimal(entity) || OnBuildPlot(entity) || BlocksView(entity as TreeEntity))) NextTick(() => { if (entity != null && !entity.IsDestroyed) entity.Kill(); });
+        }
+
+        // ---------- build islands stay empty: no trees, bushes, ore, hemp, barrels or junk grow on them ----------
+
+        private readonly List<Vector2> _plots = new List<Vector2>();
+
+        private void FindPlots()
+        {
+            _plots.Clear();
+            var plots = Interface.Oxide.DataFileSystem.ReadObject<MapForgePlots>("MapForge_Plots");
+            if (plots?.Plots != null) _plots.AddRange(plots.Plots.Where(IsBuildPlot).Select(p => new Vector2(p.X, p.Z)));
+        }
+
+        private static bool IsBuildPlot(MapForgePlot plot) => plot.Kind == "build" || plot.Kind == "godrock";
+
+        // what the map lets grow; a player's own planter crops and boxes are other kinds
+        private bool OnBuildPlot(BaseEntity entity)
+        {
+            if (!(entity is ResourceEntity || entity is BushEntity || entity is BasePortal || entity is CollectibleEntity || entity is JunkPile || entity is LootContainer) || entity.OwnerID != 0) return false;
+            var at = entity.transform.position;
+            foreach (var p in _plots) if (Mathf.Abs(p.x - at.x) < PlotHalf + 12f && Mathf.Abs(p.y - at.z) < PlotHalf + 12f) return true;
+            return false;
         }
 
         // ---------- free view from the platform to the target stands: the map keeps growing trees there ----------
@@ -132,11 +162,6 @@ namespace Oxide.Plugins
             foreach (var s in _spawnSpots) if (Mathf.Abs(s[0] - at.x) < 2f && Mathf.Abs(s[2] - at.z) < 2f) return true;
             float dx = tree.transform.position.x - _viewCenter.Value.x, dz = tree.transform.position.z - _viewCenter.Value.z;
             return (Mathf.Abs(dx) < 15f && dz > -66f && dz < 37f) || (Mathf.Abs(dz) < 15f && dx > 0f && dx < 54f);
-        }
-
-        private void OnEntitySpawned(TreeEntity tree)
-        {
-            if (_viewCenter != null) NextTick(() => { if (tree != null && !tree.IsDestroyed && BlocksView(tree)) tree.Kill(); });
         }
 
         // signs and cover would be removed when the game decides they float
@@ -260,6 +285,8 @@ namespace Oxide.Plugins
             var cut = arenas.Select(a => new { a.Key, Lost = Unreachable(a).Count }).Where(a => a.Lost > 0).ToList();
             Puts(arenas.Count + " arenas, spawns cut off: " + (cut.Count == 0 ? "none" : string.Join(", ", cut.Select(a => a.Key + " " + a.Lost))) +
                  "; barricades " + _ids.Select(id => BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as BaseEntity).Count(e => e != null && e.PrefabName == WideCover));
+            var stations = BaseNetworkable.serverEntities.OfType<BoatBuildingStation>().Where(x => x.IsStatic && IsWorld(x)).ToList();
+            Puts("build islands " + _plots.Count + ", boat stations " + stations.Count + (stations.Any(x => Mathf.Abs(x.transform.position.y) > 2f) ? " NOT AT SEA LEVEL" : "") + ", things growing on islands " + BaseNetworkable.serverEntities.OfType<BaseEntity>().Count(OnBuildPlot));
             Puts("walls " + walls + ", odd " + wrong + ", missing parts " + missing + "; gone since this build: " + string.Join(", ", gone));
         }
 
@@ -287,7 +314,9 @@ namespace Oxide.Plugins
             {
                 if (plot.Kind == "lobby") BuildLobby(new Builder(this, new Vector3(plot.X, plot.Y + Lift, plot.Z)), data);
                 else if (plot.HalfX > 0f) BuildArena(plot, data);
+                else if (IsBuildPlot(plot)) Entity(BoatStation, new Vector3(plot.X + StationOut, 0f, plot.Z), Quaternion.Euler(0f, 270f, 0f));      // its net lies behind it, away from the island
             }
+            FindPlots();
             foreach (var e in _spawned) if (e != null && e.net != null) _ids.Add(e.net.ID.Value);
             Interface.Oxide.DataFileSystem.WriteObject(EntityFile, _ids);
             Interface.Oxide.DataFileSystem.WriteObject(SignFile, _signs);

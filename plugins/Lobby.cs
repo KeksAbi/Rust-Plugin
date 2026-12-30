@@ -12,7 +12,7 @@ namespace Oxide.Plugins
     [Description("Arena lobby: players create rooms, the owner picks mode, arena and kit; build rooms on flat plots")]
     public class Lobby : RustPlugin
     {
-        [PluginReference] private Plugin AdminChatCommands, BaseManager, ReactionTrainer, RaidSim;
+        [PluginReference] private Plugin AdminChatCommands, BaseManager, PlotTools, ReactionTrainer, RaidSim;
 
         // ---------- knobs ----------
 
@@ -24,6 +24,8 @@ namespace Oxide.Plugins
         private const float ZoneSlack = 15f;        // metres past an arena's radius before a player is put back
         private const float BuildSlack = 60f;
         private const float PlotHalf = 80f;
+        private const float SeaSlack = 130f;        // builders may fly and sail this far from any build island
+        private const float StationReach = 60f, StationSide = 25f;      // the boat station in the water behind the east edge (LobbyWorld puts it there)
         private const float LobbyRadius = 73f;      // half a map grid (146 m) from the lobby spawn, measured flat
         private const float FenceWidth = 10f;       // walking into this ring outside LobbyRadius = back to spawn; beyond it you are free
         // Rating of one round: an even win gives 12, an even loss takes 8. The smallest win is more than the biggest loss, so nobody sinks by playing.
@@ -439,7 +441,12 @@ namespace Oxide.Plugins
                 }
                 t.Destroy();
                 room.Paused = false;
-                foreach (var p in players) KeepLayout(p);
+                foreach (var p in players)
+                {
+                    KeepLayout(p);
+                    string[] given;
+                    if (_given.TryGetValue(p.userID, out given) && !BeltRoles(p).SequenceEqual(given)) KeepBelt(p);
+                }
                 foreach (var p in players) DrawTools(p, room);       // too late to change the loadout
                 timer.Once(0.8f, () => { foreach (var p in players) if (p != null) UiKit.Hide(p, CountUi); });
             });
@@ -530,6 +537,7 @@ namespace Oxide.Plugins
         {
             Interface.Oxide.DataFileSystem.WriteObject("Lobby_Stats", _stats);
             Interface.Oxide.DataFileSystem.WriteObject("Lobby_Layouts", _layouts);
+            Interface.Oxide.DataFileSystem.WriteObject("Lobby_Belts", _belts);
         }
 
         // ---------- lifecycle ----------
@@ -539,6 +547,9 @@ namespace Oxide.Plugins
             _stats = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Stats>>("Lobby_Stats") ?? new Dictionary<ulong, Stats>();
             _layouts = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Dictionary<string, List<Slot>>>>("Lobby_Layouts") ?? _layouts;
             _kits = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, List<KitItem>>>("Lobby_Kits") ?? _kits;
+            _belts = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Belt>>("Lobby_Belts") ?? _belts;
+            _owners = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, ulong>>("Lobby_Plots") ?? _owners;
+            _open = Interface.Oxide.DataFileSystem.ReadObject<HashSet<ulong>>("Lobby_OpenPlots") ?? _open;
         }
 
         private void OnServerInitialized()
@@ -554,17 +565,33 @@ namespace Oxide.Plugins
             foreach (var loot in BaseNetworkable.serverEntities.OfType<BaseEntity>().Where(e => (e is DroppedItem || e is DroppedItemContainer) && InLobby(e, LobbyRadius + FenceWidth)).ToList()) loot.Kill();
             foreach (var player in BasePlayer.activePlayerList) Welcome(player);
             foreach (var sleeper in BasePlayer.sleepingPlayerList.ToList()) RemoveBody(sleeper);
+            // an older version brought shopkeepers here as if they had joined, and the save keeps them
+            var strays = Strays();
+            foreach (var npc in strays) npc.Kill();
+            if (strays.Count > 0) Puts("removed " + strays.Count + " NPCs from the lobby");
             timer.Every(2f, ZoneTick);
             timer.Every(0.5f, LobbyFence);
+            timer.Every(0.1f, () => { foreach (var p in BasePlayer.activePlayerList) Wall(p); });
             timer.Every(300f, SaveStats);
+            timer.Every(60f, () => { foreach (var id in _bagOut) { var p = BasePlayer.FindByID(id); if (p != null && !p.IsDead()) Loadout?.Call("SaveBuild", p); } });
+            timer.Once(5f, SweepPlots);
             timer.Every(2f, MakeMatches);      // arenas that private rooms gave back
         }
 
+        private List<BasePlayer> Strays() => BaseNetworkable.serverEntities.OfType<BasePlayer>().Where(p => p.IsNpc && InLobby(p)).ToList();
+
         private void OnLobbyWorldBuilt() => LoadArenas();
+
+        private bool _unloading;
+
+        private void OnServerShutdown()
+        {
+            foreach (var p in BasePlayer.activePlayerList) CloseBag(p);
+        }
 
         private void Unload()
         {
-            foreach (var id in _stash.Keys.ToList()) DropStash(id);
+            _unloading = true;          // every builder keeps the island, it stands as it is until he comes back
             foreach (var room in _rooms) { room.Over = true; ClearWalls(room); }      // a reload is nobody's defeat
             foreach (var player in BasePlayer.activePlayerList)
             {
@@ -577,6 +604,9 @@ namespace Oxide.Plugins
                 UiKit.Hide(player, FoesUi);
                 UiKit.Hide(player, ToolsUi);
             }
+            // the next load arms everybody again: the lobby kit must not count as their own then
+            foreach (var player in BasePlayer.activePlayerList) if (_armed.Contains(player.userID) && !player.IsDead()) LeaveLobbyKit(player);
+            foreach (var id in _stash.Keys.ToList()) DropStash(id);
             foreach (var id in _solo.ToList()) { var p = BasePlayer.FindByID(id); if (p != null) SetSolo(p, false); }
             UiKit.Navigation = new UiKit.NavItem[0];
             SaveStats();
@@ -747,7 +777,7 @@ namespace Oxide.Plugins
         private Arena FirstFree(Mode mode, Room except)
         {
             // custom arenas first: they are built for it
-            return _arenas.Where(a => Fits(mode, a)).OrderBy(a => !a.Lazy ? 0 : a.Category == "Monuments" ? 1 : 2)
+            return _arenas.Where(a => Fits(mode, a) && !_owners.ContainsKey(a.Key)).OrderBy(a => !a.Lazy ? 0 : a.Category == "Monuments" ? 1 : 2)
                 .FirstOrDefault(a => { var c = ClaimOf(a); return c == null || c == except; });
         }
 
@@ -797,6 +827,7 @@ namespace Oxide.Plugins
 
         private void OnPlayerSleepEnded(BasePlayer player)
         {
+            if (player.IsNpc) return;       // shopkeepers of the monuments wake up too when the server starts
             if (_lobbySpawn == null || _roomOf.ContainsKey(player.userID) || !_greeted.Add(player.userID)) return;
             Teleport(player, _lobbySpawn);
             Heal(player);
@@ -966,10 +997,12 @@ namespace Oxide.Plugins
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
             if (input == null || !input.WasJustPressed(BUTTON.FIRE_THIRD) || player.IsDead()) return;
+            Room room;
             var item = player.GetActiveItem();
             if (item != null && (item.info.shortname == "hammer" || item.info.shortname == "building.planner" || !string.IsNullOrEmpty(item.name))) return;
             if (UiKit.PageOf(player) != null) UiKit.Close(player);
-            else if (_roomOf.ContainsKey(player.userID)) OpenRoom(player);
+            else if (_roomOf.TryGetValue(player.userID, out room) && room.ModeKey == "build" && AdminChatCommands != null) AdminChatCommands.Call("ShowMenu", player);
+            else if (room != null) OpenRoom(player);
             else OpenMenu(player, "play");
         }
 
@@ -982,6 +1015,8 @@ namespace Oxide.Plugins
             _queue.RemoveAll(t => t.Id == player.userID);
             _run.Remove(player.userID);
             _kitOf.Remove(player.userID);
+            _given.Remove(player.userID);
+            _spare.Remove(player.userID);
             _armed.Remove(player.userID);
             RefreshPages();
         }
@@ -1015,9 +1050,10 @@ namespace Oxide.Plugins
             if (_roomOf.TryGetValue(player.userID, out current))
             {
                 if (current == room) { OpenRoom(player); return true; }
-                LeaveRoom(player, false);
             }
             if (room.Players.Count >= room.Max && room.Players.Count > 0) { Refuse(player, "Room " + room.Id + " is full."); return false; }
+            if (room.Players.Count > 0 && !MayEnter(player, PlotOf(room))) { Refuse(player, OwnerOnly); return false; }
+            if (current != null) LeaveRoom(player, false);
 
             if (room.Players.Count == 0)
             {
@@ -1027,7 +1063,8 @@ namespace Oxide.Plugins
                 room.Max = mode.Max;
                 room.Limit = mode.Limit;
                 var wanted = arenaKey != null ? _arenas.FirstOrDefault(a => a.Key == arenaKey) : null;
-                var arena = wanted != null && Fits(mode, wanted) && ClaimOf(wanted) == null ? wanted : FirstFree(mode, room);
+                ulong holder;
+                var arena = wanted != null && Fits(mode, wanted) && ClaimOf(wanted) == null && (!_owners.TryGetValue(wanted.Key, out holder) || holder == player.userID && mode.Key == "build") ? wanted : FirstFree(mode, room);
                 if (arena == null) { Refuse(player, "No matching arena is free right now."); return false; }
                 room.ArenaKey = arena.Key;
                 ResetScores(room);
@@ -1040,11 +1077,13 @@ namespace Oxide.Plugins
             if (room.Mode.Teams) room.Team[player.userID] = room.Team.Count(t => t.Value == 0) <= room.Team.Count(t => t.Value == 1) ? 0 : 1;
             SetBuffs(player, Builds(room));
             ClearLobbyKit(player);
+            if (room.Owner == player.userID) TakePlot(player, PlotOf(room));
             Broadcast(room, UiKit.Plain(player.displayName) + " joined room " + room.Id, "circle-check", UiKit.Success);
             if (Raids(room)) RaidSim?.Call("RaidJoined", room.Id, player);
             PutIntoArena(player, room);
             FlyRights(room);
-            if (room.Owner == player.userID) OpenRoom(player);
+            if (PlotOf(room) != null) { UiKit.Close(player); ShowHud(player); }       // straight to building
+            else if (room.Owner == player.userID) OpenRoom(player);
             else UiKit.Close(player);
             RefreshHuds(room);
             RefreshPages(player);
@@ -1055,6 +1094,18 @@ namespace Oxide.Plugins
         {
             Room room;
             if (!_roomOf.TryGetValue(player.userID, out room)) return;
+            CloseBag(player);
+            if (room.Owner == player.userID && PlotOf(room) != null && !_unloading)
+            {
+                foreach (var id in room.Players.Where(x => x != player.userID).ToList())
+                {
+                    var guest = Find(id);
+                    if (guest == null) continue;
+                    LeaveRoom(guest, true);
+                    Refuse(guest, "The owner has left this plot.");
+                }
+                TakePlot(player, null);
+            }
             _roomOf.Remove(player.userID);
             room.Players.Remove(player.userID);
             Fly(player, false);
@@ -1225,27 +1276,27 @@ namespace Oxide.Plugins
             Teleport(player, spot);
             Heal(player);
             if (room.Mode.Pvp) GiveKit(player, room);
-            else if (Builds(room)) GiveBuildStock(player);
+            else if (Builds(room)) OpenBag(player, room);
         }
 
-        // build rooms craft for free (AdminChatCommands), but the quick craft menu only offers what the
-        // inventory could pay for: so every player there carries one full stack of each resource and part
-        private static readonly string[] BuildStock =
-        {
-            "wood", "stones", "metal.fragments", "metal.refined", "cloth", "lowgradefuel", "scrap", "leather",
-            "gunpowder", "sulfur", "charcoal", "fat.animal", "gears", "metalspring", "metalpipe", "rope",
-            "sewingkit", "tarp", "sheetmetal", "roadsigns", "techparts", "riflebody", "smgbody", "semibody",
-        };
+        // ---------- what a builder carries: building plan and hammer at first, after that whatever he had when he left ----------
 
-        private static void GiveBuildStock(BasePlayer player)
+        [PluginReference] private Plugin Loadout;
+        private readonly HashSet<ulong> _bagOut = new HashSet<ulong>();      // carries it right now
+
+        private void OpenBag(BasePlayer player, Room room)
         {
-            foreach (var name in BuildStock)
+            if (room.ModeKey == "build" && _bagOut.Add(player.userID))
             {
-                var def = ItemManager.FindItemDefinition(name);
-                if (def == null || player.inventory.GetAmount(def.itemid) > 0) continue;
-                var item = ItemManager.Create(def, def.stackable);
-                if (item != null && !item.MoveToContainer(player.inventory.containerMain)) item.Remove();
+                player.inventory.Strip();
+                Loadout?.Call("LoadBuild", player);
             }
+            AdminChatCommands?.Call("GiveTools", player);
+        }
+
+        private void CloseBag(BasePlayer player)
+        {
+            if (_bagOut.Remove(player.userID) && !player.IsDead()) Loadout?.Call("SaveBuild", player);
         }
 
         // X is the game's key for "swap seats" and reaches the server as a command; on foot in a build room it switches flying
@@ -1311,12 +1362,13 @@ namespace Oxide.Plugins
 
         private void OnPlayerRespawned(BasePlayer player)
         {
+            if (player.IsNpc) return;
             Room room;
             Heal(player);
             StandUp(player);
             if (!_roomOf.TryGetValue(player.userID, out room) || room.Out.Contains(player.userID)) GiveLobbyKit(player);     // out of the round: train until it ends
             else if (room.Mode.Pvp) GiveKit(player, room);
-            else if (Builds(room)) GiveBuildStock(player);
+            else if (Builds(room)) OpenBag(player, room);
             else player.inventory.Strip();      // a raid: only what is in the base
         }
 
@@ -1333,8 +1385,9 @@ namespace Oxide.Plugins
         }
 
         // no loading screen of the game here: when a plugin reload cuts it off, the player stays in the dark
-        private static void Teleport(BasePlayer player, Spot spot)
+        private void Teleport(BasePlayer player, Spot spot)
         {
+            _landing[player.userID] = new KeyValuePair<float, Vector3>(Time.realtimeSinceStartup + 4f, spot.Pos);
             player.EnsureDismounted();
             player.Teleport(spot.Pos);
             player.viewAngles = new Vector3(0f, spot.Yaw, 0f);
@@ -1415,6 +1468,7 @@ namespace Oxide.Plugins
                 if (!item.MoveToContainer(player.inventory.containerBelt, -1, false) && !item.MoveToContainer(player.inventory.containerMain)) item.Remove();
             if (room.Mode.Teams) Wear(player, room.Team.ContainsKey(player.userID) && room.Team[player.userID] == 1 ? "hat.cap" : "hat.beenie");
             Arrange(player);
+            ArrangeBelt(player);
         }
 
         // ---------- own order of a kit: whatever a player moves around before the fight starts is kept for exactly this kit ----------
@@ -1614,6 +1668,99 @@ namespace Oxide.Plugins
                 if (!item.MoveToContainer(belt) && !item.MoveToContainer(main)) item.Remove();
         }
 
+        // ---------- own belt order: for every kit and every match, so it remembers what a slot is for (first gun, wall, healing), not the exact item ----------
+
+        private class Belt
+        {
+            public string[] Slots = new string[BeltSlots];
+            public HashSet<string> Bag = new HashSet<string>();     // moved out of the belt on purpose
+        }
+
+        private const int BeltSlots = 6;
+        private Dictionary<ulong, Belt> _belts = new Dictionary<ulong, Belt>();
+        private readonly Dictionary<ulong, string[]> _given = new Dictionary<ulong, string[]>();      // the belt as the player got it last
+        private readonly Dictionary<ulong, List<string>> _spare = new Dictionary<ulong, List<string>>();      // and the inventory without ammo
+
+        // "gun0" and "gun1" for the weapons of the kit, the name for everything else, null for a weapon that was picked up
+        private string Role(BasePlayer player, Item item)
+        {
+            if (item == null) return null;
+            var info = item.info.isRedirectOf ?? item.info;
+            if (info.category != ItemCategory.Weapon) return info.shortname;
+            string kit;
+            if (!_kitOf.TryGetValue(player.userID, out kit)) return null;
+            int n = kit.Split(' ').Select(x => x.Split('*')[0]).Where(x => KindOf(x) == ItemCategory.Weapon).ToList().IndexOf(info.shortname);
+            return n < 0 ? null : "gun" + n;
+        }
+
+        private static ItemCategory? KindOf(string role) => role.StartsWith("gun") ? ItemCategory.Weapon : ItemManager.FindItemDefinition(role)?.category;
+
+        private string[] BeltRoles(BasePlayer player) => Enumerable.Range(0, BeltSlots).Select(i => Role(player, player.inventory.containerBelt.GetSlot(i))).ToArray();
+
+        private List<string> BagRoles(BasePlayer player) =>
+            player.inventory.containerMain.itemList.Where(i => i.info.category != ItemCategory.Ammunition).Select(i => Role(player, i)).Where(r => r != null).ToList();
+
+        // the player moved something: in the countdown, in the fight or in a private room
+        private void CanMoveItem(Item item, PlayerInventory inventory, ItemContainerId target, int slot, int amount, ItemMoveModifier modifier)
+        {
+            var player = inventory?.baseEntity;
+            if (item == null || player == null || !HasKit(player) || (item.parent != inventory.containerBelt && item.parent != inventory.containerMain)) return;
+            NextTick(() => { if (player != null && !player.IsDestroyed && !player.IsDead() && HasKit(player)) KeepBelt(player); });
+        }
+
+        // not the lobby kit and not the stock of a build room
+        private bool HasKit(BasePlayer player)
+        {
+            Room room;
+            return _roomOf.TryGetValue(player.userID, out room) && room.Mode.Pvp && !room.Out.Contains(player.userID) && _given.ContainsKey(player.userID);
+        }
+
+        private void KeepBelt(BasePlayer player)
+        {
+            var now = BeltRoles(player).ToList();       // a list: Carbon's Contains for arrays fails on empty slots
+            string[] given;
+            if (now.All(r => r == null) || !_given.TryGetValue(player.userID, out given)) return;
+            Belt own;
+            if (!_belts.TryGetValue(player.userID, out own)) _belts[player.userID] = own = new Belt();
+            var old = own.Slots;
+            var bag = BagRoles(player);
+            own.Bag.ExceptWith(now);
+            own.Bag.UnionWith(bag.Where(r => !now.Contains(r) && bag.Count(x => x == r) > _spare[player.userID].Count(x => x == r)));     // more than the spare ones from the start
+            for (int i = 0; i < BeltSlots; i++)
+            {
+                if (old[i] == null || now[i] == old[i] || own.Bag.Contains(old[i])) continue;
+                // used up, or not in this kit and something else was put there for it: the slot stays reserved
+                if ((now[i] == null || now[i] == given[i]) && old.Count(r => r == old[i]) > now.Count(r => r == old[i])) now[i] = old[i];
+            }
+            own.Slots = now.ToArray();
+        }
+
+        private void ArrangeBelt(BasePlayer player)
+        {
+            Belt own;
+            if (_belts.TryGetValue(player.userID, out own)) SortBelt(player, own);
+            _given[player.userID] = BeltRoles(player);
+            _spare[player.userID] = BagRoles(player);
+        }
+
+        private void SortBelt(BasePlayer player, Belt own)
+        {
+            ItemContainer belt = player.inventory.containerBelt, main = player.inventory.containerMain;
+            var before = belt.itemList.OrderBy(i => i.position).ToList();
+            var free = Carried(player);
+            var order = new Item[BeltSlots];
+            System.Action<int, Item> take = (i, item) => { if (item != null) { order[i] = item; free.Remove(item); } };
+            for (int i = 0; i < BeltSlots; i++) if (own.Slots[i] != null && Role(player, belt.GetSlot(i)) == own.Slots[i]) take(i, belt.GetSlot(i));
+            for (int i = 0; i < BeltSlots; i++) if (own.Slots[i] != null && order[i] == null) take(i, free.FirstOrDefault(x => Role(player, x) == own.Slots[i]));
+            for (int i = 0; i < BeltSlots; i++) if (own.Slots[i] != null && order[i] == null) take(i, free.FirstOrDefault(x => KindOf(own.Slots[i]) == x.info.category && !own.Bag.Contains(Role(player, x) ?? "")));
+            for (int i = 0; i < BeltSlots; i++) if (order[i] == null) take(i, free.FirstOrDefault(x => before.Contains(x) && !own.Bag.Contains(Role(player, x) ?? "")));
+            if (Enumerable.Range(0, BeltSlots).All(i => belt.GetSlot(i) == order[i])) return;
+            foreach (var item in before.Concat(order.Where(x => x != null)).Distinct()) item.RemoveFromContainer();
+            for (int i = 0; i < BeltSlots; i++) if (order[i] != null) order[i].MoveToContainer(belt, i, false);
+            foreach (var item in before.Where(x => x.parent == null))
+                if (!item.MoveToContainer(main) && !item.MoveToContainer(belt)) item.Remove();
+        }
+
         // "item amount" pairs with another amount of one item
         private static string Supply(string pairs, string item, int amount)
         {
@@ -1703,7 +1850,9 @@ namespace Oxide.Plugins
             return RaidSim == null ? true : RaidSim.Call("RaidDamage", room.Id, victim, info);
         }
 
-        private static bool Covers(Arena a, Vector3 p) => a.Build && !a.Lazy ? InSquare(a, p, PlotHalf + 5f) : Vector3.Distance(p, a.Center) <= a.Radius + 5f;
+        private static bool Covers(Arena a, Vector3 p) => a.Build && !a.Lazy ? InSquare(a, p, PlotHalf + 5f) || AtStation(a, p) : Vector3.Distance(p, a.Center) <= a.Radius + 5f;
+
+        private static bool AtStation(Arena a, Vector3 p) => a.Build && !a.Lazy && p.x > a.Center.x + PlotHalf && p.x < a.Center.x + PlotHalf + StationReach && Mathf.Abs(p.z - a.Center.z) < StationSide;
 
         private static bool InSquare(Arena a, Vector3 p, float half) => Mathf.Abs(p.x - a.Center.x) <= half && Mathf.Abs(p.z - a.Center.z) <= half;
 
@@ -1752,7 +1901,7 @@ namespace Oxide.Plugins
             // in the raid nobody builds, but ladders, barricades and bags from the boxes may be placed
             if (Raids(room) && !Builds(room) && (room.Phase != "raid" || prefab.fullName.Contains("/building core/"))) { Refuse(player, "No building during the raid."); return false; }
             bool inside = arena.Lazy ? Vector3.Distance(arena.Center, pos) <= arena.Radius : InSquare(arena, pos, PlotHalf);
-            if (inside) return null;
+            if (inside || room.ModeKey == "build" && (AtStation(arena, pos) || player.GetParentEntity() is PlayerBoat)) return null;
             Refuse(player, "You can only build on your own plot.");
             return false;
         }
@@ -1771,6 +1920,7 @@ namespace Oxide.Plugins
                 return;
             }
             if (!room.Mode.Pvp) return;
+            CloseBag(victim);           // comes back with him
             victim.inventory.Strip();   // nothing to loot, nothing dropped
             var attacker = info?.InitiatorPlayer;
             Room other;
@@ -1951,16 +2101,18 @@ namespace Oxide.Plugins
                 if (_lobbySpawn == null || _roomOf.ContainsKey(player.userID) || player.IsDead() || player.IsSleeping()) continue;
                 if (InLobby(player)) { var held = player.GetActiveItem(); if (held != null && held.hasCondition) held.condition = held.maxCondition; }
                 if (!RealPlayer(player) || ReactionTrainer?.Call("InRange", (ulong)player.userID) is true) continue;
+                KeyValuePair<float, Vector3> landing;
+                if (_landing.TryGetValue(player.userID, out landing) && Time.realtimeSinceStartup < landing.Key) continue;      // the client still reports where it was before
                 bool armed = _armed.Contains(player.userID);
                 if (armed && !InLobby(player, LobbyRadius + FenceWidth)) { LeaveLobbyKit(player); Reply(player, "You left the lobby: its weapons stay there."); }
                 else if (!armed && InLobby(player) && !player.IsFlying) GiveLobbyKit(player);       // back on the island
             }
-            foreach (var room in _rooms)
+            foreach (var room in _rooms.ToList())
             {
                 if (room.Players.Count == 0) continue;
                 var arena = ArenaOf(room);
                 if (arena == null) continue;
-                foreach (var id in room.Players)
+                foreach (var id in room.Players.ToList())
                 {
                     var p = BasePlayer.FindByID(id);
                     if (p == null || p.IsDead() || p.IsSleeping() || room.Out.Contains(id)) continue;
@@ -1968,11 +2120,279 @@ namespace Oxide.Plugins
                     bool outside = room.Mode.Pvp
                         ? Vector2.Distance(new Vector2(pos.x, pos.z), new Vector2(arena.Center.x, arena.Center.z)) > arena.Radius + ZoneSlack
                         : !p.IsAdmin && (arena.Lazy ? Vector3.Distance(pos, arena.Center) > arena.Radius + BuildSlack : !InSquare(arena, pos, PlotHalf + BuildSlack));
+                    if (outside && room.ModeKey == "build" && !arena.Lazy && _arenas.Any(a => a.Build && !a.Lazy && InSquare(a, pos, PlotHalf + SeaSlack))) outside = false;
                     if (!outside) continue;
                     Refuse(p, "Back to the arena.");
                     Teleport(p, SpawnFor(p, room));
                 }
             }
+        }
+
+        // ---------- build islands: each belongs to one player, an invisible wall keeps everybody else out ----------
+
+        private const string OwnerOnly = "Only the owner gets onto this plot.";
+        private const float WallGap = 11f;          // the wall stands where the island ends in the water
+
+        // Island -> whose build stands there. Leaving saves the build and empties the island, the next island gets it back.
+        // After a restart or a reload the entry is still there, and so is the build: its owner gets the same island again.
+        private Dictionary<string, ulong> _owners = new Dictionary<string, ulong>();
+        private HashSet<ulong> _open = new HashSet<ulong>();                 // owners who let their team in
+        private readonly Dictionary<ulong, float> _wallTold = new Dictionary<ulong, float>();
+        private readonly Dictionary<ulong, KeyValuePair<float, Vector3>> _landing = new Dictionary<ulong, KeyValuePair<float, Vector3>>();     // teleported a moment ago: until when, where to
+
+        private void SavePlots() => Interface.Oxide.DataFileSystem.WriteObject("Lobby_Plots", _owners);
+
+        // the island this room builds on
+        private string PlotOf(Room room)
+        {
+            var arena = room.ModeKey == "build" ? ArenaOf(room) : null;
+            return arena == null || arena.Lazy ? null : arena.Key;
+        }
+
+        // gives back every other island of this player and takes this one (null = none)
+        private void TakePlot(BasePlayer player, string key)
+        {
+            if (_unloading) return;
+            foreach (var old in _owners.Where(x => x.Value == player.userID && x.Key != key).Select(x => x.Key).ToList())
+            {
+                var was = _arenas.FirstOrDefault(a => a.Key == old);
+                if (was != null && !Equals(PlotTools?.Call("PlotLeft", player, old, was.Center, PlotHalf), true))
+                {
+                    Refuse(player, "Your build on " + was.Name + " could not be saved, so it stays there for you.");
+                    continue;
+                }
+                _owners.Remove(old);
+            }
+            ulong holder;
+            if (key != null && !_owners.TryGetValue(key, out holder))
+            {
+                _owners[key] = player.userID;
+                PlotTools?.Call("PlotTaken", player, key, _arenas.First(a => a.Key == key).Center, PlotHalf);
+            }
+            SavePlots();
+        }
+
+        // a world that was saved at another moment than the list of owners: nothing stands on an island of nobody
+        private void SweepPlots()
+        {
+            // the world is older than the list: the island stands empty, so let its owner claim it anew and get the save back
+            foreach (var a in _arenas.Where(a => _owners.ContainsKey(a.Key) && ClaimOf(a) == null).ToList())
+            {
+                var parts = BaseManager?.Call("PlotParts", a.Center, PlotHalf) as HashSet<BaseEntity>;
+                if (parts != null && parts.Count == 0) _owners.Remove(a.Key);
+            }
+            SavePlots();
+            foreach (var a in _arenas.Where(a => a.Build && !a.Lazy && !_owners.ContainsKey(a.Key) && ClaimOf(a) == null)) BaseManager?.Call("PlotClear", null, a.Center, PlotHalf);
+        }
+
+        private void OnNewSave(string filename)
+        {
+            _owners.Clear();            // a new map: the builds come back from their saves
+            SavePlots();
+        }
+
+        // the next free island of this kind; who already has one there goes back to it
+        private void JoinBiome(BasePlayer player, string biome)
+        {
+            var all = _arenas.Where(a => a.Build && !a.Lazy && BiomeOf(a) == biome).ToList();
+            ulong holder;
+            var plot = all.FirstOrDefault(a => _owners.TryGetValue(a.Key, out holder) && holder == player.userID) ?? all.FirstOrDefault(a => !_owners.ContainsKey(a.Key) && ClaimOf(a) == null);
+            if (plot == null) { Refuse(player, "All these plots are taken right now, pick another biome."); return; }
+            JoinBuild(player, plot.Key);
+        }
+
+        private static string BiomeOf(Arena a) => a.Key.StartsWith("build_") ? a.Key.Substring(6).TrimEnd('0', '1', '2', '3', '4', '5', '6', '7', '8', '9') : null;
+
+        private bool MayEnter(BasePlayer player, string plot)
+        {
+            ulong owner;
+            if (plot == null || player.IsAdmin) return true;
+            if (!_owners.TryGetValue(plot, out owner)) return false;
+            return owner == player.userID || _open.Contains(owner) && player.Team != null && player.Team.members.Contains(owner);
+        }
+
+        // Ten times a second: who has come through the wall of a foreign island stands in front of it again. A real wall is not
+        // possible, the client only collides with what it can see.
+        private void Wall(BasePlayer player)
+        {
+            if (player == null || player.IsDead() || player.IsSleeping() || player.IsAdmin) return;
+            var p = player.transform.position;
+            var a = _arenas.FirstOrDefault(x => x.Build && !x.Lazy && (InSquare(x, p, PlotHalf + WallGap) || AtStation(x, p)));
+            if (a == null) return;
+            Room room;
+            if (_roomOf.TryGetValue(player.userID, out room) && room.ArenaKey == a.Key || MayEnter(player, a.Key)) return;
+            // The client still reports its old place for a moment after a teleport, and that may be the island he has just given
+            // back. Pushing him out there would undo the teleport, so he goes on to where he was sent.
+            KeyValuePair<float, Vector3> landing;
+            if (_landing.TryGetValue(player.userID, out landing) && Time.realtimeSinceStartup < landing.Key) { player.Teleport(landing.Value); return; }
+            float dx = p.x - a.Center.x, dz = p.z - a.Center.z, out1 = PlotHalf + WallGap + 1f;
+            if (AtStation(a, p) && dx > PlotHalf + WallGap) dz = (dz < 0f ? -1f : 1f) * (StationSide + 1f);
+            else if (Mathf.Abs(dx) > Mathf.Abs(dz) && !(dx > 0f && Mathf.Abs(dz) < StationSide)) dx = dx < 0f ? -out1 : out1;
+            else dz = dz < 0f ? -out1 : out1;
+            player.EnsureDismounted();
+            if (player.HasParent()) player.SetParent(null, true, true);
+            player.Teleport(new Vector3(a.Center.x + dx, Mathf.Max(p.y, 0.5f), a.Center.z + dz));
+            float told;
+            if (_wallTold.TryGetValue(player.userID, out told) && Time.realtimeSinceStartup < told) return;
+            _wallTold[player.userID] = Time.realtimeSinceStartup + 4f;
+            Refuse(player, OwnerOnly);
+        }
+
+        // for PlotTools: key, centre and half size of the island this player builds on, if the room is his, if the plot is private; null = not on an island
+        private object[] BuildPlot(BasePlayer player)
+        {
+            Room room;
+            if (player == null || !_roomOf.TryGetValue(player.userID, out room) || room.ModeKey != "build") return null;
+            var arena = ArenaOf(room);
+            return arena == null || arena.Lazy ? null : new object[] { arena.Key, arena.Center, PlotHalf, room.Owner == player.userID || player.IsAdmin, !_open.Contains(room.Owner), room.Players.ToList(), room.Owner };
+        }
+
+        // for PlotTools: key -> middle of every island, w = 1 while a raid runs there
+        private Dictionary<string, Vector4> BuildIslands() => _arenas.Where(a => a.Build && !a.Lazy).ToDictionary(a => a.Key, a =>
+        {
+            var claim = ClaimOf(a);
+            return new Vector4(a.Center.x, a.Center.y, a.Center.z, claim != null && claim.ModeKey != "build" ? 1f : 0f);
+        });
+
+        private void RefreshHud(BasePlayer player) => ShowHud(player);
+
+        private bool SetPlotPrivate(BasePlayer player, bool on)
+        {
+            var plot = BuildPlot(player);
+            if (plot == null || !(bool)plot[3]) return false;
+            string key = (string)plot[0];
+            ulong owner = _roomOf[player.userID].Owner;
+            if (!on) _open.Add(owner);
+            else
+            {
+                _open.Remove(owner);
+                foreach (var id in _roomOf[player.userID].Players.ToList())
+                {
+                    var p = Find(id);
+                    if (p == null || MayEnter(p, key)) continue;
+                    LeaveRoom(p, true);
+                    Refuse(p, "This plot is private now.");
+                }
+            }
+            Interface.Oxide.DataFileSystem.WriteObject("Lobby_OpenPlots", _open);
+            RefreshPages();
+            return true;
+        }
+
+        // RCON self-check with three people without admin rights: wall, team, and a build and its bag that move along. Nobody may build meanwhile
+        [ConsoleCommand("lobby.plottest")]
+        private void CmdPlotTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var inWall = _arenas.Where(a => !a.Build).SelectMany(a => a.Spawns.Concat(a.A).Concat(a.B)).Concat(new[] { _lobbySpawn }).Count(s => _arenas.Any(x => x.Build && !x.Lazy && (InSquare(x, s.Pos, PlotHalf + WallGap) || AtStation(x, s.Pos))));
+            if (inWall > 0) { Puts("plottest: " + inWall + " spawns lie behind a plot wall"); return; }
+            if (_arenas.Count(a => BiomeOf(a) == "snow" && !_owners.ContainsKey(a.Key)) < 1 || _arenas.Count(a => BiomeOf(a) == "desert" && !_owners.ContainsKey(a.Key)) < 1) { Puts("plottest: needs a free snow and a free desert plot"); return; }
+            var problems = new List<string>();
+            var bots = new List<BasePlayer>();
+            for (int i = 0; i < 3; i++)
+            {
+                var b = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", new Vector3(0f, 700f, 0f)) as BasePlayer;
+                b.enableSaving = false;
+                b.userID = 9100UL + (ulong)i;
+                b.UserIDString = b.userID.ToString();
+                b.displayName = "Plot " + i;
+                b.Spawn();
+                bots.Add(b);
+                _bots[b.userID] = b;
+                RelationshipManager.ServerInstance.playerToTeam.Remove(b.userID);
+            }
+            System.Action forget = () => { foreach (var b in bots) { Loadout?.Call("ForgetTester", (ulong)b.userID); BaseManager?.Call("ForgetTester", (ulong)b.userID); } };
+            forget();
+            BasePlayer host = bots[0], mate = bots[1], stranger = bots[2];
+            var team = RelationshipManager.ServerInstance.CreateTeam();
+            team.AddPlayer(host);
+            team.AddPlayer(mate);
+            System.Func<BasePlayer, Arena> at = b => { Room r; return _roomOf.TryGetValue(b.userID, out r) ? ArenaOf(r) : null; };
+            System.Func<BasePlayer, Arena, bool> pushed = (b, a) => { _landing.Remove(b.userID); b.Teleport(a.Center + new Vector3(20f, 3f, -60f)); Wall(b); return !InSquare(a, b.transform.position, PlotHalf + WallGap) && !AtStation(a, b.transform.position); };
+            System.Func<Arena, int> parts = a => BaseNetworkable.serverEntities.OfType<DecayEntity>().Count(e => !(e is BoatBuildingStation) && InSquare(a, e.transform.position, PlotHalf));
+            System.Func<string, int, int> carries = (item, slot) => { var i = host.inventory.containerMain.GetSlot(slot); return i != null && i.info.shortname == item ? i.amount : 0; };
+            Arena snow = null, desert = null;
+            System.Action[] steps =
+            {
+                () =>
+                {
+                    JoinBiome(host, "snow");
+                    snow = at(host);
+                    if (snow == null || BiomeOf(snow) != "snow" || !_owners.ContainsKey(snow.Key)) throw new System.Exception("no snow plot");
+                    if (host.IsAdmin) problems.Add("a builder counts as admin");
+                    var belt = host.inventory.containerBelt;
+                    if (belt.GetSlot(0)?.info.shortname != "building.planner" || belt.GetSlot(1)?.info.shortname != "hammer" || host.inventory.containerMain.itemList.Any(i => i.position < MainSlots)) problems.Add("the first inventory is not just plan and hammer");
+                    if (!pushed(stranger, snow) || !pushed(mate, snow)) problems.Add("somebody gets through the wall");
+                    stranger.Teleport(snow.Center + new Vector3(PlotHalf + 30f, 2f, 5f));
+                    Wall(stranger);
+                    if (AtStation(snow, stranger.transform.position)) problems.Add("somebody gets to the boat station");
+                    host.Teleport(snow.Center + Vector3.up * 3f);
+                    Wall(host);
+                    if (!InSquare(snow, host.transform.position, PlotHalf)) problems.Add("the owner bounces off his own wall");
+                    var empty = _arenas.First(a => BiomeOf(a) == "desert" && !_owners.ContainsKey(a.Key));
+                    if (!pushed(host, empty)) problems.Add("somebody gets onto an empty plot without picking it");
+                    if (JoinRoom(stranger, _roomOf[host.userID]) || JoinRoom(mate, _roomOf[host.userID])) problems.Add("somebody joins a closed plot from the list");
+                    if (!SetPlotPrivate(host, false) || !pushed(stranger, snow) || pushed(mate, snow)) problems.Add("open for the team does not mean the team only");
+                    if (!JoinRoom(mate, _roomOf[host.userID])) problems.Add("the team cannot build along");
+                    if ((bool)BuildPlot(mate)[3]) problems.Add("a guest may change the plot");
+
+                    var block = GameManager.server.CreateEntity("assets/prefabs/building core/foundation/foundation.prefab", snow.Center + new Vector3(12f, 0.5f, 7f)) as BuildingBlock;
+                    block.OwnerID = host.userID;
+                    block.Spawn();
+                    block.AttachToBuilding(BuildingManager.server.NewBuildingID());
+                    ItemManager.CreateByName("scrap", 77).MoveToContainer(host.inventory.containerMain, 5);
+                },
+                () =>
+                {
+                    if (parts(snow) != 1) problems.Add("the test foundation is missing: " + parts(snow));
+                    JoinBiome(host, "desert");
+                    desert = at(host);
+                    if (desert == null || BiomeOf(desert) != "desert") throw new System.Exception("no desert plot");
+                    if (!InSquare(desert, host.transform.position, 5f)) problems.Add("he does not start on the plot he picked");
+                    host.Teleport(snow.Center + Vector3.up);         // a late report of the old place
+                    Wall(host);
+                    if (!InSquare(desert, host.transform.position, 5f)) problems.Add("the wall of the old plot undoes the teleport to the new one");
+                    host.Teleport(_lobbySpawn.Pos);
+                    CmdHome(host, "home", null);
+                    if (at(host) != desert || !InSquare(desert, host.transform.position, 5f)) problems.Add("/home does not lead to the plot");
+                    if (at(mate) != null) problems.Add("the guest stays behind on a plot without owner");
+                    if (_owners.ContainsKey(snow.Key)) problems.Add("the old plot is not given back");
+                },
+                () =>
+                {
+                    if (parts(snow) != 0) problems.Add("the old plot still has " + parts(snow) + " parts");
+                    var moved = BaseNetworkable.serverEntities.OfType<BuildingBlock>().FirstOrDefault(e => InSquare(desert, e.transform.position, PlotHalf));
+                    if (moved == null || parts(desert) != 1) problems.Add("the build did not come along: " + parts(desert));
+                    else if (Vector3.Distance(moved.transform.position - desert.Center, new Vector3(12f, 0.5f, 7f)) > 0.1f) problems.Add("the build stands somewhere else: " + (moved.transform.position - desert.Center));
+                    if (carries("scrap", 5) != 77) problems.Add("the bag did not come along");
+                    LeaveRoom(host, false);
+                    if (_owners.ContainsValue(host.userID)) problems.Add("a plot stays taken after leaving");
+                    host.inventory.Strip();
+                },
+                () =>
+                {
+                    if (parts(desert) != 0) problems.Add("leaving does not clear the plot");
+                    JoinBiome(host, "snow");
+                },
+                () =>
+                {
+                    if (at(host) == null || parts(at(host)) != 1) problems.Add("coming back later does not bring the build back");
+                    if (carries("scrap", 5) != 77) problems.Add("coming back later does not bring the bag back");
+                },
+            };
+            System.Action<int> run = null;
+            run = n =>
+            {
+                try { if (n < steps.Length) { steps[n](); timer.Once(1.5f, () => run(n + 1)); return; } }
+                catch (System.Exception e) { problems.Add("step " + n + ": " + e); }
+                foreach (var b in bots) LeaveRoom(b, false);
+                if (_open.Remove(host.userID)) Interface.Oxide.DataFileSystem.WriteObject("Lobby_OpenPlots", _open);
+                team.Disband();
+                forget();
+                foreach (var b in bots) { RelationshipManager.ServerInstance.playerToTeam.Remove(b.userID); _bots.Remove(b.userID); _stats.Remove(b.userID); _bagOut.Remove(b.userID); if (!b.IsDestroyed) b.Kill(); }
+                Puts("plottest: " + (problems.Count == 0 ? "PASS" : string.Join("; ", problems)));
+            };
+            run(0);
         }
 
         // RCON self-check: every arena has spawn points, every kit item exists, the lobby spawn is known
@@ -2008,6 +2428,7 @@ namespace Oxide.Plugins
                 }
             }
             if (_lobbySpawn == null) problems.Add("no lobby spawn");
+            if (Strays().Count > 0) problems.Add(Strays().Count + " NPCs stand in the lobby");
             foreach (var item in LobbyBelt.Concat(LobbyMain).Concat(LobbyPack).Select(g => g[0]).Concat(LobbyMods).Concat(LobbyAmmo)) if (ItemManager.FindItemDefinition(item) == null) problems.Add("unknown lobby item " + item);
             // the lobby kit on a throwaway bot: all guns loaded, attachments on, ammo in the hidden slots, nothing left afterwards
             var bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", (_lobbySpawn?.Pos ?? Vector3.zero) + Vector3.up * 200f) as BasePlayer;
@@ -2033,7 +2454,8 @@ namespace Oxide.Plugins
                 int left = inv.containerBelt.itemList.Count + inv.containerMain.itemList.Count + inv.containerWear.itemList.Count;
                 if (left > 0) problems.Add("lobby kit leaves " + left + " items behind");
                 foreach (var key in Weapons.Select(w => w.Key).Concat(Playlists.SelectMany(p => p.Pool)).Distinct()) TestKit(bot, key, problems);
-                TestLayout(bot, problems);
+                try { TestLayout(bot, problems); TestBelt(bot, problems); }
+                catch (System.Exception e) { problems.Add("layout test stopped: " + e); _layouts.Remove(bot.userID); _belts.Remove(bot.userID); }
                 bot.Kill();
             }
             try { TestMatch(problems); }
@@ -2094,6 +2516,43 @@ namespace Oxide.Plugins
             Puts("kit " + key + ": " + string.Join(", ", belt.Select(b => b.info.shortname + (b.amount > 1 ? " x" + b.amount : "") +
                  (b.contents != null && b.contents.itemList.Count > 0 ? " (" + string.Join(" ", b.contents.itemList.Select(m => m.info.shortname.Replace("weapon.mod.", ""))) + ")" : ""))) + "; " + armor.Name);
             inv.Strip();
+        }
+
+        // wall, gun, healing: sorted once with one kit, it holds for every other kit, also after something was used up
+        private void TestBelt(BasePlayer bot, List<string> problems)
+        {
+            System.Action<string> give = key => GiveKit(bot, new Room { ModeKey = "ranked", WeaponKey = key });
+            ItemContainer belt = bot.inventory.containerBelt;
+            System.Func<string> order = () => string.Join(" ", Enumerable.Range(0, BeltSlots).Select(i => (belt.GetSlot(i)?.info.shortname ?? "-") + "*" + (belt.GetSlot(i)?.amount ?? 0)));
+            System.Action<string, string> expect = (what, wanted) => { if (order() != wanted) problems.Add("own belt, " + what + ": " + order() + " instead of " + wanted); };
+            System.Action<string[]> sort = names =>
+            {
+                var items = Carried(bot);
+                foreach (var item in items) item.RemoveFromContainer();
+                for (int i = 0; i < names.Length; i++) { var item = items.First(x => x.parent == null && x.info.shortname == names[i]); item.MoveToContainer(belt, i, false); }
+                foreach (var item in items.Where(x => x.parent == null)) item.MoveToContainer(bot.inventory.containerMain);
+            };
+            int carried = 0;
+            System.Func<int> count = () => Carried(bot).Sum(i => i.amount);
+            give("ak");
+            carried = count();
+            sort(new[] { "barricade.wood.cover", "rifle.ak", "syringe.medical", "largemedkit", "syringe.medical", "syringe.medical" });
+            string ak = order();
+            KeepBelt(bot);
+            give("ak"); expect("same gun", ak);
+            if (count() != carried) problems.Add("own belt: " + count() + " items instead of " + carried);
+            give("lr"); expect("another gun", ak.Replace("rifle.ak", "rifle.lr300"));
+            give("bow+nailgun"); expect("primitive kit", "barricade.wood.cover*2 bow.hunting*1 syringe.medical*1 bandage*3 bandage*2 pistol.nailgun*1");
+            KeepBelt(bot);                                                        // the bandages only stand in for the medkit
+            give("ak"); expect("after a primitive kit", ak);
+            belt.GetSlot(3).Remove(); belt.GetSlot(0).Remove(); ItemManager.DoRemoves();
+            KeepBelt(bot);
+            give("ak"); expect("after using things up", ak);
+            Puts("own belt: " + order());
+            _belts.Remove(bot.userID);
+            _given.Remove(bot.userID); _spare.Remove(bot.userID);
+            _kitOf.Remove(bot.userID);
+            bot.inventory.Strip();
         }
 
         // moved around before the start, the same kit comes back in the same order; another kit does not care
@@ -2243,7 +2702,7 @@ namespace Oxide.Plugins
                     if (size == 2) TestDraw(bots, problems);
                 }
                 foreach (var bot in bots) { _bots.Remove(bot.userID); _run.Remove(bot.userID); }
-                foreach (var bot in bots) { _stats.Remove(bot.userID); bot.Kill(); }
+                foreach (var bot in bots) { _stats.Remove(bot.userID); _layouts.Remove(bot.userID); _belts.Remove(bot.userID); _given.Remove(bot.userID); _spare.Remove(bot.userID); _kitOf.Remove(bot.userID); bot.Kill(); }
             }
             SaveStats();
         }
@@ -2404,6 +2863,17 @@ namespace Oxide.Plugins
             Reply(player, "Back in the lobby.", "check", UiKit.Success);
         }
 
+        [ChatCommand("home")]
+        private void CmdHome(BasePlayer player, string command, string[] args)
+        {
+            Room room;
+            if (player.IsDead()) return;
+            if (_roomOf.TryGetValue(player.userID, out room) && room.ModeKey != "build") { Refuse(player, "Leave this room first: /leave"); return; }
+            string key = _owners.FirstOrDefault(x => x.Value == player.userID).Key ?? (room != null ? PlotOf(room) : null);      // a guest: the plot he builds on
+            if (key == null) { Refuse(player, "You have no plot right now. Pick a biome, your last build comes back there."); OpenMenu(player, "build"); return; }
+            JoinBuild(player, key);
+        }
+
         [ChatCommand("join")]
         private void CmdJoin(BasePlayer player, string command, string[] args)
         {
@@ -2438,6 +2908,7 @@ namespace Oxide.Plugins
                 case "size": _teamSize[player.userID] = Mathf.Clamp(arg.GetInt(1, 1), 1, 2); OpenMenu(player, "match"); return;
                 case "join": JoinNumber(player, arg.GetInt(1)); return;
                 case "build": JoinBuild(player, arg.GetString(1)); return;
+                case "biome": JoinBiome(player, arg.GetString(1)); return;
                 case "leave": _queue.RemoveAll(t => t.Id == player.userID); LeaveRoom(player, true); ShowHud(player); return;
                 case "solo":
                     if (_roomOf.ContainsKey(player.userID)) { Refuse(player, "Solo works in the lobby only."); return; }
@@ -2484,8 +2955,9 @@ namespace Oxide.Plugins
                     room.Team.Clear();
                     int t = 0;
                     foreach (var id in room.Players) { if (mode.Teams) room.Team[id] = t++ % 2; }
-                    foreach (var id in room.Players) { var p = BasePlayer.FindByID(id); if (p != null) { SetBuffs(p, mode.Key == "build"); if (!mode.Pvp) p.inventory.Strip(); } }
+                    foreach (var id in room.Players) { var p = BasePlayer.FindByID(id); if (p != null) { CloseBag(p); SetBuffs(p, mode.Key == "build"); if (!mode.Pvp) p.inventory.Strip(); } }
                     ResetScores(room);
+                    TakePlot(player, PlotOf(room));
                     RestartRound(room);
                     FlyRights(room);
                     break;
@@ -2496,7 +2968,10 @@ namespace Oxide.Plugins
                     if (arena == null || !Fits(room.Mode, arena) || Raids(room)) break;
                     var claim = ClaimOf(arena);
                     if (claim != null && claim != room) { Refuse(player, arena.Name + " is in use by room " + claim.Id + "."); break; }
+                    ulong holder;
+                    if (_owners.TryGetValue(arena.Key, out holder) && holder != player.userID) { Refuse(player, arena.Name + " is taken."); break; }
                     room.ArenaKey = arena.Key;
+                    TakePlot(player, PlotOf(room));
                     ResetScores(room);
                     RestartRound(room);
                     break;
@@ -2592,7 +3067,7 @@ namespace Oxide.Plugins
             foreach (var p in room.Players.Select(BasePlayer.FindByID).Where(p => p != null))
             {
                 SetBuffs(p, Builds(room));
-                if (Builds(room) && !p.IsDead()) GiveBuildStock(p);
+                if (Builds(room) && !p.IsDead()) OpenBag(p, room);
             }
             FlyRights(room);
             RefreshHuds(room);
@@ -2631,7 +3106,11 @@ namespace Oxide.Plugins
             var arena = _arenas.FirstOrDefault(a => a.Key == arenaKey && a.Build);
             if (arena == null) return;
             var claim = ClaimOf(arena);
+            Room room;
+            if (claim != null && _roomOf.TryGetValue(player.userID, out room) && room == claim) { UiKit.Close(player); PutIntoArena(player, room); return; }
             if (claim != null) { JoinRoom(player, claim); return; }
+            ulong holder;
+            if (_owners.TryGetValue(arena.Key, out holder) && holder != player.userID) { Refuse(player, arena.Name + " is taken."); return; }
             JoinRoom(player, NewRoom(), arena.Key, "build");
         }
 
@@ -2884,23 +3363,49 @@ namespace Oxide.Plugins
             ui.Header("Build", "Pick a place. You get your own building room there.", "lobby.ui tab play");
             ui.Segments(ui.Root, 672, 20, 300, 32, PlotTabs, tab, "lobby.ui plots");
 
-            const float w = 227, h = 66, gap = 12;
-            var list = _arenas.Where(a => a.Build && a.Category == tab).Take(16).ToList();
+            if (tab == "Biome" && _arenas.Any(a => Biomes.Any(b => b[0] == BiomeOf(a)))) DrawBiomes(ui, player);
+            var list = tab == "Biome" && _arenas.Any(a => Biomes.Any(b => b[0] == BiomeOf(a))) ? new List<Arena>() : _arenas.Where(a => a.Build && a.Category == tab).Take(20).ToList();
+            int columns = list.Count > 16 ? 5 : 4;        // the islands lie in rows of five
+            const float h = 66, gap = 12;
+            float w = (944f - (columns - 1) * gap) / columns;
             for (int i = 0; i < list.Count; i++)
             {
                 var claim = ClaimOf(list[i]);
-                string box = ui.Box(ui.Root, 28 + i % 4 * (w + gap), 80 + i / 4 * (h + gap), w, h, ui.Step(i / 4));
+                ulong holder;
+                bool closed = _owners.TryGetValue(list[i].Key, out holder) && !MayEnter(player, list[i].Key);
+                string box = ui.Box(ui.Root, 28 + i % columns * (w + gap), 80 + i / columns * (h + gap), w, h, ui.Step(i / columns));
                 string card = ui.CardTap(box, 0, 0, w, h, "lobby.ui build " + list[i].Key, 14);
                 string tile = ui.Panel(card, 14, 14, 38, 38, claim == null ? ui.T.Fill : UiKit.Build, 10);
-                ui.Icon(tile, tab == "Biome" ? "leaf" : tab == "Caves" ? "flag" : "hexagon", 10, 10, 18, ui.T.Text);
+                ui.Icon(tile, closed ? "lock" : tab == "Biome" ? "leaf" : tab == "Caves" ? "flag" : "hexagon", 10, 10, 18, ui.T.Text);
                 ui.Text(card, 64, 13, w - 74, 20, list[i].Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-                ui.Text(card, 64, 33, w - 74, 18, claim == null ? "Free" : Short(NameOf(claim.Owner), 14) + " · " + claim.Players.Count + " building", 12, claim == null ? ui.T.Muted : UiKit.Ink(UiKit.Build));
+                ui.Text(card, 64, 33, w - 74, 18, closed ? "Taken" : claim == null ? "Free" : Short(NameOf(claim.Owner), 14) + " · " + claim.Players.Count + " building", 12, claim == null ? ui.T.Muted : UiKit.Ink(UiKit.Build));
             }
 
             Room room;
             bool tools = player.IsAdmin || _roomOf.TryGetValue(player.userID, out room) && Builds(room), bases = tools && BaseManager != null;
             ToolCard(ui, 28, bases ? 466 : 944, "wrench", "Building tools", tools ? "Grades, skins, colors and symmetry" : "Available as soon as you are in a build room", tools ? "menu.open" : null);
             if (bases) ToolCard(ui, 506, 466, "folder-open", "Saved bases", "Load, record and plan your bases", "base.ui open");
+        }
+
+        private static readonly string[][] Biomes = { new[] { "grass", "Grass" }, new[] { "desert", "Desert" }, new[] { "snow", "Snow" }, new[] { "tundra", "Tundra" }, new[] { "jungle", "Jungle" } };
+
+        // one picture per biome, a click leads to the next free island there
+        private void DrawBiomes(UiKit.Ui ui, BasePlayer player)
+        {
+            const float w = 179f, h = 316f, gap = 12.25f;
+            for (int i = 0; i < Biomes.Length; i++)
+            {
+                var all = _arenas.Where(a => a.Build && !a.Lazy && BiomeOf(a) == Biomes[i][0]).ToList();
+                ulong holder;
+                bool mine = all.Any(a => _owners.TryGetValue(a.Key, out holder) && holder == player.userID);
+                int free = all.Count(a => !_owners.ContainsKey(a.Key) && ClaimOf(a) == null);
+                string box = ui.Box(ui.Root, 28 + i * (w + gap), 80, w, h, ui.Step(i));
+                string card = mine || free > 0 ? ui.CardTap(box, 0, 0, w, h, "lobby.ui biome " + Biomes[i][0]) : ui.Card(box, 0, 0, w, h);
+                ui.Picture(card, "biome-" + Biomes[i][0], 8, 8, w - 16, 232, 12);
+                ui.Text(card, 0, 246, w, 32, Biomes[i][1], 22, mine || free > 0 ? ui.T.Text : ui.T.Faint, TextAnchor.MiddleCenter, UiKit.Display);
+                ui.Text(card, 0, 278, w, 22, mine ? "Your plot" : free > 0 ? free + " free" : "All taken", 13, mine ? UiKit.Ink(UiKit.Build) : ui.T.Muted, TextAnchor.MiddleCenter);
+                if (mine) ui.Outline(card, 0, 0, w, h, UiKit.Build, 16, 2);
+            }
         }
 
         private static void ToolCard(UiKit.Ui ui, float x, float w, string icon, string title, string text, string command)
@@ -3091,7 +3596,7 @@ namespace Oxide.Plugins
             {
                 ui.Item(kit, "building.planner", 98, 30, 140);
                 ui.Text(kit, 24, 190, 288, 30, "Creative for everyone", 19, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
-                ui.Text(kit, 24, 228, 288, 100, "Free building and upgrading, no damage.\nYou build on your own plot only.\n\nHammer or building plan in hand:\nmiddle mouse opens the building tools.", 13, ui.T.Muted, TextAnchor.UpperCenter);
+                ui.Text(kit, 24, 228, 288, 100, "Free building and upgrading, no damage.\nYou build on your own plot only.\n\nMiddle mouse opens the building tools.", 13, ui.T.Muted, TextAnchor.UpperCenter);
                 ui.Primary(kit, 68, 380, 200, 38, "Building tools", "menu.open", UiKit.Build, "wrench");
                 return;
             }
@@ -3171,7 +3676,7 @@ namespace Oxide.Plugins
                     });
                     return;
                 }
-                if (UiKit.PrefsOf(player).NoHint) { UiKit.Hide(player, HudUi); return; }
+                if (UiKit.PrefsOf(player).NoHint || UiKit.PrefsOf(player).NoOverlay) { UiKit.Hide(player, HudUi); return; }
                 UiKit.Panel(player, HudUi, "Hud", 0.5f, 1f, 0, -36, 208, 28, false, ui =>
                 {
                     ui.Icon(ui.Root, "mouse", 14, 7, 14, ui.T.Text);
@@ -3183,6 +3688,7 @@ namespace Oxide.Plugins
             var mode = room.Mode;
             if (mode.Duel) { DrawDuel(player, room); return; }
             if (Raids(room)) { RaidSim?.Call("RaidHud", player); return; }
+            if (room.ModeKey == "build" && UiKit.PrefsOf(player).NoOverlay) { UiKit.Hide(player, HudUi); return; }
             string score = null, detail;
             int kills, deaths;
             room.Kills.TryGetValue(player.userID, out kills);
@@ -3205,7 +3711,7 @@ namespace Oxide.Plugins
                 score = kills + " / " + deaths;
                 detail = (lead.Value > 0 ? "Leader " + Short(NameOf(lead.Key), 14) + " " + lead.Value : "Kills / deaths") + (room.Limit > 0 ? ", first to " + room.Limit : "");
             }
-            else detail = "Middle mouse: room · /menu: building tools · /leave";
+            else detail = room.ModeKey == "build" ? "Middle mouse: building tools · /home · /room · /leave" : "Middle mouse: room · /menu: building tools · /leave";
             if (room.Match != null)
             {
                 int side;

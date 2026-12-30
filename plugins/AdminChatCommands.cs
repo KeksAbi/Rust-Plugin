@@ -4,45 +4,38 @@ using System.Linq;
 using System.Text;
 using HarmonyLib;
 using Oxide.Core;
+using Oxide.Core.Plugins;
 using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("Admin Chat Commands", "Alex", "1.18.1")]
+    [Info("Admin Chat Commands", "Alex", "1.19.1")]
     [Description("Admin tools: chat commands, marker teleport, instant free crafting, free building, no workbench, infinite ammo, hammer remove, creative toggle, admin management")]
     public class AdminChatCommands : RustPlugin
     {
-        // Container skin colours exist only on staging (and future builds), not on main: reach them by
-        // reflection so one plugin file compiles and runs on both server branches.
-        private static readonly System.Reflection.PropertyInfo ColourProp = typeof(BuildingBlock).GetProperty("customColour");
-        private static readonly System.Reflection.MethodInfo SetColourMethod = typeof(BuildingBlock).GetMethod("SetCustomColour", new[] { typeof(uint) });
-        private static readonly System.Reflection.MethodInfo PlayerColourMethod = typeof(BuildingBlock).GetMethod("GetShippingContainerBlockColourForPlayer");
-        private static readonly System.Reflection.MethodInfo GradeColourMethod = typeof(BuildingBlock).GetMethod("ChangeGradeAndSkin",
-            new[] { typeof(BuildingGrade.Enum), typeof(ulong), typeof(bool), typeof(bool), typeof(uint?) });
+        private static uint ColourOf(BuildingBlock block) => block.colorId;
 
-        private static object MemberOf(object target, string name)
+        private static void SetColour(BuildingBlock block, uint colour) => block.SetColorId(colour);
+
+        // the colour picked in the game's own settings, 0 = none
+        private static uint PlayerColour(BasePlayer player, ulong skin)
         {
-            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
-            var field = target.GetType().GetField(name, flags);
-            if (field != null) return field.GetValue(target);
-            var property = target.GetType().GetProperty(name, flags);
-            return property != null ? property.GetValue(target) : null;
+            var detail = DetailOf(skin);
+            return detail != null ? detail.GetPreferredColorId(player) : 0u;
         }
 
-        private static uint ColourOf(BuildingBlock block) => ColourProp != null ? (uint)ColourProp.GetValue(block) : 0u;
-
-        private static void SetColour(BuildingBlock block, uint colour)
-        {
-            if (SetColourMethod != null) SetColourMethod.Invoke(block, new object[] { colour });
-        }
-
-        private static uint PlayerColour(BasePlayer player) => PlayerColourMethod != null ? (uint)PlayerColourMethod.Invoke(null, new object[] { player }) : 0u;
-
+        // colour null: the game rolls one when the skin has colours
         private static void ChangeGrade(BuildingBlock block, BuildingGrade.Enum grade, ulong skin, uint? colour)
         {
-            if (GradeColourMethod != null) GradeColourMethod.Invoke(block, new object[] { grade, skin, false, true, colour });
-            else block.ChangeGradeAndSkin(grade, skin, false, true);
+            var detail = DetailOf(skin);
+            uint id = detail != null ? detail.GetStartingDetailColor(colour ?? 0) : 0;
+            block.playerColorIdToApply = id;        // the new look may come a moment later and asks for this one
+            block.ChangeGradeAndSkin(grade, skin, false, true);
+            if (id > 0) block.SetColorId(id);
         }
+
+        [PluginReference] private Plugin Lobby, PlotTools;
+
         private const float MarkerTeleportHeightOffset = 3f;
         private const float RaycastStartHeight = 1000f;
         private const float HammerRemoveRange = 30f;      // hammer + R removes, hammer + Ctrl+E honeycombs, this far
@@ -72,6 +65,8 @@ namespace Oxide.Plugins
             _instance = this;
             _tunnelFriends = Interface.Oxide.DataFileSystem.ReadObject<HashSet<ulong>>("AdminChatCommands_TunnelFriends") ?? new HashSet<ulong>();
             _harmony = new Harmony(HarmonyId);
+            _harmony.Patch(AccessTools.Method(typeof(GroundWatch), "OnPhysicsNeighbourChanged"),
+                prefix: new HarmonyMethod(typeof(AdminChatCommands), nameof(PlotGroundPrefix)));
             _harmony.Patch(AccessTools.PropertyGetter(typeof(BasePlayer), "currentCraftLevel"),
                 postfix: new HarmonyMethod(typeof(AdminChatCommands), nameof(CraftLevelPostfix)));
 
@@ -119,7 +114,7 @@ namespace Oxide.Plugins
             if (_harmony != null) _harmony.UnpatchAll(HarmonyId);
             SaveBuildStates();
             foreach (var boost in UnityEngine.Object.FindObjectsOfType<VehicleSpeedBoost>()) UnityEngine.Object.Destroy(boost);
-            foreach (var player in BasePlayer.activePlayerList) CloseMenu(player);
+            foreach (var player in BasePlayer.activePlayerList) { CloseMenu(player); ClearStock(player); }
             _instance = null;
         }
 
@@ -135,14 +130,26 @@ namespace Oxide.Plugins
             // serverauto.cfg can reset these to false, so enforce them here
             ConVar.Creative.freeBuild = true;
             ConVar.Creative.freeRepair = true;
+            ConVar.Creative.alwaysOnEnabled = true;      // furnaces burn without fuel under "Power all"
             LoadGradeOptions();
-            foreach (var player in BasePlayer.activePlayerList) ApplyMode(player);
+            // shortcut: after a reload of this plugin only builders on a plot get their rights back, add caves and raid rooms when it matters
+            foreach (var player in BasePlayer.activePlayerList) { if (Lobby?.Call("BuildPlot", player) != null) _lobbyBuffs[player.userID] = true; ApplyMode(player); }
             timer.Every(KeepMarkInterval, KeepMarkTick);
-            // turrets and SAM sites placed with auto power before a reload keep it
-            foreach (var e in BaseNetworkable.serverEntities.OfType<IOEntity>().Where(x => x is AutoTurret || x is SamSite).ToList())
+            timer.Every(2f, () => { foreach (var player in BasePlayer.activePlayerList) { UpdateStock(player); KeepTools(player); } });      // also after a respawn or a stripped inventory
+            LoadParts();
+            // electrics placed with auto power before a reload keep it, and turrets their gun
+            foreach (var e in BaseNetworkable.serverEntities.OfType<IOEntity>().ToList())
             {
                 BuildState s;
-                if (e.OwnerID != 0 && _build.TryGetValue(e.OwnerID, out s) && s.AutoPower) _powered.Add(e.net.ID.Value);
+                ulong owner = e.OwnerID != 0 ? e.OwnerID : e.GetParentEntity()?.OwnerID ?? 0;
+                if (owner == 0 || !_build.TryGetValue(owner, out s)) continue;
+                if (WantsPower(s, e)) _powered.Add(e.net.ID.Value);
+                if (e is AutoTurret && s.TurretFill) _armed.Add(e.net.ID.Value);
+            }
+            foreach (var oven in BaseNetworkable.serverEntities.OfType<BaseOven>().Where(IsFurnace).ToList())
+            {
+                BuildState s;
+                if (_build.TryGetValue(oven.OwnerID, out s) && s.AutoPower) oven.SetAlwaysOn(true);
             }
             timer.Every(PowerInterval, PowerTick);
         }
@@ -156,6 +163,9 @@ namespace Oxide.Plugins
             _speed.Remove(id);
             _keep.Remove(id);
             _rambo.Remove(id);
+            _undo.Remove(id);
+            _redo.Remove(id);
+            ClearStock(player);
         }
 
         // Admins get creative mode unless they switched it off (the Lobby plugin turns it on for build rooms);
@@ -172,6 +182,7 @@ namespace Oxide.Plugins
             _creativeNow[id] = creative;
             SetCreative(id, creative);
             if (creative) player.blueprints.UnlockAll();      // the client only crafts blueprints it knows: rockets, C4, AK ... also in build rooms and with admin off
+            UpdateStock(player);
         }
         private readonly Dictionary<ulong, bool> _creativeNow = new Dictionary<ulong, bool>();
 
@@ -244,83 +255,168 @@ namespace Oxide.Plugins
         [ChatCommand("help")]
         private void CmdHelp(BasePlayer player, string command, string[] args)
         {
-            if (!IsAllowed(player)) return;
             string topic = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             // German topic names still work, English ones are shown
             topic = topic == "spieler" ? "player" : topic == "bauen" ? "build" : topic == "natur" ? "nature" : topic;
-            var names = new List<string>();
-            var pick = new List<string[]>();
-            foreach (var t in HelpTopics)
-            {
-                names.Add(t[0]);
-                if (t[0].StartsWith(topic)) pick.Add(t);
-            }
-            if (pick.Count == 0)
-            {
-                SendReply(player, "No topic '" + topic + "'. Topics: " + string.Join(", ", names.ToArray()));
-                return;
-            }
-            if (topic == "")
-            {
-                string mode = HasBuffs(player) ? "<color=#7ed957>Creative ON</color>" : "<color=#ff6b6b>Legit</color>";
-                SendReply(player, "<size=16><color=#ffb400>Admin commands</color></size>   Mode: " + mode + "\n" +
-                    "<color=#9a9a9a>One topic only: /help " + string.Join(" | ", names.ToArray()) + "</color>");
-            }
-            // one message per topic: one long chat message gets cut off by the client
-            foreach (var t in pick) SendReply(player, HelpText(t));
-            if (topic == "") SendReply(player, "<size=11><color=#9a9a9a>Automatic in creative: instant craft, free crafting and building, no workbench, infinite ammo</color></size>");
+            topic = topic == "player" ? "admin" : topic;
+            var group = topic == "" ? null : HelpGroups.FirstOrDefault(g => g.Key.StartsWith(topic) && (!g.Admin || HasRights(player)));
+            _helpOpen[player.userID] = group != null ? group.Key : Lobby?.Call("BuildPlot", player) != null ? "build" : "lobby";
+            ShowHelp(player);
         }
 
-        // topic name, title, then command/text pairs
-        private static readonly string[][] HelpTopics =
+        // rights on the server's own list, also while the switch in the lobby is off
+        private static bool HasRights(BasePlayer player)
         {
-            new[] { "player", "Player",
-                "/creative", "admin buffs on/off (play legit)",
-                "/noclip", "fly on/off",
-                "/god", "god mode on/off",
-                "/heal", "full health, food, water",
-                "/speed 0.1-10", "vehicle speed, 1 = normal",
-                "/rambo [real|hv|pyro|off]", "every shot a rocket, endless explosives",
-                "/unlockall", "unlock all blueprints",
-                "Map marker", "teleport there" },
-            new[] { "build", "Build",
-                "/menu", "build menu (or middle-click with hammer/building plan)",
-                "Hammer + R", "remove the piece in front of you",
-                "/color", "container pieces in one color",
-                "/merge", "join your own pieces (40 m) into one building",
-                "/clear inventory", "empty your inventory",
-                "/clear buildings [type] [radius]", "delete buildings around you, then /confirm",
-                "/clear except", "pick foundations to keep, then /clear buildings" },
-            new[] { "base", "Save and load bases (Base Manager)",
-                "/base", "menu: bases, phases, costs, raid calculator",
-                "/base start name", "record: build, upgrade, demolish",
-                "/base save [name]", "save current phase, next one starts",
-                "/base save finish", "save last phase, base done",
-                "/base area", "pick an area with the hammer, save as phase",
-                "/base load name [phase]", "tool with preview, left-click builds",
-                "/base next | prev | complete", "while building: next phase, previous, all",
-                "/base speed | fake | real", "pieces per second, color mode, real materials",
-                "/base delete name | list", "delete, show all",
-                "/base snap | lock | tol", "with tool: best spot, freeze preview, tolerance",
-                "/base stop | desc text", "stop recording, set description",
-                "Middle-click", "with tool: mode, rotate, move, snap" },
-            new[] { "nature", "Nature (Lorax)",
-                "/lorax what [1-500]", "nodes, trees, farm, animals or all faster",
-                "/lorax off | status | list", "normal, values, spawn groups" },
-            new[] { "server", "Server",
-                "/time hh:mm", "set the time of day",
-                "/save", "save now",
-                "/giveadmin name", "grant admin (name, link or ID)",
-                "/adminlist", "all admins" },
+            var user = ServerUsers.Get(player.userID);
+            return player.IsAdmin || user != null && (user.group == ServerUsers.UserGroup.Owner || user.group == ServerUsers.UserGroup.Moderator);
+        }
+
+        private readonly Dictionary<ulong, string> _helpOpen = new Dictionary<ulong, string>();      // the group that is folded out
+
+        [ConsoleCommand("menu.help")]
+        private void ConMenuHelp(ConsoleSystem.Arg arg)
+        {
+            var player = arg.Player();
+            if (player == null) return;
+            string key = arg.GetString(0), open;
+            _helpOpen[player.userID] = _helpOpen.TryGetValue(player.userID, out open) && open == key ? "" : key;
+            ShowHelp(player);
+        }
+
+        private void ShowHelp(BasePlayer player)
+        {
+            string open;
+            _helpOpen.TryGetValue(player.userID, out open);
+            UiKit.Show(player, "help", "help", ui => DrawHelp(ui, open, HasRights(player), player.IsAdmin));
+        }
+
+        private static List<HelpGroup> HelpFor(bool rights) => HelpGroups.Where(g => rights || !g.Admin).ToList();
+
+        // one line per group, a click folds its commands out below it
+        private static void DrawHelp(UiKit.Ui ui, string open, bool rights, bool adminOn)
+        {
+            const float head = 48f, gap = 6f, row = 28f, w = 930f, view = 432f;
+            ui.Header("Commands", "Type them in the chat. Click a group to open it." + (rights && !adminOn ? " Admin commands need the Admin button on the Play page." : ""));
+            var groups = HelpFor(rights);
+            int at = groups.FindIndex(g => g.Key == open);
+            float body = at < 0 ? 0f : groups[at].Rows.Length * row + 14f, content = groups.Count * (head + gap) - gap + body;
+            string list = ui.Scroll(28, 80, 944, view, content, at < 0 ? 0f : Mathf.Clamp(at * (head + gap), 0f, Mathf.Max(0f, content - view)));
+            float y = 0f;
+            for (int i = 0; i < groups.Count; i++)
+            {
+                var g = groups[i];
+                if (i == at) ui.Card(list, 0, y, w, head + body);
+                string line = i == at ? ui.Tap(list, 0, y, w, head, "menu.help " + g.Key, UiKit.Clear, ui.T.Fill, ui.T.FillPressed, 16) : ui.CardTap(list, 0, y, w, head, "menu.help " + g.Key);
+                ui.Icon(line, g.Icon, 18, 15, 18, g.Admin ? UiKit.Warn : ui.T.Text);
+                ui.Text(line, 52, 0, 300, head, g.Title, 16, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(line, 560, 0, 316, head, g.Where, 13, ui.T.Muted, TextAnchor.MiddleRight);
+                ui.Icon(line, i == at ? "chevron-up" : "chevron-down", w - 36, 16, 16, ui.T.Muted);
+                y += head;
+                for (int k = 0; i == at && k < g.Rows.Length; k++, y += row)
+                {
+                    ui.Text(list, 52, y, 290, row, g.Rows[k][0], 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                    ui.Text(list, 346, y, 570, row, g.Rows[k][1], 14, ui.T.Muted);
+                }
+                y += gap + (i == at ? 14f : 0f);
+            }
+        }
+
+        private class HelpGroup { public string Key, Icon, Title, Where; public bool Admin; public string[][] Rows; }
+
+        // Admin = only who is on the server's admin list sees the group at all
+        private static readonly HelpGroup[] HelpGroups =
+        {
+            new HelpGroup { Key = "lobby", Icon = "play", Title = "Lobby and matches", Where = "everywhere", Rows = new[]
+            {
+                new[] { "Middle mouse", "open the menu; in a room the page of the room" },
+                new[] { "/lobby", "open the menu: build, PvP, raid" },
+                new[] { "/room", "the room you are in: players, map, mode" },
+                new[] { "/join number or code", "join a room" },
+                new[] { "/leave", "back to the lobby" },
+                new[] { "/top", "leaderboard" },
+                new[] { "/skins", "pick the skins you own" },
+                new[] { "/help [group]", "this window" },
+            } },
+            new HelpGroup { Key = "training", Icon = "target", Title = "Aim training", Where = "in the lobby", Rows = new[]
+            {
+                new[] { "/aim on | off", "panel with your hits, accuracy and spray" },
+                new[] { "/aim reset", "clear the shots of this weapon" },
+                new[] { "/aim calib", "measure the recoil of the weapon in your hand" },
+                new[] { "/reaction", "start or stop the reaction trainer" },
+            } },
+            new HelpGroup { Key = "build", Icon = "hammer", Title = "Your plot", Where = "in build rooms", Rows = new[]
+            {
+                new[] { "Middle mouse", "building tools: material, skin, color, symmetry, auto doors, power" },
+                new[] { "/home", "back to your plot" },
+                new[] { "/height", "move your whole build up or down" },
+                new[] { "/menu", "building tools" },
+                new[] { "X, F1", "fly, take any item" },
+                new[] { "Hammer + R", "remove the piece in front of you" },
+                new[] { "Hammer + Ctrl + E", "on a foundation or floor: walls around it and a floor on top" },
+                new[] { "F with the plan", "next material" },
+                new[] { "/undo, /redo", "take back what you placed or removed" },
+                new[] { "/color", "all container pieces of this building in one color" },
+                new[] { "/merge", "join your own pieces (40 m) into one building" },
+                new[] { "/clear inventory", "empty your inventory" },
+                new[] { "/clear buildings [radius]", "delete everything around you, on your own plot only; then /confirm" },
+                new[] { "/clear buildings type [radius]", "only walls, floors, foundations, doors or deployables" },
+                new[] { "/clear except", "hit foundations to keep, then /clear buildings or /clear cancel" },
+                new[] { "/god, /heal", "god mode, full health and food" },
+                new[] { "/speed 0.1-10", "vehicle speed, 1 = normal" },
+                new[] { "/unlockall", "unlock all blueprints" },
+            } },
+            new HelpGroup { Key = "base", Icon = "folder-open", Title = "Save and load bases", Where = "in build rooms and before a raid", Rows = new[]
+            {
+                new[] { "/base", "your bases, phases, costs, raid calculator" },
+                new[] { "/base browser", "bases other players have shared" },
+                new[] { "/base quicksave [name]", "save the base you stand on right now" },
+                new[] { "/base load name [phase]", "put it on your plot; elsewhere a tool with a preview, left click builds" },
+                new[] { "/base next | prev | complete", "while building: next phase, previous one, all" },
+                new[] { "/base start name", "record: build, upgrade, tear down" },
+                new[] { "/base save [name]", "finish this phase, the next one starts" },
+                new[] { "/base save finish", "finish the last phase, the base is done" },
+                new[] { "/base stop", "stop recording" },
+                new[] { "/base area", "pick an area with the hammer and save it as a phase" },
+                new[] { "/base speed | fake | real", "parts per second, phase colors, real look" },
+                new[] { "/base snap | lock | tol", "with the tool: best spot, freeze the preview, tolerance" },
+                new[] { "/base desc text", "description of the base" },
+                new[] { "/base list | delete name", "show all, delete one" },
+            } },
+            new HelpGroup { Key = "raid", Icon = "shield", Title = "Raid simulator", Where = "in raid rooms", Rows = new[]
+            {
+                new[] { "/raid", "page of the raid or its result" },
+                new[] { "/raid side red | blue", "say whose base this is" },
+                new[] { "/base register", "remember what is in the boxes" },
+                new[] { "/refill", "fill boxes and lockers again" },
+                new[] { "/mls", "12 MLRS rockets at the enemy base" },
+                new[] { "/skip", "owner: start the raid now" },
+                new[] { "/raid end", "owner: end the raid" },
+            } },
+            new HelpGroup { Key = "admin", Icon = "crown", Title = "Admin tools", Where = "admin switched on", Admin = true, Rows = new[]
+            {
+                new[] { "/creative", "your building rights on or off, off = play legit" },
+                new[] { "/noclip", "fly on or off" },
+                new[] { "Map marker", "teleports you there" },
+                new[] { "/rambo [real | hv | pyro | off]", "every shot a rocket, endless explosives" },
+                new[] { "/loadout save | load | delete name", "keep an inventory and put it on again" },
+                new[] { "/loadout loadtoggle name", "keep the inventory exactly like it, again = off" },
+                new[] { "/loadout list | clear", "show all, empty the inventory" },
+                new[] { "/mlrs spawn [number]", "MLRS trucks side by side" },
+                new[] { "/mlrs load | pos | start | stop", "rockets, target, fire; /mlrs shows all" },
+            } },
+            new HelpGroup { Key = "nature", Icon = "leaf", Title = "Nature", Where = "admin switched on", Admin = true, Rows = new[]
+            {
+                new[] { "/lorax what [1-500]", "nodes, trees, farm, animals or all grow faster" },
+                new[] { "/lorax off | status | list", "normal, values, spawn groups" },
+            } },
+            new HelpGroup { Key = "server", Icon = "wrench", Title = "Server", Where = "admin switched on", Admin = true, Rows = new[]
+            {
+                new[] { "/time hh:mm", "time of day" },
+                new[] { "/save", "save the server now" },
+                new[] { "/giveadmin name", "make somebody an admin (name, link or ID)" },
+                new[] { "/adminlist", "all admins" },
+            } },
         };
-
-        private static string HelpText(string[] topic)
-        {
-            var sb = new StringBuilder("<color=#4fa3ff><b>" + topic[1] + "</b></color>");
-            for (int i = 2; i + 1 < topic.Length; i += 2)
-                sb.Append("\n<color=#ffd966>" + topic[i] + "</color>  <color=#cfcfcf>" + topic[i + 1] + "</color>");
-            return sb.ToString();
-        }
 
         [ChatCommand("creative")]
         private void CmdCreative(BasePlayer player, string command, string[] args)
@@ -409,7 +505,7 @@ namespace Oxide.Plugins
 
         private const float KeepMarkInterval = 2f;
 
-        // /clear except: foundations picked with the hammer survive the next /clear confirm, with everything on them
+        // /clear except: foundations picked with the hammer survive the next /clear buildings, with everything on them
         private readonly Dictionary<ulong, HashSet<BuildingBlock>> _keep = new Dictionary<ulong, HashSet<BuildingBlock>>();
 
         private const float ConfirmTime = 30f;
@@ -471,10 +567,12 @@ namespace Oxide.Plugins
             float range = radius * FoundationSize;
             Vector3 centre = player.transform.position;
             var doomed = new List<DecayEntity>();
+            var plot = player.IsAdmin ? null : Lobby?.Call("BuildPlot", player) as object[];      // the next plots are within reach
             foreach (var networkable in BaseNetworkable.serverEntities)
             {
                 var entity = networkable as DecayEntity;
                 if (entity == null || entity.IsDestroyed || (!(entity is BuildingBlock) && entity.buildingID == 0)) continue;
+                if (plot != null && !OnPlot(entity.transform.position, (Vector3)plot[1], (float)plot[2])) continue;
                 if ((entity.transform.position - centre).sqrMagnitude > range * range) continue;
                 if (keep != null && OnKeptFoundation(entity, keep)) continue;
                 if (kind != null && !IsClearKind(entity, kind)) continue;
@@ -510,6 +608,8 @@ namespace Oxide.Plugins
             SendReply(player, string.Format("Removed {0} building parts and building objects within {1} foundations ({2:0} m).", removed, p.Radius, p.Radius * FoundationSize));
             Puts(string.Format("{0} cleared {1} entities in {2} m", player.displayName, removed, p.Radius * FoundationSize));
         }
+
+        private static bool OnPlot(Vector3 p, Vector3 center, float half) => Mathf.Abs(p.x - center.x) <= half + 3f && Mathf.Abs(p.z - center.z) <= half + 3f;
 
         // chat word (singular, plural or German) to a /clear kind, null when it is no kind
         private static string ClearKind(string word)
@@ -880,6 +980,111 @@ namespace Oxide.Plugins
             return HasBuffs(player) ? (object)true : null;
         }
 
+        // ---------- everything shows as craftable ----------
+
+        // The client decides itself what it shows as craftable (crafting menu, quick craft): it counts the ingredients in the
+        // inventory. So in creative every ingredient lies in slots after the 24 the client draws. Nothing is taken from them.
+        private const int MainSlots = 24, StockAmount = 100000;
+        private const string StockMark = "craft stock";
+        private static List<ItemDefinition> _ingredients;
+
+        private static List<ItemDefinition> Ingredients() => _ingredients ?? (_ingredients = ItemManager.itemList
+            .Where(d => d.Blueprint != null && d.Blueprint.userCraftable).SelectMany(d => d.Blueprint.ingredients).Select(i => i.itemDef).Where(d => d != null).Distinct().ToList());
+
+        private void UpdateStock(BasePlayer player)
+        {
+            if (player == null || player.inventory?.containerMain == null) return;
+            if (HasBuffs(player) && !player.IsDead()) FillStock(player); else ClearStock(player);
+        }
+
+        private static void FillStock(BasePlayer player)
+        {
+            var main = player.inventory.containerMain;
+            var there = new HashSet<ItemDefinition>();
+            foreach (var item in main.itemList)
+                if (item.text == StockMark)
+                {
+                    there.Add(item.info);
+                    if (item.amount < StockAmount / 2) { item.amount = StockAmount; item.MarkDirty(); }
+                }
+            if (there.Count == Ingredients().Count) return;
+            int slot = MainSlots;       // the lobby keeps ammo in the first hidden slots
+            foreach (var item in main.itemList) slot = Mathf.Max(slot, item.position + 1);
+            foreach (var def in Ingredients())
+            {
+                if (there.Contains(def)) continue;
+                var item = ItemManager.Create(def, 1);
+                if (item == null) continue;
+                item.amount = StockAmount;
+                item.text = StockMark;
+                item.position = slot++;
+                main.capacity = Mathf.Max(main.capacity, slot);
+                item.SetParent(main);
+            }
+            main.MarkDirty();
+        }
+
+        private static void ClearStock(BasePlayer player)
+        {
+            var main = player?.inventory?.containerMain;
+            if (main == null) return;
+            var stock = main.itemList.Where(i => i.text == StockMark).ToList();
+            if (stock.Count == 0) return;
+            foreach (var item in stock) { item.RemoveFromContainer(); item.Remove(); }
+            int last = MainSlots;
+            foreach (var item in main.itemList) last = Mathf.Max(last, item.position + 1);
+            main.capacity = last;
+            main.MarkDirty();
+        }
+
+        // before the body is made: nobody loots 100000 of everything
+        private void OnPlayerDeath(BasePlayer player, HitInfo info) => ClearStock(player);
+
+        [ConsoleCommand("craftstock.test")]
+        private void CmdStockTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            var bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", Vector3.up * 600f) as BasePlayer;
+            bot.enableSaving = false;
+            bot.userID = 9200;
+            bot.UserIDString = "9200";
+            bot.Spawn();
+            try
+            {
+                var main = bot.inventory.containerMain;
+                bot.inventory.Strip();
+                ItemManager.CreateByName("wood", 10).MoveToContainer(main, 5, false);
+                var ammo = ItemManager.CreateByName("ammo.rifle", 1);       // like the lobby kit
+                main.capacity = MainSlots + 1; ammo.position = MainSlots; ammo.SetParent(main);
+                _lobbyBuffs[9200] = true;
+                UpdateStock(bot); UpdateStock(bot);
+                int all = 0;
+                foreach (var def in ItemManager.itemList.Where(d => d.Blueprint != null && d.Blueprint.userCraftable))
+                {
+                    all++;
+                    var missing = def.Blueprint.ingredients.Where(i => i.itemDef != null && bot.inventory.GetAmount(i.itemDef.itemid) < i.amount).Select(i => i.itemDef.shortname).ToList();
+                    if (missing.Count > 0) problems.Add(def.shortname + " lacks " + string.Join(" ", missing));
+                }
+                if (main.itemList.Count != Ingredients().Count + 2) problems.Add(main.itemList.Count + " items for " + Ingredients().Count + " ingredients");
+                if (main.itemList.GroupBy(i => i.position).Any(g => g.Count() > 1)) problems.Add("two items in one slot");
+                if (main.itemList.Count(i => i.position < MainSlots) != 1) problems.Add("the stock is visible");
+                int free = 0;
+                for (int i = 0; i < main.capacity; i++) if (main.GetSlot(i) == null) free++;
+                if (free != MainSlots - 1) problems.Add(free + " free slots instead of " + (MainSlots - 1));
+                main.itemList.First(i => i.text == StockMark).amount = 3;
+                UpdateStock(bot);
+                if (main.itemList.Any(i => i.text == StockMark && i.amount < StockAmount / 2)) problems.Add("used up stock is not filled again");
+                _lobbyBuffs[9200] = false;
+                UpdateStock(bot);
+                if (main.itemList.Count != 2 || main.capacity != MainSlots + 1 || bot.inventory.GetAmount(ItemManager.FindItemDefinition("wood").itemid) != 10) problems.Add("after creative " + main.itemList.Count + " items, " + main.capacity + " slots");
+                Puts("craft stock: " + all + " things to craft out of " + Ingredients().Count + " ingredients");
+            }
+            catch (System.Exception e) { problems.Add(e.ToString()); }
+            finally { _lobbyBuffs.Remove(9200); bot.inventory.Strip(); bot.Kill(); }
+            Puts("craftstock: " + (problems.Count == 0 ? "PASS" : "FAIL\n  " + string.Join("\n  ", problems)));
+        }
+
         // instant craft: an end time in the past finishes the task on the next crafter update
         private void OnItemCraft(ItemCraftTask task, BasePlayer player, Item fromTempBlueprint)
         {
@@ -1047,6 +1252,7 @@ namespace Oxide.Plugins
             string name = entity.ShortPrefabName;
             // collect the symmetric twins before the original is gone
             var twins = entity is BuildingBlock ? SymmetricTwins((BuildingBlock)entity, StateOf(player)).Cast<BaseEntity>().ToList() : DeployableTwins(entity, StateOf(player));
+            if (entity.GetParentEntity() == null) NewStep(player).Gone.AddRange(new[] { entity }.Concat(twins).Where(e => !e.IsDestroyed).SelectMany(WithFilling).Distinct().Select(SnapOf));
             entity.Kill(BaseNetworkable.DestroyMode.Gib);
             foreach (var twin in twins) if (!twin.IsDestroyed) twin.Kill(BaseNetworkable.DestroyMode.Gib);
             SendReply(player, "Removed: " + name + (twins.Count > 0 ? " (+" + twins.Count + " symmetric)" : ""));
@@ -1258,6 +1464,16 @@ namespace Oxide.Plugins
         {
             public int GradeType = -1;      // BuildingGrade.Enum as int, -1 = no auto-upgrade
             public ulong SkinId;
+            public Dictionary<int, ulong> SkinOf = new Dictionary<int, ulong>();      // the skin every other material had last
+
+            public void SwitchTo(int grade)
+            {
+                if (GradeType == grade) return;
+                SkinOf[GradeType] = SkinId;
+                SkinOf.TryGetValue(grade, out SkinId);
+                GradeType = grade;
+            }
+
             public bool HasCenter;
             public float CenterX, CenterY, CenterZ;
             public string CenterInfo = "";
@@ -1265,10 +1481,18 @@ namespace Oxide.Plugins
             public int Order;               // index into Orders
             public bool Enabled;            // "Toggle Symmetry" keeps the centre but pauses copying
             public uint ContainerColour;    // locked container colour, 0 = not decided yet
-            public bool BgradeOn = true;    // BGRADE switch in the menu; keeps the chosen grade while off
+            public bool BgradeOn = true;    // false = twig is picked; the last other material stays known
             public bool AutoLock = true;    // every door you place gets a code lock with your code
             public bool AutoPower = true;   // placed electrics get power; turrets a gun and ammo, SAM sites ammo
             public string LockCode = "";    // your code, made once; you and your team are on every lock
+            // what goes by itself into a new doorway, frame or window; "" = nothing
+            public bool AutoDoor, DoorsOpen, AutoHatch, AutoWindow, HatchLock = true;
+            public string Door = "door.hinged.metal", DoubleDoor = "door.double.hinged.metal", Hatch = "floor.ladder.hatch", TriangleHatch = "floor.triangle.ladder.hatch", Window = "wall.window.bars.metal", Embrasure = "";
+            public HashSet<string> PowerTypes = new HashSet<string>();      // these run without wires even while AutoPower (all of them) is off
+            public bool TurretFill = true;  // new turrets get this gun and ammo
+            public string TurretGun = "pistol.python";
+            public bool RotateKey = true;   // F with the building plan in hand goes to the next material
+            public bool KeepTools;          // building plan and hammer are always there
 
             [Newtonsoft.Json.JsonIgnore]
             public Vector3 Center
@@ -1350,8 +1574,131 @@ namespace Oxide.Plugins
             if (IsBuffAllowed(player)) ShowMenu(player);
         }
 
+        private readonly HashSet<ulong> _grading = new HashSet<ulong>();
+        private static BuildingBlock _changingBlock;
+
+        // Only suppress synchronous support checks near the collider being replaced.
+        private static bool PlotGroundPrefix(GroundWatch __instance)
+        {
+            return _changingBlock == null || (__instance.transform.position - _changingBlock.transform.position).sqrMagnitude > 64f;
+        }
+
+        private static bool MatchesPlotGrade(BuildingBlock b, BuildingGrade.Enum target, ulong skin, uint colour)
+        {
+            return b.grade == target && b.skinID == skin && (colour == 0 || ColourOf(b) == colour);
+        }
+
+        private bool SetPlotMaterial(BuildingBlock block, BuildingGrade.Enum target, ulong skin, uint colour)
+        {
+            if (block == null || block.IsDestroyed || block is BoatBuildingBlock || block.GetParentEntity() != null ||
+                block.blockDefinition == null || !block.blockDefinition.grades.Any(g => g != null && g.gradeBase != null && g.gradeBase.type == target && g.gradeBase.skin == skin)) return false;
+            if (MatchesPlotGrade(block, target, skin, colour)) return true;
+            bool materialChanged = block.grade != target;
+            bool pipes = block.CheckForPipesOnModelChange, items = block.CheckForDeployablesOnModelChange;
+            var previous = _changingBlock;
+            try
+            {
+                _changingBlock = block;
+                block.CheckForPipesOnModelChange = block.CheckForDeployablesOnModelChange = false;
+                ChangeGrade(block, target, skin, colour == 0 ? (uint?)null : colour);
+                if (materialChanged) block.SetHealthToMax();
+                block.SendNetworkUpdate();
+                return MatchesPlotGrade(block, target, skin, colour);
+            }
+            finally
+            {
+                _changingBlock = previous;
+                if (block != null && !block.IsDestroyed)
+                {
+                    block.CheckForPipesOnModelChange = pipes;
+                    block.CheckForDeployablesOnModelChange = items;
+                }
+            }
+        }
+
+        private object[] OwnedBuildPlot(BasePlayer player)
+        {
+            if (player == null || !player.IsConnected || !HasBuffs(player)) return null;
+            var plot = Lobby?.Call("BuildPlot", player) as object[];
+            return plot != null && plot.Length >= 7 && (ulong)plot[6] == player.userID &&
+                OnPlot(player.transform.position, (Vector3)plot[1], (float)plot[2]) ? plot : null;
+        }
+
+        [ChatCommand("bgradeall")]
+        private void CmdPlotGrade(BasePlayer player, string command, string[] args)
+        {
+            int g;
+            switch (args.Length == 1 ? args[0].ToLowerInvariant() : "")
+            {
+                case "0": case "twig": case "twigs": case "zweige": g = 0; break;
+                case "1": case "wood": case "holz": g = 1; break;
+                case "2": case "stone": case "stein": g = 2; break;
+                case "3": case "metal": case "metall": g = 3; break;
+                case "4": case "hqm": case "armored": case "armoured": g = 4; break;
+                default: SendReply(player, "/bgradeall twig | wood | stone | metal | hqm"); return;
+            }
+            ApplyPlotGrade(player, (BuildingGrade.Enum)g);
+        }
+
+        [ConsoleCommand("menu.plotgrade")]
+        private void MenuPlotGrade(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var selected = ChosenGrade(StateOf(player));
+            ApplyPlotGrade(player, selected == null ? BuildingGrade.Enum.Twigs : selected.Grade);
+        }
+
+        private void ApplyPlotGrade(BasePlayer player, BuildingGrade.Enum target)
+        {
+            var plot = OwnedBuildPlot(player);
+            if (plot == null) { SendReply(player, "Stand on your own build plot."); return; }
+            var state = StateOf(player);
+            ulong skin = 0;
+            if (target != BuildingGrade.Enum.Twigs)
+            {
+                if (state.GradeType == (int)target) skin = state.SkinId;
+                else state.SkinOf.TryGetValue((int)target, out skin);
+            }
+            uint colour = DetailOf(skin) == null ? 0u : (state.ContainerColour != 0 ? state.ContainerColour : PlayerColour(player, skin));
+            ulong id = player.userID;
+            if (!_grading.Add(id)) { UiKit.Toast(player, "Plot change already running.", "info"); return; }
+            var center = (Vector3)plot[1];
+            float half = (float)plot[2];
+            string key = (string)plot[0];
+            int changed = 0, skipped = 0, index = 0;
+            var blocks = Nearby<BuildingBlock>(player).Where(b => !(b is BoatBuildingBlock) && !MatchesPlotGrade(b, target, skin, colour)).ToList();
+            System.Action step = null;
+            step = () =>
+            {
+                bool pending = false;
+                try
+                {
+                    var now = OwnedBuildPlot(player);
+                    if (now == null || (string)now[0] != key || (Vector3)now[1] != center) return;
+                    int end = Mathf.Min(index + 48, blocks.Count);
+                    while (index < end)
+                    {
+                        var b = blocks[index++];
+                        if (b == null || b.IsDestroyed || MatchesPlotGrade(b, target, skin, colour) || !OnPlot(b.transform.position, center, half)) continue;
+                        if (SetPlotMaterial(b, target, skin, colour)) changed++; else skipped++;
+                    }
+                    if (index < blocks.Count) { NextTick(step); pending = true; return; }
+                    string result = changed + " blocks changed to " + target + (skipped > 0 ? ", " + skipped + " unsupported" : "") + ".";
+                    SendReply(player, result);
+                    UiKit.Toast(player, result, "hammer", UiKit.Build);
+                }
+                finally { if (!pending) _grading.Remove(id); }
+            };
+            step();
+        }
+
         [ChatCommand("bgrade")]
-        private void CmdBgrade(BasePlayer player, string command, string[] args) => CmdMenu(player, command, args);
+        private void CmdBgrade(BasePlayer player, string command, string[] args)
+        {
+            if (args.Length > 0 && args[0].ToLowerInvariant() == "all") CmdPlotGrade(player, command, args.Skip(1).ToArray());
+            else CmdMenu(player, command, args);
+        }
 
         // ---------- building tools page (window and components come from UiKit) ----------
 
@@ -1359,6 +1706,7 @@ namespace Oxide.Plugins
 
         private static readonly Dictionary<BuildingGrade.Enum, string> GradeIcons = new Dictionary<BuildingGrade.Enum, string>
         {
+            { BuildingGrade.Enum.Twigs, "building.planner" },
             { BuildingGrade.Enum.Wood, "wood" },
             { BuildingGrade.Enum.Stone, "stones" },
             { BuildingGrade.Enum.Metal, "metal.fragments" },
@@ -1369,31 +1717,26 @@ namespace Oxide.Plugins
 
         private readonly Dictionary<ulong, Color[]> _palettes = new Dictionary<ulong, Color[]>();
 
-        // Container-style skins carry a colour palette on their skin prefab; colour index n is AllColours[n - 1].
+        private static readonly Dictionary<ulong, ConstructionSkin_CustomDetail> _details = new Dictionary<ulong, ConstructionSkin_CustomDetail>();
+
+        // skins with colours, like the container, have this part on their prefab
+        private static ConstructionSkin_CustomDetail DetailOf(ulong skin)
+        {
+            ConstructionSkin_CustomDetail detail;
+            if (skin == 0 || _details.TryGetValue(skin, out detail)) return skin == 0 ? null : _details[skin];
+            var grade = PrefabAttribute.server.Find<Construction>(StringPool.Get(FoundationPrefab))?.grades.FirstOrDefault(g => g != null && g.gradeBase != null && g.gradeBase.skin == skin && g.skinObject != null && !string.IsNullOrEmpty(g.skinObject.resourcePath));
+            var prefab = grade != null ? GameManager.server.FindPrefab(grade.skinObject.resourcePath) : null;
+            return _details[skin] = prefab != null ? prefab.GetComponent<ConstructionSkin_CustomDetail>() : null;
+        }
+
+        // colour id n is entry n - 1
         private Color[] PaletteFor(GradeOption option)
         {
             if (option == null || option.Skin == 0) return null;
             Color[] palette;
             if (_palettes.TryGetValue(option.Skin, out palette)) return palette;
-            try
-            {
-                var construction = PrefabAttribute.server.Find<Construction>(StringPool.Get(FoundationPrefab));
-                foreach (var grade in construction.grades)
-                {
-                    if (grade == null || grade.gradeBase == null || grade.gradeBase.skin != option.Skin || grade.skinObject == null) continue;
-                    if (string.IsNullOrEmpty(grade.skinObject.resourcePath)) continue;
-                    var prefab = GameManager.server.FindPrefab(grade.skinObject.resourcePath);
-                    var detail = prefab != null ? prefab.GetComponent<ConstructionSkin_CustomDetail>() : null;
-                    // ColourLookup exists only on staging, so read it by reflection like the other colour members
-                    object lookup = detail != null ? MemberOf(detail, "ColourLookup") : null;
-                    if (lookup != null) palette = MemberOf(lookup, "AllColours") as Color[];
-                    break;
-                }
-            }
-            catch (System.Exception e)
-            {
-                PrintWarning("Could not read colour palette for skin " + option.Skin + ": " + e.Message);
-            }
+            var colours = DetailOf(option.Skin)?.colorDataset;
+            if (colours != null) palette = colours.colorDataEntries.Select(e => e.radialSelectMenuColor).ToArray();
             _palettes[option.Skin] = palette;
             return palette;
         }
@@ -1403,16 +1746,27 @@ namespace Oxide.Plugins
             if (_grades.Count == 0) LoadGradeOptions();
             var state = StateOf(player);
             SaveBuildStates(); // every menu change ends here, so this is the one save point
-            UiKit.Show(player, ToolsPage, "play", ui => DrawTools(ui, state));
+            UiKit.Show(player, ToolsPage, "play", ui => DrawTools(ui, player, state));
         }
 
-        private void DrawTools(UiKit.Ui ui, BuildState state)
+        private void DrawTools(UiKit.Ui ui, BasePlayer player, BuildState state)
         {
-            ui.Header("Building tools", "Apply to everything you build from now on.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
-            DrawGradeCard(ui, ui.Card(ui.Root, 28, 76, 464, 356), state);
+            string page = TabOf(player.userID, "page");
+            ui.Header("Building tools", page == "plot" ? "Your island and your own settings." : "Apply to everything you build from now on.", UiKit.Navigation.Length > 0 ? "lobby.ui tab build" : null);
+            ui.Segments(ui.Root, 612, 20, 360, 32, ToolTabs, page, "menu.card page");
+            if (page == "auto") { DrawAutoPage(ui, player.userID, state); return; }
+            if (page == "power") { DrawPowerPage(ui, player.userID, state); return; }
+            if (page == "plot") { DrawPlotPage(ui, player, state); return; }
+            var gradeCard = ui.Card(ui.Root, 28, 76, 464, 356);
+            DrawGradeCard(ui, gradeCard, state);
+            if (OwnedBuildPlot(player) != null)
+            {
+                string apply = ui.Tap(gradeCard, 268, 16, 176, 36, "menu.plotgrade", UiKit.Alpha(UiKit.Build, 0.55f), ui.T.FillHover, ui.T.FillPressed, 10);
+                ui.Text(apply, 0, 0, 176, 36, "Apply to entire plot", 13, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+            }
             DrawSymmetryCard(ui, ui.Card(ui.Root, 508, 76, 464, 356), state);
             AutoCard(ui, 28, "lock", "Auto lock", state.LockCode.Length > 0 ? "New doors lock with code " + state.LockCode : "New doors get a code lock", state.AutoLock, "menu.autolock");
-            AutoCard(ui, 508, "zap", "Auto power", "Electrics run without wires, turrets get ammo", state.AutoPower, "menu.autopower");
+            AutoCard(ui, 508, "zap", "Auto power", "No wires needed, furnaces burn, turrets get ammo", state.AutoPower, "menu.autopower");
         }
 
         private static string GradeName(GradeOption option) => option.Skin == 0 && option.Name == "Default" ? "Default" : option.Name.Replace("Upgrade to ", "");
@@ -1435,20 +1789,21 @@ namespace Oxide.Plugins
 
         private void DrawGradeCard(UiKit.Ui ui, string card, BuildState state)
         {
-            var selected = SelectedGrade(state);
-            CardTitle(ui, card, "Building grade", selected == null ? "Pick the material you want to build with" : (state.BgradeOn ? "Parts are placed as " : "Off. Picked: ") + GradeName(_skins[selected.Grade][0]), state.BgradeOn, "menu.bgtoggle");
+            var selected = ChosenGrade(state);      // null = twig, parts stay as the game places them
+            ui.Text(card, 20, 14, 330, 26, "Building grade", 18, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
+            ui.Text(card, 20, 38, 330, 18, "Parts are placed as " + (selected == null ? "Twig" : GradeName(_skins[selected.Grade][0])), 12, ui.T.Muted);
 
             // materials
-            float tile = (424f + 10f) / Mathf.Max(_grades.Count, 1) - 10f;
-            for (int i = 0; i < _grades.Count; i++)
+            float tile = (424f + 10f) / (_grades.Count + 1) - 10f;
+            for (int i = 0; i <= _grades.Count; i++)
             {
-                var grade = _grades[i];
-                bool active = selected != null && selected.Grade == grade;
+                var grade = i == 0 ? BuildingGrade.Enum.Twigs : _grades[i - 1];
+                bool active = grade == (selected == null ? BuildingGrade.Enum.Twigs : selected.Grade);
                 float x = 20 + i * (tile + 10f);
                 string cell = active ? ui.Panel(card, x, 70, tile, 82, UiKit.Alpha(UiKit.Build, 0.55f), 14) : ui.Tap(card, x, 70, tile, 82, "menu.gradeset " + (int)grade, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 14);
                 string shortname;
                 if (GradeIcons.TryGetValue(grade, out shortname)) ui.Item(cell, shortname, (tile - 46f) / 2f, 8, 46);
-                ui.Text(cell, 0, 57, tile, 18, GradeName(_skins[grade][0]), 12, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+                ui.Text(cell, 0, 57, tile, 18, i == 0 ? "Twig" : GradeName(_skins[grade][0]), 12, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
                 if (active) ui.Outline(cell, 0, 0, tile, 82, UiKit.Build, 14, 2);
             }
 
@@ -1465,12 +1820,12 @@ namespace Oxide.Plugins
                     else ui.Secondary(card, x, y, 138, 32, name, "menu.skinset " + skins[i].Skin, null, 12);
                 }
             }
-            else ui.Text(card, 20, 186, 400, 32, "Pick a material first.", 13, ui.T.Faint);
+            else ui.Text(card, 20, 186, 400, 32, "Twig has no skins.", 13, ui.T.Faint);
 
             // container colours, only for skins that have a palette
             var palette = PaletteFor(selected);
             ui.Text(card, 20, 270, 200, 22, "Color", 13, ui.T.Muted);
-            if (palette == null || palette.Length == 0) { ui.Text(card, 20, 294, 400, 32, "This skin has no colors.", 13, ui.T.Faint); return; }
+            if (palette == null || palette.Length == 0) { ui.Text(card, 20, 294, 400, 32, selected == null ? "Twig has no colors." : "This skin has no colors.", 13, ui.T.Faint); return; }
             float step = Mathf.Min(424f / palette.Length, 40f), size = Mathf.Min(step - 6f, 32f);
             for (int i = 0; i < palette.Length; i++)
             {
@@ -1535,8 +1890,9 @@ namespace Oxide.Plugins
         {
             if (_grades.Count == 0) LoadGradeOptions();
             var state = new BuildState();
-            System.Action<string> draw = name => { UiKit.Show(bot, ToolsPage, "play", ui => DrawTools(ui, state)); snap(name); };
+            System.Action<string> draw = name => { UiKit.Show(bot, ToolsPage, "play", ui => DrawTools(ui, bot, state)); snap(name); };
             draw("tools-empty");
+            foreach (var g in new[] { "", "build", "server" }) { UiKit.Show(bot, "help", "help", ui => DrawHelp(ui, g, g != "build", false)); snap("help" + (g == "" ? "" : "-" + g)); }
             state.BgradeOn = true;
             state.GradeType = (int)BuildingGrade.Enum.Metal;
             foreach (var option in _skins[BuildingGrade.Enum.Metal]) if (PaletteFor(option) != null) state.SkinId = option.Skin;
@@ -1545,6 +1901,20 @@ namespace Oxide.Plugins
             state.CenterInfo = "Center between 8 foundations";
             state.Orders.AddRange(new[] { 2, 3, 4, 6 });
             for (int i = 0; i < 4; i++) { state.Order = i; draw("tools-symmetry" + state.Orders[i]); }
+            state.AutoDoor = state.AutoWindow = true;
+            foreach (var tab in ToolTabs.Skip(1)) { SetTab(bot.userID, "page", tab[0]); draw("tools-" + tab[0]); }
+            foreach (var card in new[] { "door WallFrame", "hatch FloorFrameTriangle", "window Shutters", "page auto" }) SetTab(bot.userID, card.Split(' ')[0], card.Split(' ')[1]);
+            draw("tools-auto2");
+            foreach (var tab in new[] { "lights", "misc" }) { SetTab(bot.userID, "power", tab); SetTab(bot.userID, "gun", "misc"); SetTab(bot.userID, "page", "power"); draw("tools-power-" + tab); }
+            _tabs.Remove(bot.userID);
+        }
+
+        // for the preview of PlotTools: the Plot page with its sample island
+        private void PreviewPlotPage(BasePlayer bot)
+        {
+            SetTab(bot.userID, "page", "plot");
+            UiKit.Show(bot, ToolsPage, "play", ui => DrawTools(ui, bot, new BuildState()));
+            _tabs.Remove(bot.userID);
         }
 
         private static int Cycle(int value, int delta, int min, int max)
@@ -1560,17 +1930,6 @@ namespace Oxide.Plugins
             return player != null && HasBuffs(player) ? player : null;
         }
 
-        [ConsoleCommand("menu.bgtoggle")]
-        private void ConMenuBgToggle(ConsoleSystem.Arg arg)
-        {
-            var player = MenuPlayer(arg);
-            if (player == null) return;
-            var state = StateOf(player);
-            state.BgradeOn = !state.BgradeOn;
-            if (state.BgradeOn && state.GradeType < 0 && _grades.Count > 0) state.GradeType = (int)_grades[0];
-            ShowMenu(player);
-        }
-
         [ConsoleCommand("menu.gradeset")]
         private void ConMenuGradeSet(ConsoleSystem.Arg arg)
         {
@@ -1578,10 +1937,9 @@ namespace Oxide.Plugins
             if (player == null) return;
             var state = StateOf(player);
             int grade = arg.GetInt(0, -1);
-            if (!_skins.ContainsKey((BuildingGrade.Enum)grade)) return;
-            if (state.GradeType != grade) state.SkinId = 0;
-            state.GradeType = grade;
-            state.BgradeOn = true;
+            if (grade != (int)BuildingGrade.Enum.Twigs && !_skins.ContainsKey((BuildingGrade.Enum)grade)) return;
+            state.BgradeOn = grade != (int)BuildingGrade.Enum.Twigs;
+            if (state.BgradeOn) state.SwitchTo(grade);
             ShowMenu(player);
         }
 
@@ -1736,35 +2094,111 @@ namespace Oxide.Plugins
             if (player == null) return;
             var state = StateOf(player);
             state.AutoPower = !state.AutoPower;
+            state.PowerTypes.Clear();
+            ApplyPower(player, state);
             ShowMenu(player);
         }
 
-        // ---------- auto power: electrics run without wiring; turrets get a Python and ammo, SAM sites ammo ----------
+        // ---------- auto power: electrics run without wiring; turrets get the chosen gun and ammo, SAM sites ammo ----------
         // Nobody is on the turret list, not even you: like a shotgun trap, the turret spares whoever is
         // authorised on the TC of its building.
 
         private const float PowerInterval = 5f;
-        private const string TurretGun = "pistol.python";
-        private readonly HashSet<ulong> _powered = new HashSet<ulong>();
+        private readonly HashSet<ulong> _powered = new HashSet<ulong>(), _armed = new HashSet<ulong>();
+
+        private bool WantsPower(BuildState s, BaseEntity e)
+        {
+            string name = PowerName(e);
+            return name != null && (s.AutoPower || s.PowerTypes.Contains(name));
+        }
+
+        // the item on the power page; electric furnace and water purifier take their power through a part of its own below them
+        private string PowerName(BaseEntity e)
+        {
+            string name;
+            if (_ioName.TryGetValue(e.prefabID, out name)) return name;
+            var above = e.GetParentEntity();
+            return above != null && _ioName.TryGetValue(above.prefabID, out name) ? name : null;
+        }
+
+        // the ones that need wood; the electric furnace is among the electrics
+        private static bool IsFurnace(BaseEntity e) => e is BaseOven && e.ShortPrefabName.Contains("furnace") && !e.ShortPrefabName.Contains("electric");
 
         private void AutoPower(BasePlayer player, BaseEntity e)
         {
-            var io = e as IOEntity;
+            if (e != null && !e.IsDestroyed && IsFurnace(e) && StateOf(player).AutoPower) ((BaseOven)e).SetAlwaysOn(true);
+            if (e == null || e.IsDestroyed) return;
+            var io = e as IOEntity ?? e.children.OfType<IOEntity>().FirstOrDefault();
             if (io == null || io.IsDestroyed || io.net == null) return;
+            var state = StateOf(player);
             var turret = io as AutoTurret;
-            if (turret != null)
+            if (turret != null && state.TurretFill)
             {
                 turret.authorizedPlayers.Clear();
-                if (turret.inventory.GetSlot(0) == null)
-                {
-                    var gun = ItemManager.CreateByName(TurretGun, 1);
-                    if (gun != null && !gun.MoveToContainer(turret.inventory, 0)) gun.Remove();
-                    turret.UpdateAttachedWeapon();
-                }
+                Arm(turret, state.TurretGun, false);
             }
-            if (turret != null || io is SamSite) _powered.Add(io.net.ID.Value);
-            Refill(io);
+            if (!state.AutoPower && !WantsPower(state, io)) return;
+            if (io is SamSite) Refill(io);
+            if (PowerName(io) != null) _powered.Add(io.net.ID.Value);
             PowerUp(io);
+        }
+
+        private void Arm(AutoTurret turret, string gun, bool replace)
+        {
+            _armed.Add(turret.net.ID.Value);
+            var old = turret.inventory.GetSlot(0);
+            if (old != null && replace)
+                foreach (var item in turret.inventory.itemList.ToList()) { item.RemoveFromContainer(); item.Remove(); }
+            if (old == null || replace)
+            {
+                var item = ItemManager.CreateByName(gun, 1);
+                if (item != null && !item.MoveToContainer(turret.inventory, 0)) item.Remove();
+                turret.UpdateAttachedWeapon();
+            }
+            Refill(turret);
+        }
+
+        // a choice on the power page counts for what already stands here too
+        private void ApplyPower(BasePlayer player, BuildState s)
+        {
+            foreach (var oven in Nearby<BaseOven>(player))
+                if (IsFurnace(oven) && oven.HasFlag(BaseOven.AlwaysOn) != s.AutoPower) oven.SetAlwaysOn(s.AutoPower);
+            foreach (var io in Nearby<IOEntity>(player))
+            {
+                if (io.net == null || PowerName(io) == null) continue;
+                if (WantsPower(s, io))
+                {
+                    _powered.Add(io.net.ID.Value);
+                    if (io is SamSite) Refill(io);
+                    PowerUp(io);
+                }
+                else if (_powered.Remove(io.net.ID.Value) && io.inputs.All(x => x.connectedTo.Get(true) == null)) io.UpdateFromInput(0, 0);
+            }
+        }
+
+        // a loaded or moved base gets the power its builder has switched on
+        private void PowerAgain(BasePlayer player)
+        {
+            var s = StateOf(player);
+            if (s.AutoPower || s.PowerTypes.Count > 0) ApplyPower(player, s);
+        }
+
+        // called by RaidSim for a whole plot, whoever built there; only the power, no ammo. Off = what its builder has switched on himself stays
+        private void PowerPlot(Vector3 center, float half, bool on)
+        {
+            System.Func<BaseEntity, bool> here = e => e != null && !e.IsDestroyed && Mathf.Abs(e.transform.position.x - center.x) <= half && Mathf.Abs(e.transform.position.z - center.z) <= half;
+            BuildState s;
+            foreach (var oven in BaseNetworkable.serverEntities.OfType<BaseOven>().Where(e => IsFurnace(e) && here(e)).ToList())
+            {
+                bool burn = on || _build.TryGetValue(oven.OwnerID, out s) && s.AutoPower;
+                if (oven.HasFlag(BaseOven.AlwaysOn) != burn) oven.SetAlwaysOn(burn);
+            }
+            foreach (var io in BaseNetworkable.serverEntities.OfType<IOEntity>().Where(e => here(e) && e.net != null && PowerName(e) != null).ToList())
+            {
+                ulong owner = io.OwnerID != 0 ? io.OwnerID : io.GetParentEntity()?.OwnerID ?? 0;
+                if (on || _build.TryGetValue(owner, out s) && WantsPower(s, io)) { _powered.Add(io.net.ID.Value); PowerUp(io); }
+                else if (_powered.Remove(io.net.ID.Value) && io.inputs.All(x => x.connectedTo.Get(true) == null)) io.UpdateFromInput(0, 0);
+            }
         }
 
         // full magazine and every free slot full of the right ammo
@@ -1806,12 +2240,12 @@ namespace Oxide.Plugins
         // keeps them powered; with infinite ammo they are topped up again
         private void PowerTick()
         {
-            if (_powered.Count == 0) return;
-            foreach (ulong id in _powered.ToList())
+            foreach (ulong id in _powered.Union(_armed).ToList())
             {
                 var io = BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as IOEntity;
-                if (io == null || io.IsDestroyed) { _powered.Remove(id); continue; }
-                PowerUp(io);
+                if (io == null || io.IsDestroyed) { _powered.Remove(id); _armed.Remove(id); continue; }
+                if (_powered.Contains(id)) PowerUp(io);
+                if (!_armed.Contains(id) && !(io is SamSite)) continue;
                 var owner = BasePlayer.FindAwakeOrSleepingByID(io.OwnerID);
                 if (owner != null && InfiniteAmmo(owner)) Refill(io);
             }
@@ -1821,7 +2255,7 @@ namespace Oxide.Plugins
         {
             var turret = behaviour as AutoTurret;
             var player = target as BasePlayer;
-            if (turret == null || player == null || turret.net == null || !_powered.Contains(turret.net.ID.Value)) return null;
+            if (turret == null || player == null || turret.net == null || !_armed.Contains(turret.net.ID.Value) && !_powered.Contains(turret.net.ID.Value)) return null;
             var tc = turret.GetBuildingPrivilege();
             return tc != null && tc.IsAuthed(player) ? (object)false : null;
         }
@@ -1833,10 +2267,10 @@ namespace Oxide.Plugins
         private void OnItemDeployed(Deployer deployer, BaseEntity entity, BaseEntity slotEntity)
         {
             var player = deployer != null ? deployer.GetOwnerPlayer() : null;
-            if (!HasBuffs(player) || !StateOf(player).AutoLock) return;
+            if (!HasBuffs(player)) return;
             var codeLock = slotEntity as CodeLock;
-            if (codeLock != null) NextTick(() => { if (codeLock != null && !codeLock.IsDestroyed) ApplyCode(player, codeLock); });
-            else if (entity is Door) NextTick(() => AutoLockDoor(player, entity));
+            if (codeLock != null && StateOf(player).AutoLock) NextTick(() => { if (codeLock != null && !codeLock.IsDestroyed) ApplyCode(player, codeLock); });
+            else if (codeLock == null && WantsLock(StateOf(player), entity)) NextTick(() => AutoLockDoor(player, entity));
         }
 
         private void AutoLockDoor(BasePlayer player, BaseEntity door)
@@ -1869,6 +2303,673 @@ namespace Oxide.Plugins
                     if (!codeLock.whitelistPlayers.Contains(member)) codeLock.whitelistPlayers.Add(member);
             codeLock.SetFlag(BaseEntity.Flags.Locked, true);
             codeLock.SendNetworkUpdate();
+        }
+
+        // ---------- what fits where: doors, hatches, bars and shutters, electrics, turret guns (read from the game) ----------
+
+        private static readonly string[] FitKinds = { "Doorway", "WallFrame", "FloorFrame", "FloorFrameTriangle", "Window", "Shutters" };
+        private readonly Dictionary<string, List<string>> _fits = new Dictionary<string, List<string>>();       // kind of socket -> items
+        private readonly Dictionary<string, List<string>> _guns = new Dictionary<string, List<string>>();       // rifles, pistols, smg, misc -> items
+        private readonly Dictionary<uint, string> _ioName = new Dictionary<uint, string>();                     // prefab -> item, for what the power page lists
+
+        private static readonly Dictionary<string, string[]> PowerItems = new Dictionary<string, string[]>
+        {
+            { "traps", new[] { "autoturret", "industrial.autoturret", "samsite", "electric.teslacoil" } },
+            { "lights", new[] { "ceilinglight", "searchlight", "electric.simplelight", "electric.tablelight", "electric.flasherlight", "electric.sirenlight", "electric.fluorescentlight", "electric.fluorescentlight.ceiling", "electric.spotlight",
+                "electric.spotlight.tripod", "electric.chandelier", "electric.bulbstringlights", "electric.fairylights", "industrial.wall.light", "industrial.wall.light.red", "industrial.wall.light.green", "industrial.wall.light.blue", "xmas.lightstring.advanced" } },
+            { "farming", new[] { "electric.furnace", "industrial.electric.furnace", "electric.sprinkler", "waterpump", "powered.water.purifier", "electric.heater", "fridge", "minifridge", "hopper" } },
+            { "misc", new[] { "elevator", "modularcarlift", "vending.machine", "electric.igniter", "cctv.camera", "ptz.cctv.camera", "electric.audioalarm", "smart.alarm", "storage.monitor", "electric.hbhfsensor", "electric.seismicsensor", "industrial.conveyor",
+                "industrial.crafter", "boombox", "jukebox", "connected.speaker", "telephone", "strobelight", "laserlight", "soundlight", "discoball", "discofloor", "fogmachine", "snowmachine" } },
+        };
+
+        // things somebody has to own on Steam stay out: the menu must not hand them out
+        private static bool ForEverybody(ItemDefinition def) => !def.hidden && def.isRedirectOf == null && def.steamDlc == null && def.steamItem == null;
+
+        private static string EntityPath(string shortname)
+        {
+            var mod = ItemManager.FindItemDefinition(shortname)?.GetComponent<ItemModDeployable>();
+            return mod != null && mod.entityPrefab != null && mod.entityPrefab.isValid ? mod.entityPrefab.resourcePath : null;
+        }
+
+        private static ConstructionSocket MaleOf(string path) =>
+            PrefabAttribute.server.Find<Construction>(StringPool.Get(path))?.allSockets.OfType<ConstructionSocket>().FirstOrDefault(x => x.male && FitKinds.Contains(x.socketType.ToString()));
+
+        private void LoadParts()
+        {
+            foreach (var kind in FitKinds) _fits[kind] = new List<string>();
+            foreach (var tab in new[] { "rifles", "pistols", "smg", "misc" }) _guns[tab] = new List<string>();
+            foreach (var def in ItemManager.itemList)
+            {
+                if (!ForEverybody(def)) continue;
+                string path = EntityPath(def.shortname);
+                var male = path != null && !def.shortname.Contains(".boat.") ? MaleOf(path) : null;
+                var part = male != null ? GameManager.server.FindPrefab(path)?.GetComponent<StabilityEntity>() : null;
+                string kind = male?.socketType.ToString();
+                if (part != null && (kind != "Doorway" && kind != "WallFrame" || part is Door)) _fits[kind].Add(def.shortname);
+                var gun = def.GetComponent<ItemModEntity>()?.entityPrefab?.Get()?.GetComponent<BaseProjectile>();
+                if (gun == null || !gun.usableByTurret) continue;
+                string n = def.shortname;
+                _guns[n.StartsWith("rifle.") || n == "m16a2" ? "rifles" : n.StartsWith("pistol.") || n.StartsWith("revolver") ? "pistols" : n.StartsWith("smg.") || n == "t1_smg" ? "smg" : "misc"].Add(n);
+            }
+            foreach (var name in PowerItems.Values.SelectMany(x => x))
+            {
+                string path = EntityPath(name);
+                if (path != null) _ioName[StringPool.Get(path)] = name;
+            }
+        }
+
+        // ---------- auto doors, hatches and windows ----------
+
+        private static bool FillsFrames(BuildState s) => s.AutoDoor || s.AutoHatch || s.AutoWindow;
+
+        private void AutoFit(BasePlayer player, BuildingBlock block, BuildState s, Step step)
+        {
+            if (block == null || block.IsDestroyed) return;
+            var items = new List<string>();
+            switch (block.ShortPrefabName)
+            {
+                case "wall.doorway": if (s.AutoDoor) items.Add(s.Door); break;
+                case "wall.frame": if (s.AutoDoor) items.Add(s.DoubleDoor); break;
+                case "floor.frame": if (s.AutoHatch) items.Add(s.Hatch); break;
+                case "floor.triangle.frame": if (s.AutoHatch) items.Add(s.TriangleHatch); break;
+                case "wall.window": if (s.AutoWindow) { items.Add(s.Window); items.Add(s.Embrasure); } break;
+            }
+            foreach (var item in items)
+            {
+                var e = FitInto(block, item, player.userID);
+                if (e == null) continue;
+                step?.Live.Add(e.net.ID.Value);
+                if (WantsLock(s, e)) AutoLockDoor(player, e);
+                var door = e as Door;
+                if (door != null && !(door is LadderHatch) && s.AutoDoor && s.DoorsOpen && !items.Contains(s.Embrasure)) door.SetOpen(true, true);
+            }
+        }
+
+        private static bool WantsLock(BuildState s, BaseEntity e) => e is LadderHatch ? s.HatchLock : e is Door && s.AutoLock;
+
+        // the item stands where the game would snap it: its own socket on the first matching one of the block
+        private static BaseEntity FitInto(BuildingBlock block, string shortname, ulong owner)
+        {
+            string path = string.IsNullOrEmpty(shortname) ? null : EntityPath(shortname);
+            var male = path != null ? MaleOf(path) : null;
+            var female = male != null ? PrefabAttribute.server.Find<Construction>(block.prefabID)?.allSockets.OfType<ConstructionSocket>().FirstOrDefault(x => x.female && x.socketType == male.socketType) : null;
+            if (female == null) return null;
+            var rot = block.transform.rotation * female.rotation * Quaternion.Inverse(male.rotation);
+            var pos = block.transform.position + block.transform.rotation * female.position - rot * male.position;
+            var e = GameManager.server.CreateEntity(path, pos, rot, true);
+            if (e == null) return null;
+            e.OwnerID = owner;
+            e.Spawn();
+            (e as DecayEntity)?.AttachToBuilding(block);
+            return e;
+        }
+
+        // the build island the player is on, without one 60 m around him
+        private IEnumerable<T> Nearby<T>(BasePlayer player) where T : BaseEntity
+        {
+            var plot = Lobby?.Call("BuildPlot", player) as object[];
+            var at = plot != null ? (Vector3)plot[1] : player.transform.position;
+            float half = plot != null ? (float)plot[2] : 60f;
+            return BaseNetworkable.serverEntities.OfType<T>().Where(e => e != null && !e.IsDestroyed && Mathf.Abs(e.transform.position.x - at.x) <= half + 3f && Mathf.Abs(e.transform.position.z - at.z) <= half + 3f).ToList();
+        }
+
+        // ---------- undo and redo: what you placed (with copies, doors and upgrades) and what hammer + R removed ----------
+
+        private class Snap
+        {
+            public string Prefab;
+            public Vector3 Pos;
+            public Quaternion Rot;
+            public int Grade = -1;          // -1 = not a building block
+            public ulong Skin, Owner, Old;
+            public uint Colour;
+            public bool Locked;
+        }
+
+        private class Step
+        {
+            public readonly List<ulong> Live = new List<ulong>();     // undoing takes these away
+            public readonly List<Snap> Gone = new List<Snap>();       // and puts these back
+        }
+
+        private const int MaxSteps = 100;
+        private readonly Dictionary<ulong, List<Step>> _undo = new Dictionary<ulong, List<Step>>(), _redo = new Dictionary<ulong, List<Step>>();
+        private readonly Dictionary<ulong, ulong> _reborn = new Dictionary<ulong, ulong>();      // a part that was put back has a new number
+
+        private static List<Step> StepsOf(Dictionary<ulong, List<Step>> all, ulong id)
+        {
+            List<Step> list;
+            if (!all.TryGetValue(id, out list)) all[id] = list = new List<Step>();
+            return list;
+        }
+
+        private Step NewStep(BasePlayer player)
+        {
+            var list = StepsOf(_undo, player.userID);
+            var step = new Step();
+            list.Add(step);
+            if (list.Count > MaxSteps) list.RemoveAt(0);
+            _redo.Remove(player.userID);
+            return step;
+        }
+
+        private static Snap SnapOf(BaseEntity e)
+        {
+            var block = e as BuildingBlock;
+            return new Snap
+            {
+                Prefab = e.PrefabName, Pos = e.transform.position, Rot = e.transform.rotation, Owner = e.OwnerID, Skin = e.skinID, Old = e.net.ID.Value,
+                Grade = block != null ? (int)block.grade : -1, Colour = block != null ? ColourOf(block) : 0u, Locked = e.GetSlot(BaseEntity.Slot.Lock) != null
+            };
+        }
+
+        // the block itself and the door, hatch or bars in it, which fall with it
+        private static List<BaseEntity> WithFilling(BaseEntity e)
+        {
+            var all = new List<BaseEntity> { e };
+            if (!(e is BuildingBlock)) return all;
+            var near = new List<StabilityEntity>();
+            Vis.Entities(WorldCenter(e), 1f, near, LayerMask.GetMask("Construction", "Deployed"));
+            all.AddRange(near.Where(x => x != null && !x.IsDestroyed && !(x is BuildingBlock) && Vector3.Distance(WorldCenter(x), WorldCenter(e)) < 0.8f).Distinct().Cast<BaseEntity>());
+            return all;
+        }
+
+        private bool Flip(BasePlayer player, Dictionary<ulong, List<Step>> from, Dictionary<ulong, List<Step>> to)
+        {
+            var list = StepsOf(from, player.userID);
+            while (list.Count > 0)
+            {
+                var step = list[list.Count - 1];
+                list.RemoveAt(list.Count - 1);
+                var back = new Step();
+                var live = step.Live.Select(Alive).Where(e => e != null).Distinct().ToList();
+                back.Gone.AddRange(live.Select(SnapOf));
+                foreach (var e in live) if (!e.IsDestroyed) e.Kill();
+                foreach (var snap in step.Gone.OrderBy(x => x.Grade < 0).ThenBy(x => x.Pos.y))
+                {
+                    var e = PutBack(player, snap);
+                    if (e != null) back.Live.Add(e.net.ID.Value);
+                }
+                if (back.Live.Count + back.Gone.Count == 0) continue;       // nothing of it is left, take the one before
+                StepsOf(to, player.userID).Add(back);
+                return true;
+            }
+            return false;
+        }
+
+        private BaseEntity Alive(ulong id)
+        {
+            ulong next;
+            while (_reborn.TryGetValue(id, out next)) id = next;
+            var e = BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as BaseEntity;
+            return e != null && !e.IsDestroyed ? e : null;
+        }
+
+        private BaseEntity PutBack(BasePlayer player, Snap snap)
+        {
+            // looked at before it exists, or it would find itself
+            var prefab = GameManager.server.FindPrefab(snap.Prefab)?.GetComponent<BaseEntity>();
+            if (prefab == null || (prefab is BuildingBlock ? SlotTaken(snap.Pos + snap.Rot * prefab.bounds.center, new List<Vector3>()) : DeployableAt(prefab.prefabID, snap.Pos))) return null;
+            var e = GameManager.server.CreateEntity(snap.Prefab, snap.Pos, snap.Rot, true);
+            if (e == null) return null;
+            var block = e as BuildingBlock;
+            e.OwnerID = snap.Owner;
+            if (block == null) e.skinID = snap.Skin;
+            e.Spawn();
+            _reborn[snap.Old] = e.net.ID.Value;
+            var decay = e as DecayEntity;
+            if (decay != null) decay.AttachToBuilding((DecayEntity)null);
+            if (block != null)
+            {
+                if (block.buildingID == 0) block.AttachToBuilding(BuildingManager.server.NewBuildingID());
+                ChangeGrade(block, (BuildingGrade.Enum)snap.Grade, snap.Skin, snap.Colour > 0 ? (uint?)snap.Colour : null);
+                block.SetHealthToMax();
+                block.SendNetworkUpdate();
+            }
+            var tc = e as BuildingPrivlidge;
+            if (tc != null) { tc.authorizedPlayers.Add(player.userID); tc.SendNetworkUpdate(); }
+            if (snap.Locked) AutoLockDoor(player, e);
+            AutoPower(player, e);
+            return e;
+        }
+
+        // ---------- F with the building plan: next material; plan and hammer always there ----------
+
+        private object OnServerCommand(ConsoleSystem.Arg arg)
+        {
+            if (arg?.cmd == null || !arg.cmd.FullName.StartsWith("inventory.lighttoggle")) return null;
+            var player = arg.Player();
+            if (player == null || player.IsDead() || !HasBuffs(player) || player.GetActiveItem()?.info.shortname != "building.planner" || !StateOf(player).RotateKey) return null;
+            NextGrade(StateOf(player));
+            SaveBuildStates();
+            var chosen = ChosenGrade(StateOf(player));
+            UiKit.Toast(player, "Building with " + (chosen == null ? "twig" : GradeName(_skins[chosen.Grade][0]).ToLowerInvariant()), "hammer", UiKit.Build);
+            return true;
+        }
+
+        private void NextGrade(BuildState s)
+        {
+            if (_grades.Count == 0) LoadGradeOptions();
+            int i = s.BgradeOn && s.GradeType >= 0 ? _grades.IndexOf((BuildingGrade.Enum)s.GradeType) + 1 : 0;
+            s.BgradeOn = i < _grades.Count;
+            if (!s.BgradeOn) return;
+            s.SwitchTo((int)_grades[i]);
+        }
+
+        private void KeepTools(BasePlayer player)
+        {
+            if (player == null || player.IsDead() || player.IsSleeping() || !HasBuffs(player) || !StateOf(player).KeepTools) return;
+            GiveTools(player);
+        }
+
+        // also called by Lobby: everybody starts building with these two
+        private void GiveTools(BasePlayer player)
+        {
+            foreach (var name in new[] { "building.planner", "hammer" })
+            {
+                var def = ItemManager.FindItemDefinition(name);
+                if (player.inventory.GetAmount(def.itemid) > 0) continue;
+                var item = ItemManager.Create(def, 1);
+                if (!item.MoveToContainer(player.inventory.containerBelt) && !item.MoveToContainer(player.inventory.containerMain)) item.Remove();
+            }
+        }
+
+        // ---------- the pages Auto, Power and Plot of the building tools ----------
+
+        private static readonly string[][] ToolTabs = { new[] { "build", "Build" }, new[] { "auto", "Auto" }, new[] { "power", "Power" }, new[] { "plot", "Plot" } };
+        private readonly Dictionary<ulong, Dictionary<string, string>> _tabs = new Dictionary<ulong, Dictionary<string, string>>();      // which tab of which card is open
+
+        private static readonly Dictionary<string, string[][]> CardTabs = new Dictionary<string, string[][]>
+        {
+            { "page", ToolTabs },
+            { "door", new[] { new[] { "Doorway", "Single" }, new[] { "WallFrame", "Double" } } },
+            { "hatch", new[] { new[] { "FloorFrame", "Square" }, new[] { "FloorFrameTriangle", "Triangle" } } },
+            { "window", new[] { new[] { "Window", "Window" }, new[] { "Shutters", "Embrasure" } } },
+            { "power", new[] { new[] { "traps", "Traps" }, new[] { "lights", "Lights" }, new[] { "farming", "Farming" }, new[] { "misc", "Misc" } } },
+            { "gun", new[] { new[] { "rifles", "Rifles" }, new[] { "pistols", "Pistols" }, new[] { "smg", "SMG" }, new[] { "misc", "Misc" } } },
+        };
+
+        private string TabOf(ulong id, string card)
+        {
+            Dictionary<string, string> mine;
+            string tab;
+            return _tabs.TryGetValue(id, out mine) && mine.TryGetValue(card, out tab) ? tab : CardTabs[card][0][0];
+        }
+
+        private void SetTab(ulong id, string card, string tab)
+        {
+            string[][] known;
+            if (!CardTabs.TryGetValue(card, out known) || known.All(t => t[0] != tab)) return;
+            Dictionary<string, string> mine;
+            if (!_tabs.TryGetValue(id, out mine)) _tabs[id] = mine = new Dictionary<string, string>();
+            mine[card] = tab;
+        }
+
+        private static string Picked(BuildState s, string kind)
+        {
+            switch (kind)
+            {
+                case "Doorway": return s.Door;
+                case "WallFrame": return s.DoubleDoor;
+                case "FloorFrame": return s.Hatch;
+                case "FloorFrameTriangle": return s.TriangleHatch;
+                case "Window": return s.Window;
+                default: return s.Embrasure;
+            }
+        }
+
+        // the same item again = none
+        private void Pick(BuildState s, string kind, string item)
+        {
+            List<string> known;
+            if (!_fits.TryGetValue(kind, out known) || !known.Contains(item)) return;
+            if (Picked(s, kind) == item) item = "";
+            switch (kind)
+            {
+                case "Doorway": s.Door = item; break;
+                case "WallFrame": s.DoubleDoor = item; break;
+                case "FloorFrame": s.Hatch = item; break;
+                case "FloorFrameTriangle": s.TriangleHatch = item; break;
+                case "Window": s.Window = item; break;
+                case "Shutters": s.Embrasure = item; break;
+            }
+        }
+
+        private static void Grid(UiKit.Ui ui, string card, float y, float w, int columns, List<string> items, System.Func<string, bool> on, string command)
+        {
+            const float gap = 8f;
+            float cell = (w - 28f - (columns - 1) * gap) / columns;
+            for (int i = 0; i < items.Count; i++)
+            {
+                float x = 14f + i % columns * (cell + gap), top = y + i / columns * (cell + gap);
+                bool active = on(items[i]);
+                string tile = ui.Tap(card, x, top, cell, cell, command + " " + items[i], active ? UiKit.Alpha(UiKit.Build, 0.55f) : ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 12);
+                ui.Item(tile, items[i], cell * 0.12f, cell * 0.12f, cell * 0.76f);
+                if (active) ui.Outline(tile, 0, 0, cell, cell, UiKit.Build, 12, 2);
+            }
+        }
+
+        private static void Row(UiKit.Ui ui, string card, float y, float w, string text, bool on, string command)
+        {
+            ui.Text(card, 18, y, w - 90f, 26, text, 14, ui.T.Text);
+            ui.Toggle(card, w - 62f, y, on, command);
+        }
+
+        private string ToolCard(UiKit.Ui ui, ulong id, float x, float w, string key, string title, bool? on)
+        {
+            string card = ui.Card(ui.Root, x, 76, w, 438);
+            ui.Text(card, 18, 13, w - 90f, 28, title, 18, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
+            if (on != null) ui.Toggle(card, w - 62f, 14, on.Value, "menu.set " + key);
+            ui.Segments(card, 14, 52, w - 28f, 30, CardTabs[key], TabOf(id, key), "menu.card " + key, 12);
+            return card;
+        }
+
+        private void DrawAutoPage(UiKit.Ui ui, ulong id, BuildState s)
+        {
+            const float w = 304;
+            string kind = TabOf(id, "door"), doors = ToolCard(ui, id, 28, w, "door", "Auto doors", s.AutoDoor);
+            Grid(ui, doors, 94, w, 4, _fits[kind], x => Picked(s, kind) == x, "menu.pick " + kind);
+            ui.Secondary(doors, 14, 264, 134, 34, "Open doors", "menu.doors open", "lock-open", 12);
+            ui.Secondary(doors, 156, 264, 134, 34, "Close doors", "menu.doors close", "lock", 12);
+            Row(ui, doors, 314, w, "Code lock", s.AutoLock, "menu.set autolock");
+            Row(ui, doors, 350, w, "Placed open", s.DoorsOpen, "menu.set dooropen");
+            ui.Text(doors, 18, 388, w - 36, 34, s.LockCode.Length > 0 ? "Your code is " + s.LockCode + ". You and your team need not type it." : "Your code is made with the first lock.", 12, ui.T.Muted);
+
+            string frame = TabOf(id, "hatch"), hatch = ToolCard(ui, id, 348, w, "hatch", "Auto hatch", s.AutoHatch);
+            Grid(ui, hatch, 94, w, 4, _fits[frame], x => Picked(s, frame) == x, "menu.pick " + frame);
+            Row(ui, hatch, 314, w, "Code lock", s.HatchLock, "menu.set hatchlock");
+            ui.Text(hatch, 18, 388, w - 36, 34, "Goes into every floor frame you place.", 12, ui.T.Muted);
+
+            string hole = TabOf(id, "window"), window = ToolCard(ui, id, 668, w, "window", "Auto window", s.AutoWindow);
+            Grid(ui, window, 94, w, 4, _fits[hole], x => Picked(s, hole) == x, "menu.pick " + hole);
+            ui.Text(window, 18, 388, w - 36, 34, "Window and embrasure can be used together. Tap a picked one again to leave it out.", 12, ui.T.Muted);
+        }
+
+        private void DrawPowerPage(UiKit.Ui ui, ulong id, BuildState s)
+        {
+            const float w = 464;
+            string tab = TabOf(id, "power"), power = ToolCard(ui, id, 28, w, "power", "Electricity", null);
+            Grid(ui, power, 94, w, 7, PowerItems[tab].Where(x => ItemManager.FindItemDefinition(x) != null).ToList(), x => s.AutoPower || s.PowerTypes.Contains(x), "menu.powertype");
+            ui.Text(power, 18, 336, w - 36, 34, "Blue ones run without wires, also the ones that already stand here.", 12, ui.T.Muted);
+            Row(ui, power, 388, w, "Power all, furnaces burn too", s.AutoPower, "menu.set power");
+
+            string kind = TabOf(id, "gun"), gun = ToolCard(ui, id, 508, w, "gun", "Turret autofill", s.TurretFill);
+            Grid(ui, gun, 94, w, 7, _guns[kind], x => s.TurretGun == x, "menu.gun");
+            ui.Text(gun, 18, 336, w - 36, 34, "New turrets get this weapon and its ammo.", 12, ui.T.Muted);
+            ui.Primary(gun, 14, 384, w - 28, 38, "Fill all turrets", "menu.fillturrets", UiKit.Build, "crosshair");
+        }
+
+        private void DrawPlotPage(UiKit.Ui ui, BasePlayer player, BuildState s)
+        {
+            const float w = 464;
+            var prefs = UiKit.PrefsOf(player);
+            string card = ui.Card(ui.Root, 28, 76, w, 438);
+            ui.Text(card, 18, 13, 300, 28, "Personal", 18, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
+            Row(ui, card, 56, w, "Noclip (X)", player.IsFlying, "menu.set noclip");
+            Row(ui, card, 96, w, "God mode", _godPlayers.Contains(player.userID), "menu.set god");
+            Row(ui, card, 136, w, "Build cost overlay", !prefs.NoCost, "menu.set cost");
+            Row(ui, card, 176, w, "Disable overlay (hides everything from the server)", prefs.NoOverlay, "menu.set overlay");
+            Row(ui, card, 216, w, "F with the building plan: next material", s.RotateKey, "menu.set rotate");
+            Row(ui, card, 256, w, "Always carry building plan and hammer", s.KeepTools, "menu.set tools");
+            int undo = StepsOf(_undo, player.userID).Count, redo = StepsOf(_redo, player.userID).Count;
+            ui.Secondary(card, 14, 336, 214, 38, "Undo" + (undo > 0 ? " (" + undo + ")" : ""), undo > 0 ? "menu.undo" : null, "rotate-ccw");
+            ui.Secondary(card, 236, 336, 214, 38, "Redo" + (redo > 0 ? " (" + redo + ")" : ""), redo > 0 ? "menu.redo" : null, "rotate-cw");
+            ui.Danger(card, 14, 384, 436, 38, "Clear inventory", "menu.clearinventory", "trash-2");
+
+            string right = ui.Card(ui.Root, 508, 76, w, 438);
+            if (PlotTools == null || PlotTools.Call("DrawPlotCard", ui, right, player) == null)
+            {
+                ui.Text(right, 18, 13, 300, 28, "Plot", 18, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
+                ui.Text(right, 18, 56, w - 36, 60, "Stand on a build island to use this.", 14, ui.T.Muted, TextAnchor.UpperLeft);
+            }
+        }
+
+        [ConsoleCommand("menu.card")]
+        private void ConMenuCard(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            SetTab(player.userID, arg.GetString(0), arg.GetString(1));
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.pick")]
+        private void ConMenuPick(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            Pick(StateOf(player), arg.GetString(0), arg.GetString(1));
+            ShowMenu(player);
+        }
+
+        // one switch of the menu
+        [ConsoleCommand("menu.set")]
+        private void ConMenuSet(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var s = StateOf(player);
+            var prefs = UiKit.PrefsOf(player);
+            switch (arg.GetString(0))
+            {
+                case "door": s.AutoDoor = !s.AutoDoor; break;
+                case "dooropen": s.DoorsOpen = !s.DoorsOpen; break;
+                case "autolock": s.AutoLock = !s.AutoLock; break;
+                case "hatch": s.AutoHatch = !s.AutoHatch; break;
+                case "hatchlock": s.HatchLock = !s.HatchLock; break;
+                case "window": s.AutoWindow = !s.AutoWindow; break;
+                case "power":
+                    s.AutoPower = !s.AutoPower;
+                    s.PowerTypes.Clear();
+                    ApplyPower(player, s);
+                    break;
+                case "gun": s.TurretFill = !s.TurretFill; break;
+                case "rotate": s.RotateKey = !s.RotateKey; break;
+                case "tools": s.KeepTools = !s.KeepTools; KeepTools(player); break;
+                case "god": if (!_godPlayers.Add(player.userID)) _godPlayers.Remove(player.userID); break;
+                case "noclip":
+                    player.SendConsoleCommand("noclip");
+                    timer.Once(0.4f, () => { if (player != null && UiKit.PageOf(player) == ToolsPage) ShowMenu(player); });     // the client has to tell the server first
+                    return;
+                case "cost": prefs.NoCost = !prefs.NoCost; UiKit.SavePrefs(); PlotTools?.Call("RefreshPanel", player); break;
+                case "overlay": prefs.NoOverlay = !prefs.NoOverlay; UiKit.SavePrefs(); PlotTools?.Call("RefreshPanel", player); Lobby?.Call("RefreshHud", player); break;
+                default: return;
+            }
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.powertype")]
+        private void ConMenuPowerType(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            string name = arg.GetString(0);
+            if (player == null || !_ioName.ContainsValue(name)) return;
+            var s = StateOf(player);
+            if (s.AutoPower)
+            {
+                s.AutoPower = false;            // all but this one
+                s.PowerTypes = new HashSet<string>(_ioName.Values);
+            }
+            if (!s.PowerTypes.Remove(name)) s.PowerTypes.Add(name);
+            ApplyPower(player, s);
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.gun")]
+        private void ConMenuGun(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null || !_guns.Values.Any(x => x.Contains(arg.GetString(0)))) return;
+            StateOf(player).TurretGun = arg.GetString(0);
+            ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.fillturrets")]
+        private void ConMenuFillTurrets(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var turrets = Nearby<AutoTurret>(player).Where(t => !(t is NPCAutoTurret)).ToList();
+            foreach (var t in turrets) Arm(t, StateOf(player).TurretGun, true);
+            UiKit.Toast(player, turrets.Count == 0 ? "No turret here." : turrets.Count + (turrets.Count == 1 ? " turret" : " turrets") + " filled.", "crosshair", UiKit.Build);
+        }
+
+        [ConsoleCommand("menu.doors")]
+        private void ConMenuDoors(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            bool open = arg.GetString(0) == "open";
+            int n = 0;
+            foreach (var door in Nearby<Door>(player)) if (door.IsOpen() != open) { door.SetOpen(open, true); n++; }
+            UiKit.Toast(player, n + (n == 1 ? " door " : " doors ") + (open ? "opened." : "closed."), open ? "lock-open" : "lock", UiKit.Build);
+        }
+
+        [ConsoleCommand("menu.undo")]
+        private void ConMenuUndo(ConsoleSystem.Arg arg) => UndoRedo(MenuPlayer(arg), _undo, _redo, "Undone.", "Nothing to undo.");
+
+        [ConsoleCommand("menu.redo")]
+        private void ConMenuRedo(ConsoleSystem.Arg arg) => UndoRedo(MenuPlayer(arg), _redo, _undo, "Done again.", "Nothing to redo.");
+
+        [ChatCommand("undo")]
+        private void CmdUndo(BasePlayer player, string command, string[] args) { if (IsBuffAllowed(player)) UndoRedo(player, _undo, _redo, "Undone.", "Nothing to undo."); }
+
+        [ChatCommand("redo")]
+        private void CmdRedo(BasePlayer player, string command, string[] args) { if (IsBuffAllowed(player)) UndoRedo(player, _redo, _undo, "Done again.", "Nothing to redo."); }
+
+        private void UndoRedo(BasePlayer player, Dictionary<ulong, List<Step>> from, Dictionary<ulong, List<Step>> to, string done, string none)
+        {
+            if (player == null) return;
+            UiKit.Toast(player, Flip(player, from, to) ? done : none, "rotate-ccw", UiKit.Build);
+            if (UiKit.PageOf(player) == ToolsPage) ShowMenu(player);
+        }
+
+        [ConsoleCommand("menu.clearinventory")]
+        private void ConMenuClearInventory(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            player.inventory.Strip();
+            UpdateStock(player);
+            GiveTools(player);
+            UiKit.Toast(player, "Inventory cleared.", "trash-2", UiKit.Build);
+        }
+
+        // RCON self-check in the sky: every door, hatch and window part goes into its frame, then undo and redo; with a saved
+        // base the places are compared with the ones the game itself chose there
+        [ConsoleCommand("autofit.test")]
+        private void CmdAutoFitTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            var made = new List<BaseEntity>();
+            var bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", new Vector3(30f, 420f, 0f), Quaternion.identity, true) as BasePlayer;
+            bot.userID = 9300; bot.UserIDString = "9300"; bot.enableSaving = false; bot.Spawn();
+            _lobbyBuffs[9300] = true;
+            try
+            {
+                var frames = new Dictionary<string, string> { { "Doorway", "wall.doorway" }, { "WallFrame", "wall.frame" }, { "FloorFrame", "floor.frame" }, { "FloorFrameTriangle", "floor.triangle.frame" }, { "Window", "wall.window" }, { "Shutters", "wall.window" } };
+                int n = 0;
+                foreach (var pair in frames)
+                {
+                    if (_fits[pair.Key].Count == 0) problems.Add("no items for " + pair.Key);
+                    foreach (var item in _fits[pair.Key])
+                    {
+                        var block = GameManager.server.CreateEntity("assets/prefabs/building core/" + pair.Value + "/" + pair.Value + ".prefab", new Vector3(n++ * 8f, 400f, 0f), Quaternion.Euler(0f, 37f, 0f), true) as BuildingBlock;
+                        block.grounded = true; block.enableSaving = false; block.OwnerID = 9300;
+                        block.Spawn();
+                        block.AttachToBuilding(BuildingManager.server.NewBuildingID());
+                        made.Add(block);
+                        var e = FitInto(block, item, 9300) as StabilityEntity;
+                        if (e == null) { problems.Add(item + " does not go into " + pair.Value); continue; }
+                        e.EnableSaving(false);
+                        made.Add(e);
+                        e.RefreshEntityLinks(); e.InitializeSupports();
+                        StabilityEntity by;
+                        if (e.SupportValue(out by) <= 0f) problems.Add(item + " is not held by the " + pair.Value);
+                        if (e.buildingID != block.buildingID) problems.Add(item + " belongs to another building");
+                    }
+                }
+                foreach (var tab in _guns) if (tab.Value.Count == 0) problems.Add("no turret guns under " + tab.Key);
+
+                // a step with a block and its door: away, back, away again
+                var doorway = made.OfType<BuildingBlock>().First(b => b.ShortPrefabName == "wall.doorway");
+                var step = NewStep(bot);
+                foreach (var e in WithFilling(doorway)) step.Live.Add(e.net.ID.Value);
+                int parts = step.Live.Count;
+                if (parts != 2) problems.Add("the doorway step has " + parts + " parts, not 2");
+                if (!Flip(bot, _undo, _redo) || !doorway.IsDestroyed) problems.Add("undo left the doorway");
+                if (!Flip(bot, _redo, _undo)) problems.Add("redo did nothing");
+                var again = StepsOf(_undo, 9300).Last().Live.Select(Alive).ToList();
+                made.AddRange(again.Where(e => e != null));
+                if (again.Count != parts || again.Any(e => e == null)) problems.Add("redo brought " + again.Count(e => e != null) + " of " + parts + " parts back: " + string.Join(" ", again.Select(e => e == null ? "gone" : e.ShortPrefabName)) + ", before " + doorway.ShortPrefabName + " grade " + doorway.grade);
+                if (!Flip(bot, _undo, _redo) || again.Any(e => e != null && !e.IsDestroyed)) problems.Add("the second undo left something");
+
+                foreach (var name in new[] { "electric.furnace", "industrial.electric.furnace" })
+                {
+                    var oven = GameManager.server.CreateEntity(EntityPath(name), new Vector3(60f + made.Count, 430f, 30f), Quaternion.identity, true) as BaseOven;
+                    oven.enableSaving = false; oven.OwnerID = 9300; oven.Spawn(); made.Add(oven);
+                    AutoPower(bot, oven);
+                    oven.Cook(1f);
+                    var io = oven.children.OfType<IOEntity>().First();
+                    if (!oven.IsOn() || !_powered.Contains(io.net.ID.Value) || PowerName(io) != name) problems.Add(name + " does not burn");
+                    _powered.Remove(io.net.ID.Value);
+                }
+                foreach (var name in new[] { "furnace", "furnace.large" })
+                {
+                    var oven = GameManager.server.CreateEntity(EntityPath(name), new Vector3(60f + made.Count, 430f, 20f), Quaternion.identity, true) as BaseOven;
+                    oven.enableSaving = false; oven.OwnerID = 9300; oven.Spawn(); made.Add(oven);
+                    foreach (var fuel in oven.inventory.itemList.ToList()) { fuel.RemoveFromContainer(); fuel.Remove(); }
+                    AutoPower(bot, oven);
+                    oven.Cook(1f);
+                    if (!oven.IsOn()) problems.Add(name + " does not burn");
+                    oven.SetAlwaysOn(false);
+                    if (oven.IsOn()) problems.Add(name + " does not go out");
+                }
+
+                var turret = GameManager.server.CreateEntity(EntityPath("autoturret"), new Vector3(0f, 430f, 20f), Quaternion.identity, true) as AutoTurret;
+                turret.enableSaving = false; turret.OwnerID = 9300; turret.Spawn(); made.Add(turret);
+                foreach (var gun in _guns.Values.SelectMany(x => x))
+                {
+                    Arm(turret, gun, true);
+                    if (turret.GetAttachedWeapon() == null || turret.inventory.GetSlot(0)?.info.shortname != gun) problems.Add("turret does not take " + gun);
+                    else if (turret.inventory.itemList.Count < 2) problems.Add("no ammo for " + gun);
+                }
+                var container = _skins[BuildingGrade.Enum.Metal].FirstOrDefault(o => PaletteFor(o) != null);
+                if (container == null) problems.Add("no metal skin has colors");
+                else
+                {
+                    var wall = made.OfType<BuildingBlock>().First(b => !b.IsDestroyed && b.ShortPrefabName == "wall.frame");
+                    int colours = PaletteFor(container).Length;
+                    ChangeGrade(wall, BuildingGrade.Enum.Metal, container.Skin, (uint)colours);
+                    if (wall.colorId != colours || wall.skinID != container.Skin) problems.Add("the picked color " + colours + " became " + wall.colorId);
+                    ChangeGrade(wall, BuildingGrade.Enum.Stone, 0, 3);
+                    if (wall.colorId != 0) problems.Add("stone kept a color");
+                    Puts("autofit: " + container.Name + " has " + colours + " colors: " + string.Join(", ", DetailOf(container.Skin).colorDataset.colorDataEntries.Select(e => (e.colorNamePhrase != null ? e.colorNamePhrase.english : "?") + " " + ColorUtility.ToHtmlStringRGB(e.radialSelectMenuColor) + "/" + ColorUtility.ToHtmlStringRGB(e.materialColor))));
+                }
+                if (HelpFor(false).Any(g => g.Admin) || HelpFor(true).Count <= HelpFor(false).Count) problems.Add("the help shows admin commands to everybody");
+                var state = new BuildState();
+                string tour = "";
+                for (int i = 0; i <= _grades.Count; i++) { NextGrade(state); tour += " " + (state.BgradeOn ? ((BuildingGrade.Enum)state.GradeType).ToString() : "off"); }
+                if (!tour.EndsWith("off") || tour.Split(' ').Distinct().Count() != _grades.Count + 2) problems.Add("F goes" + tour);
+                state.SwitchTo((int)BuildingGrade.Enum.Metal);
+                state.BgradeOn = true;
+                state.SkinId = 10221;
+                state.SwitchTo((int)BuildingGrade.Enum.Wood);
+                if (state.SkinId != 0) problems.Add("wood takes over the skin of metal");
+                for (int i = 0; i < 2; i++) NextGrade(state);
+                if (state.GradeType != (int)BuildingGrade.Enum.Metal || state.SkinId != 10221) problems.Add("metal has forgotten its skin");
+                foreach (var builder in BasePlayer.activePlayerList) if (Lobby?.Call("BuildPlot", builder) != null && !HasBuffs(builder)) problems.Add("a builder has lost the building rights");
+                Puts("autofit: " + string.Join(", ", _fits.Select(p => p.Key + " " + p.Value.Count)) + "; guns " + string.Join(", ", _guns.Select(p => p.Key + " " + p.Value.Count)) + "; electrics " + _ioName.Count + "; F:" + tour);
+            }
+            catch (System.Exception e) { problems.Add("stopped: " + e); }
+            finally
+            {
+                foreach (var e in made) if (e != null && !e.IsDestroyed) e.Kill();
+                _lobbyBuffs.Remove(9300); _undo.Remove(9300); _redo.Remove(9300); _build.Remove(9300);
+                bot.Kill();
+            }
+            Puts("autofit: " + (problems.Count == 0 ? "PASS" : problems.Count + " problems\n  " + string.Join("\n  ", problems.Distinct().Take(20))));
         }
 
         // ---------- symmetry analysis ----------
@@ -2094,21 +3195,23 @@ namespace Oxide.Plugins
             var player = planner != null ? planner.GetOwnerPlayer() : null;
             if (!HasBuffs(player)) return;
             var built = go != null ? go.ToBaseEntity() : null;
-            if (built is Door && StateOf(player).AutoLock) NextTick(() => AutoLockDoor(player, built));
+            if (built == null) return;
+            var state = StateOf(player);
+            if (WantsLock(state, built)) NextTick(() => AutoLockDoor(player, built));
+            Step step = null;
+            if (built.net != null && built.GetParentEntity() == null) (step = NewStep(player)).Live.Add(built.net.ID.Value);       // a part of a boat moves away, that is never undone
             var block = built as BuildingBlock;
             if (block == null)
             {
-                var st = StateOf(player);
-                if (built != null && st.AutoPower) NextTick(() => AutoPower(player, built));
-                if (built != null && st.ActiveOrder > 1) NextTick(() => CopyDeployable(player, built, st.Center, st.ActiveOrder));
+                NextTick(() => AutoPower(player, built));
+                if (state.ActiveOrder > 1) NextTick(() => CopyDeployable(player, built, state.Center, state.ActiveOrder, step));
                 return;
             }
             ulong ownerId = player.userID;
-            var state = StateOf(player);
             var chosen = ChosenGrade(state);
             int order = state.ActiveOrder;
             Vector3 center = state.Center;
-            if (chosen == null && order == 0) return;
+            if (chosen == null && order == 0 && !FillsFrames(state)) return;
 
             NextTick(() =>
             {
@@ -2130,7 +3233,14 @@ namespace Oxide.Plugins
                 // copies take the exact colour of the player's piece
                 uint colour = ColourOf(block);
                 var reserved = new List<Vector3> { WorldCenter(block) };
-                for (int k = 1; k < order; k++) SpawnCopy(block, center, 360f * k / order, ownerId, colour, reserved);
+                AutoFit(player, block, state, step);
+                for (int k = 1; k < order; k++)
+                {
+                    var copy = SpawnCopy(block, center, 360f * k / order, ownerId, colour, reserved);
+                    if (copy == null) continue;
+                    step?.Live.Add(copy.net.ID.Value);
+                    AutoFit(player, copy, state, step);
+                }
             });
         }
 
@@ -2139,7 +3249,7 @@ namespace Oxide.Plugins
         private static uint ResolveColour(BasePlayer player, BuildingBlock block, BuildState state, ulong skin)
         {
             if (state.ContainerColour > 0) return state.ContainerColour; // picked in the menu or locked earlier
-            uint fromSettings = PlayerColour(player);
+            uint fromSettings = PlayerColour(player, skin);
             if (fromSettings > 0) return fromSettings;
             var building = block.GetBuilding();
             if (building != null)
@@ -2199,17 +3309,17 @@ namespace Oxide.Plugins
             SendReply(player, changed + " container pieces set to one color.");
         }
 
-        private void SpawnCopy(BuildingBlock source, Vector3 center, float angle, ulong ownerId, uint colour, List<Vector3> reserved)
+        private static BuildingBlock SpawnCopy(BuildingBlock source, Vector3 center, float angle, ulong ownerId, uint colour, List<Vector3> reserved)
         {
             var rotation = Quaternion.Euler(0f, angle, 0f);
             Vector3 position = center + rotation * (source.transform.position - center);
             position.y = source.transform.position.y;
             Vector3 copyCenter = center + rotation * (WorldCenter(source) - center);
             copyCenter.y = WorldCenter(source).y;
-            if (SlotTaken(copyCenter, reserved)) return;
+            if (SlotTaken(copyCenter, reserved)) return null;
 
             var copy = GameManager.server.CreateEntity(source.PrefabName, position, rotation * source.transform.rotation, true) as BuildingBlock;
-            if (copy == null) return;
+            if (copy == null) return null;
             copy.OwnerID = ownerId;
             copy.Spawn();
             // only works once spawned (it checks isServer); joins the source's building so the same TC covers it
@@ -2218,11 +3328,12 @@ namespace Oxide.Plugins
             copy.SetHealthToMax();
             copy.SendNetworkUpdate();
             reserved.Add(copyCenter);
+            return copy;
         }
 
         // deployables (doors, boxes, furnaces, ...) rotated around the symmetry centre like blocks;
         // parented ones (on vehicles etc.) and tool cupboards (one per building) are left alone
-        private void CopyDeployable(BasePlayer player, BaseEntity source, Vector3 center, int order)
+        private void CopyDeployable(BasePlayer player, BaseEntity source, Vector3 center, int order, Step step)
         {
             if (source == null || source.IsDestroyed || source.GetParentEntity() != null || source is BuildingPrivlidge) return;
             var state = StateOf(player);
@@ -2239,8 +3350,9 @@ namespace Oxide.Plugins
                 copy.Spawn();
                 var decay = copy as DecayEntity;
                 if (decay != null) decay.AttachToBuilding(null);
-                if (copy is Door && state.AutoLock) AutoLockDoor(player, copy);
-                if (state.AutoPower) AutoPower(player, copy);
+                if (WantsLock(state, copy)) AutoLockDoor(player, copy);
+                AutoPower(player, copy);
+                step?.Live.Add(copy.net.ID.Value);
             }
         }
 
