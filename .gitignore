@@ -7,6 +7,7 @@ StartServer.bat
 *.map
 # the lobby map is the same for everybody
 !maps/lobby_v3.map
+!maps/lobby_v4.map
 *.log
 serverlog.txt
 server/
