@@ -1186,6 +1186,7 @@ namespace Oxide.Plugins
             _data.Remove(bot.userID);
             _views.Remove(bot.userID);
         }
+
         // ---------- checks ----------
 
         private List<string> _told;                 // only during the test: what a player was told

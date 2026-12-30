@@ -381,7 +381,7 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 
 ## Autofill (`plugins/AutoFill.cs`)
 
-Works on your own build plot and wherever you have build rights, not in a running match or raid. Only what you place yourself is
+Works in build rooms, while a raid is prepared and for admins with buffs on, not in a running match or raid. Only what you place yourself is
 filled, once, and only while it is empty: afterwards the content is yours to change. Bases that are loaded, restored or brought
 back with `/undo` are left alone. With symmetry on, the symmetric copies are filled too.
 
