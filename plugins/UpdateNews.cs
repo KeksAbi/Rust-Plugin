@@ -17,6 +17,9 @@ namespace Oxide.Plugins
         // What players read after an update, one line each. It stands here and not in a text file, so it arrives with the plugins (/ver update).
         private static readonly string[] News =
         {
+            "Bases: boxes, lockers, beds and elevators no longer vanish while a base is loading",
+            "Crafting several pieces at once: all of them are done right away",
+            "Symmetry: a copy with nothing under it is left out right away, before it vanishes later",
             "Symmetry: name one bed and the others get the name too, teammates' beds beside them as well, N becomes S on the other side",
             "Plots: up to 3 at once, each with its own grade, skin and symmetry. /plots shows them, fly over or /home 2",
             "Modules: they snap to your base where you look, R turns by 90 degrees, E locks it so you can move it tile by tile",

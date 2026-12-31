@@ -207,7 +207,7 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
   foundations (default 80 = 240 m). `/clear buildings <kind> [radius]` only one kind: `walls` (with doorways, windows, half and
   low walls), `floors`, `foundations`, `doors` or `deployables` (everything that is neither a building block nor a door)
 - `/bgradeall <1-4|grade|skin>` or "Apply to entire plot": every part on your plot, whoever built it, becomes this grade or skin
-- Every ingredient of every recipe lies in hidden slots of a builder's inventory, so the craft menu shows everything as craftable (console `craftstock.test`)
+- Every ingredient of every recipe lies in hidden slots of a builder's inventory, so the craft menu shows everything as craftable; several pieces at once are all done right away (console `craftstock.test`)
 - Build tools → all doors, hatches and windows of the game to pick from for the automatic ones, also triangle hatches and an embrasure in front of a window;
   doors can be put in open and hatches with a lock (console `autofit.test`)
 - Electricity per kind (lamps, turrets, ...), furnaces burn without wood, the gun and ammo for all turrets on the plot at once

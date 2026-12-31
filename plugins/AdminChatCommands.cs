@@ -1789,6 +1789,13 @@ namespace Oxide.Plugins
                 _lobbyBuffs[9200] = false;
                 UpdateStock(bot);
                 if (main.itemList.Count != 2 || main.capacity != MainSlots + 1 || bot.inventory.GetAmount(ItemManager.FindItemDefinition("wood").itemid) != 10) problems.Add("after creative " + main.itemList.Count + " items, " + main.capacity + " slots");
+                // ten at once: all of them are done right away, not one after the other
+                _lobbyBuffs[9200] = true;
+                var ten = ItemManager.FindItemDefinition("box.wooden");
+                bot.inventory.crafting.CraftItem(ten.Blueprint, bot, null, 10);
+                foreach (var task in bot.inventory.crafting.queue.ToList()) CraftAll(bot, task);
+                int made = bot.inventory.GetAmount(ten.itemid);
+                if (made != 10 || bot.inventory.crafting.queue.Count > 0) problems.Add("10 boxes crafted at once: " + made + " done, " + bot.inventory.crafting.queue.Count + " still in the queue");
                 Puts("craft stock: " + all + " things to craft out of " + Ingredients().Count + " ingredients");
             }
             catch (System.Exception e) { problems.Add(e.ToString()); }
@@ -1799,7 +1806,22 @@ namespace Oxide.Plugins
         // instant craft: an end time in the past finishes the task on the next crafter update
         private void OnItemCraft(ItemCraftTask task, BasePlayer player, Item fromTempBlueprint)
         {
-            if (HasBuffs(player)) task.endTime = 1f;
+            if (!HasBuffs(player)) return;
+            task.endTime = 1f;
+            NextTick(() => CraftAll(player, task));
+        }
+
+        // the game calls the hook for the first piece only, every further one gets its normal time again
+        private void CraftAll(BasePlayer player, ItemCraftTask task)
+        {
+            if (player == null || player.IsDestroyed || !HasBuffs(player)) return;
+            var crafter = player.inventory.crafting;
+            for (int i = 0; i < 50 && crafter.queue.Contains(task); i++)
+            {
+                task.endTime = 1f;
+                crafter.ServerUpdate(0f);
+            }
+            if (crafter.queue.Contains(task)) NextTick(() => CraftAll(player, task));
         }
 
         // ---------- infinite ammo ----------
@@ -6236,6 +6258,18 @@ namespace Oxide.Plugins
                 var heart = make(FoundationPrefab, at, 0f);
                 var base4 = new BuildState { AutoLock = false, AutoPower = false, HasCenter = true, Center = at, Enabled = true };
                 base4.Orders.Add(4);
+                // a box whose copies would hang in the air: the game would take them away later, so there are none
+                var lone = make(FoundationPrefab, at + new Vector3(12f, 0f, 0f), 0f);
+                Physics.SyncTransforms();
+                var box = make(PartPrefab("box.wooden.large"), at + new Vector3(12f, 0.1f, 0f), 0f);
+                ((DecayEntity)box).AttachToBuilding(((DecayEntity)lone).buildingID);      // in another building than its floor it would not stand
+                Physics.SyncTransforms();
+                int alone = all().Count;
+                if (!Stands(box)) problems.Add("a box on a foundation does not stand");
+                Copy(box, base4);
+                if (all().Count != alone) problems.Add("a box was copied to where nothing is under it");
+                box.Kill();
+                lone.Kill();
                 foreach (var part in new[]
                 {
                     new { Path = FoundationPrefab, At = new Vector3(3f, 0f, 0f), Yaw = 0f }, new { Path = FoundationPrefab, At = new Vector3(3f, 0f, 3f), Yaw = 0f }, new { Path = WallPrefab, At = new Vector3(4.5f, 0f, 0f), Yaw = 0f },
@@ -6349,6 +6383,7 @@ namespace Oxide.Plugins
                 copy.skinID = source.skinID;
                 if (copy is SleepingBag) ((SleepingBag)copy).deployerUserID = ((SleepingBag)source).deployerUserID;      // read in Spawn; else nobody can respawn there
                 copy.Spawn();
+                if (!Stands(copy) && Stands(source)) { copy.Kill(); TellRefused(player); continue; }
                 var decay = copy as DecayEntity;
                 if (decay != null) decay.AttachToBuilding(null);
                 var cupboard = copy as BuildingPrivlidge;
@@ -6395,9 +6430,17 @@ namespace Oxide.Plugins
             return block != null && BuildingProximity.Check(BasePlayer.FindByID(source.OwnerID), block.blockDefinition, at, turn);
         }
 
+        // the game's own check, which would take the part away later: is there a floor under it, or a wall behind it?
+        private static bool Stands(BaseEntity e)
+        {
+            if (e is Elevator) return ((Elevator)e).GetElevatorInDirection(Elevator.Direction.Down) != null || ((Elevator)e).HasFloorSocketConnection();
+            var ground = e.GetComponent<GroundWatch>();
+            return ground == null || ground.OnGround() && (!ground.needBuildingBlock || ground.HasBuildingBlock());
+        }
+
         private void TellRefused(BasePlayer player)
         {
-            if (player != null) SendReply(player, "Symmetry: one copy left out, the game does not allow that part there (in or too close to another one).");
+            if (player != null) SendReply(player, "Symmetry: one copy left out, the game does not allow that part there (in or too close to another one, or nothing to stand on).");
         }
 
         // A slot is taken when any building block already fills that spot, whatever its type:
@@ -6407,6 +6450,7 @@ namespace Oxide.Plugins
             foreach (var other in reserved)
                 if (SameSlot(other, slotCenter)) return true;
             var found = new List<BuildingBlock>();
+            Physics.SyncTransforms();                 // what was put up in this frame too
             Vis.Entities(slotCenter, 2f, found, LayerMask.GetMask("Construction"));
             foreach (var block in found)
                 if (block != null && !block.IsDestroyed && SameSlot(WorldCenter(block), slotCenter)) return true;

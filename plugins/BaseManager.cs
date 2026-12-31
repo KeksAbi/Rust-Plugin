@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using HarmonyLib;
 using Newtonsoft.Json;
 using Oxide.Core;
 using Oxide.Core.Plugins;
@@ -207,6 +208,9 @@ namespace Oxide.Plugins
 
         private void Init()
         {
+            _harmony = new Harmony("BaseManager.settle");
+            _harmony.Patch(AccessTools.Method(typeof(GroundWatch), "OnPhysicsNeighbourChanged"), prefix: new HarmonyMethod(typeof(BaseManager), nameof(GroundPrefix)));
+            _harmony.Patch(AccessTools.Method(typeof(Elevator), "OnPhysicsNeighbourChanged"), prefix: new HarmonyMethod(typeof(BaseManager), nameof(ElevatorPrefix)));
             Unsubscribe(nameof(CanNetworkTo));       // asked for every entity and player: only while /showtc is on
             _groundMask = LayerMask.GetMask("Terrain", "World");
             _constructionMask = LayerMask.GetMask("Construction");
@@ -273,8 +277,26 @@ namespace Oxide.Plugins
             if (closed.Count > 0) Puts("authorized the owner on " + closed.Count + " tool cupboards");
         }
 
+        // The game takes a box away when it does not belong to the same building as the floor under it, an elevator when the one below
+        // is missing. While a base is put up its parts are still separate buildings that merge later. Those checks wait until it stands.
+        private const float SettleTime = 3f;
+        private static readonly List<Job> _settling = new List<Job>();
+        private Harmony _harmony;
+
+        private static bool Settled(BaseEntity e)
+        {
+            if (_settling.Count == 0 || e == null || e.net == null) return true;
+            _settling.RemoveAll(j => Time.realtimeSinceStartup > j.SafeUntil);
+            return !_settling.Any(j => j.S.Map.ContainsKey(e.net.ID.Value));
+        }
+
+        private static bool GroundPrefix(GroundWatch __instance) => _settling.Count == 0 || Settled(__instance.GetComponent<BaseEntity>());
+        private static bool ElevatorPrefix(Elevator __instance) => Settled(__instance);
+
         private void Unload()
         {
+            _harmony?.UnpatchAll(_harmony.Id);
+            _settling.Clear();
             WriteSafe(UndoFile, _undo);
             // real look and roofs first, or the recording below counts as unfinished and false grades stay in the world
             foreach (var job in _jobs.Values.ToList())
@@ -3405,6 +3427,7 @@ namespace Oxide.Plugins
             public int[] Order;                       // event indexes in build order
             public int[] EventPhase;                  // phase of each event
             public int Cursor, Target, PhaseIndex, Wired;
+            public float SafeUntil;                   // the game's ground checks leave its parts alone until then
             public float Speed = DefaultSpeed, Budget, NextUi;
             public bool Fake, Paused, Closed;
             public bool AtOnce;                       // BuildNow is putting it up
@@ -4216,6 +4239,8 @@ namespace Oxide.Plugins
         {
             var b = job.Base;
             int index = job.Order[job.Cursor++];
+            job.SafeUntil = Time.realtimeSinceStartup + SettleTime;
+            if (!_settling.Contains(job)) _settling.Add(job);
             var ev = b.Events[index];
             Ent ent;
             if (job.ByEnt.TryGetValue(ev.E, out ent))
