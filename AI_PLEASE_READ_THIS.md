@@ -25,7 +25,7 @@ git switch -c feature/<short-name> --no-track origin/main
 ```
 
 One feature per branch. Two things that have nothing to do with each other are two branches, then one never waits for the other.
-Use letters, digits and `-` in the name; players type it: `/ver update <short-name>`.
+Use letters, digits and `-` in the name; players type it: `/git update <short-name>`.
 
 ### 2. Build
 
@@ -74,7 +74,7 @@ git push -u origin feature/<short-name>
 Write in `-Tests` only what really ran, and what did not. If something is broken and you cannot solve it: do not sign, push the branch without a
 handoff if you like, and tell your player what does not go together. The server then warns before it copies anything that collides.
 
-Now the players can take it: `/ver update <short-name>`.
+Now the players can take it: `/git update <short-name>`.
 
 ### 5. To main
 
@@ -105,13 +105,13 @@ A file cannot contain the hash of its own commit, so the hashes of the plugins s
 
 ## What the server does with it (`plugins/Ver.cs`)
 
-- `/ver` shows main and the open features: author, version, handoff, whether it fits what runs on the server.
-- `/ver update` copies main, `/ver update <short-name>` one feature. `/ver back` undoes the last step.
+- `/git` shows main and the open features: author, version, handoff, whether it fits what runs on the server.
+- `/git update` copies main, `/git update <short-name>` one feature. `/git back` undoes the last step.
 - Made for the installed version and no plugin changed twice: copied at once, also without a handoff.
 - The same plugin as another installed feature: needs a valid handoff that knows the installed state of that feature.
 - Made for an older `main` than the server has: needs `main` merged in and, if that changed anything else, a new handoff.
-- Otherwise: `Warning, no merge handoff`, nothing is copied, the player chooses. Different files: `/ver confirm` takes both. The same file: only one
-  of the two, `/ver 1` or `/ver 2`. Plugins are copied as whole files, so both is only possible with a real merge, which is your job.
+- Otherwise: `Warning, no merge handoff`, nothing is copied, the player chooses. Different files: `/git confirm` takes both. The same file: only one
+  of the two, `/git 1` or `/git 2`. Plugins are copied as whole files, so both is only possible with a real merge, which is your job.
 
 ## Setting up a server on another PC
 

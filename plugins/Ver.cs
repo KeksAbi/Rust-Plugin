@@ -13,7 +13,7 @@ using Oxide.Core.Libraries;
 namespace Oxide.Plugins
 {
     [Info("Ver", "Alex", "1.2.0")]
-    [Description("/ver compares the plugins of this server with GitHub, /ver update [feature] copies them from there, /ver back undoes that")]
+    [Description("/git compares the plugins of this server with GitHub, /git update [feature] copies them from there, /git back undoes that")]
     public class Ver : RustPlugin
     {
         private const string Repo = "KeksAbi/Rust-Plugin";
@@ -49,7 +49,7 @@ namespace Oxide.Plugins
             public string No;                                   // not possible at all, and why
             public bool Up;                                     // main moves too
             public Feature Want;
-            public Installed After, Take;                       // everything together; without those it collides with (/ver 2)
+            public Installed After, Take;                       // everything together; without those it collides with (/git 2)
             public List<Clash> Clashes = new List<Clash>();
             public List<string> Notes = new List<string>();
         }
@@ -100,15 +100,15 @@ namespace Oxide.Plugins
             int n = Differs(state);
             string on = " (" + state.Commit.Substring(0, 7) + ", " + state.Date + (_now != null && _now.Features.Count > 0 ? ", with " + string.Join(", ", _now.Features.Select(f => f.Name).ToArray()) : "") + ")";
             return n == 0 ? "<color=#40ff40>Plugins up to date</color>" + on
-                : "<color=#ffb040>" + n + (n == 1 ? " plugin is" : " plugins are") + " not the same as on GitHub</color>" + on + ". /ver shows which" + (player != null && May(player.userID) ? ", /ver update copies them." : ".");
+                : "<color=#ffb040>" + n + (n == 1 ? " plugin is" : " plugins are") + " not the same as on GitHub</color>" + on + ". /git shows which" + (player != null && May(player.userID) ? ", /git update copies them." : ".");
         }
 
-        [ChatCommand("ver")]
+        [ChatCommand("git")]
         private void CmdVer(BasePlayer player, string command, string[] args) =>
             Run(args, player.userID, text => { if (player != null && player.IsConnected) SendReply(player, text); });
 
         // RCON or server window: the same words without the slash
-        [ConsoleCommand("ver")]
+        [ConsoleCommand("git")]
         private void CcVer(ConsoleSystem.Arg arg)
         {
             if (arg.Connection == null) Run(arg.FullString.ToString().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries), 0, text => Puts(Regex.Replace(text, "</?color.*?>", "")));
@@ -122,7 +122,7 @@ namespace Oxide.Plugins
         {
             _list = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, string>>("Ver_List") ?? new Dictionary<ulong, string>();
             try { if (File.Exists(StateFile)) _now = JsonConvert.DeserializeObject<Installed>(File.ReadAllText(StateFile)); }
-            catch (Exception e) { PrintWarning("ver: Ver_State.json is not readable, /ver update makes a new one: " + e.Message); }
+            catch (Exception e) { PrintWarning("ver: Ver_State.json is not readable, /git update makes a new one: " + e.Message); }
         }
 
         private bool May(ulong id) => id == 0 || IsHead(id) || _list.ContainsKey(id);      // 0 = RCON
@@ -130,7 +130,7 @@ namespace Oxide.Plugins
         private void List(string what, string who, Action<string> say)
         {
             if (what == "list") { say("May update: the owner of the server" + string.Concat(_list.Values.Select(n => ", " + n).ToArray())); return; }
-            if (who == "") { say("/ver " + what + " <name or SteamID64>"); return; }
+            if (who == "") { say("/git " + what + " <name or SteamID64>"); return; }
             var found = what == "add"
                 ? BasePlayer.allPlayerList.Where(p => p != null && p.userID.IsSteamId()).GroupBy(p => (ulong)p.userID).ToDictionary(g => g.Key, g => g.First().displayName)
                 : new Dictionary<ulong, string>(_list);
@@ -141,7 +141,7 @@ namespace Oxide.Plugins
             if (hits.Count != 1) { say(hits.Count == 0 ? "Nobody found with '" + who + "'. The name of somebody who was on this server, or the SteamID64." : "More than one fits: " + string.Join(", ", hits.Select(h => h.Value).ToArray())); return; }
             if (what == "add") _list[hits[0].Key] = hits[0].Value; else _list.Remove(hits[0].Key);
             Interface.Oxide.DataFileSystem.WriteObject("Ver_List", _list);
-            say(hits[0].Value + (what == "add" ? " may use /ver update now." : " may not update any more."));
+            say(hits[0].Value + (what == "add" ? " may use /git update now." : " may not update any more."));
         }
 
         private static bool IsHead(ulong id) => ServerUsers.Is(id, ServerUsers.UserGroup.Owner) && !(ServerUsers.Get(id).notes ?? "").StartsWith("giveadmin by");
@@ -158,13 +158,13 @@ namespace Oxide.Plugins
             }
             if (what != "" && what != "update" && what != "back" && what != "push" && what != "auto" && what != "confirm" && what != "1" && what != "2")
             {
-                say("/ver = compare with GitHub and show the open features, /ver update = bring bases, modules, map data and the plugins of main from there, /ver update <feature> = one feature, /ver push = send your bases and modules and the map data there, /ver update force or /ver push force = also what both sides changed, /ver auto = bases and modules by themselves on or off, /ver back = undo the last update, /ver list, /ver add <name>, /ver remove <name> = who may update");
+                say("/git = compare with GitHub and show the open features, /git update = bring bases, modules, map data and the plugins of main from there, /git update <feature> = one feature, /git push = send your bases and modules and the map data there, /git update force or /git push force = also what both sides changed, /git auto = bases and modules by themselves on or off, /git back = undo the last update, /git list, /git add <name>, /git remove <name> = who may update");
                 return;
             }
             // his own bases and modules are everybody's business
             bool own = what == "push" || what == "update" && (args.Length == 1 || args[1].ToLowerInvariant() == "force");
-            if (what != "" && !head && !(own && !shared)) { say("You are not on the list. The owner of the server can add you: /ver add <name>"); return; }
-            if (what == "auto") { say(Sync?.Call("SyncAuto") as string ?? "Sync.cs is missing on this server, /ver update brings it."); return; }
+            if (what != "" && !head && !(own && !shared)) { say("You are not on the list. The owner of the server can add you: /git add <name>"); return; }
+            if (what == "auto") { say(Sync?.Call("SyncAuto") as string ?? "Sync.cs is missing on this server, /git update brings it."); return; }
             if (own && !shared) { Share(what == "push", args.Length > 1 && args[1].ToLowerInvariant() == "force", by, say); return; }
             if (_busy) { say("Already working on it, a moment ..."); return; }
             try
@@ -197,7 +197,7 @@ namespace Oxide.Plugins
         {
             Action plugins = () => Run(new[] { "update" }, by, say, true);
             if (_busy) { say("Already working on it, a moment ..."); return; }
-            if (Sync == null || _fake != null) { if (push) say("Sync.cs is missing on this server, /ver update brings it."); else plugins(); return; }
+            if (Sync == null || _fake != null) { if (push) say("Sync.cs is missing on this server, /git update brings it."); else plugins(); return; }
             Action<bool> done = ok =>
             {
                 _busy = false;
@@ -222,13 +222,13 @@ namespace Oxide.Plugins
             var old = target.Where(f => has(f.Key, null) == false && !has(f.Key, f.Value)).Select(f => f.Key).ToList();
             var missing = target.Where(f => has(f.Key, null) && !has(f.Key, f.Value)).Select(f => f.Key).ToList();
             string text = "GitHub: " + state.Commit.Substring(0, 7) + " from " + state.Date + "\nThis server: " +
-                (_now == null ? "version unknown, /ver update makes it known" : Main(_now) + string.Concat(_now.Features.Select(f => " + " + Label(f)).ToArray()));
+                (_now == null ? "version unknown, /git update makes it known" : Main(_now) + string.Concat(_now.Features.Select(f => " + " + Label(f)).ToArray()));
             if (old.Count + missing.Count == 0) text = "<color=#40ff40>Everything is up to date</color>, " + target.Count + " plugins. " + text;
             else text = "<color=#ffb040>Not the same as on GitHub</color>. " + text +
                 (old.Count > 0 ? "\nDifferent: " + Names(old) : "") + (missing.Count > 0 ? "\nMissing: " + Names(missing) : "") +
-                (head ? "\n/ver update copies them from GitHub. The plugins restart, so not in the middle of a match." : "");
+                (head ? "\n/git update copies them from GitHub. The plugins restart, so not in the middle of a match." : "");
             var open = _heads.Keys.OrderBy(n => n).Select(n => Head(n, state)).Where(f => f != null && !In(f, state)).ToList();
-            if (open.Count > 0) text += "\nOpen features" + (head ? " (/ver update <name>)" : "") + ":";
+            if (open.Count > 0) text += "\nOpen features" + (head ? " (/git update <name>)" : "") + ":";
             foreach (var f in open)
             {
                 var plan = Decide(_now, state, f, LinkOf(f, state), g => In(g, state), has);
@@ -245,7 +245,7 @@ namespace Oxide.Plugins
 
         private void Propose(State state, Feature want, Action<string> say)
         {
-            if (want != null && In(want, state)) { say(want.Name + " is part of main already, /ver update brings it."); return; }
+            if (want != null && In(want, state)) { say(want.Name + " is part of main already, /git update brings it."); return; }
             if (want != null && want.Files.Count == 0) { say(want.Name + " changes no plugin, there is nothing to copy."); return; }
             var plan = Decide(_now, state, want, want == null ? null : LinkOf(want, state), g => In(g, state), Disk());
             if (plan.No != null) { say(plan.No); return; }
@@ -257,18 +257,18 @@ namespace Oxide.Plugins
             bool both = plan.Clashes.All(c => !c.Same);
             string text = "<color=#ff5040>Warning, no merge handoff.</color> Nothing was copied." + string.Concat(plan.Clashes.Select(c => "\n- " + Words(c, want)).ToArray()) + string.Concat(plan.Notes.Select(n => "\n" + n).ToArray()) +
                 (want != null && want.Hand != null && !Signed(want) ? "\nThe handoff of " + name + " is outdated, it was changed or merged after signing." : "");
-            text += both ? "\n/ver confirm = take both. They are different files, but nobody checked them together."
+            text += both ? "\n/git confirm = take both. They are different files, but nobody checked them together."
                 : "\nBoth is not possible: a plugin is copied as a whole file, so one deletes the work of the other. For both an AI has to merge them and sign the handoff (AI_PLEASE_READ_THIS.md on GitHub).";
-            text += "\n/ver 1 = everything stays as it is now";
-            if (!both || off.Length > 0) text += "\n/ver 2 = " + name + (off.Length > 0 ? ", and " + string.Join(", ", off) + " comes off" : ", what the server has in these files is lost");
+            text += "\n/git 1 = everything stays as it is now";
+            if (!both || off.Length > 0) text += "\n/git 2 = " + name + (off.Length > 0 ? ", and " + string.Join(", ", off) + " comes off" : ", what the server has in these files is lost");
             say(text);
         }
 
         private void Choose(string what, Action<string> say)
         {
             var plan = _offer;
-            if (plan == null || (DateTime.UtcNow - _offered).TotalMinutes > 10) { say("There is nothing to choose. First /ver update or /ver update <feature>."); return; }
-            if (what == "confirm" && plan.Clashes.Any(c => c.Same)) { say("Both is not possible, they changed the same file. /ver 1 or /ver 2, or merge them and sign the handoff."); return; }
+            if (plan == null || (DateTime.UtcNow - _offered).TotalMinutes > 10) { say("There is nothing to choose. First /git update or /git update <feature>."); return; }
+            if (what == "confirm" && plan.Clashes.Any(c => c.Same)) { say("Both is not possible, they changed the same file. /git 1 or /git 2, or merge them and sign the handoff."); return; }
             _offer = null;
             if (what == "1") say("Everything stays as it is, nothing was changed.");
             else Apply(plan, what == "2" ? plan.Take : plan.After, say);
@@ -280,9 +280,9 @@ namespace Oxide.Plugins
         private static Plan Decide(Installed now, State main, Feature want, Link link, Func<Feature, bool> done, Func<string, string, bool> has)
         {
             var plan = new Plan { Want = want, Up = want == null || link != null && link.Newer };
-            if (now == null && want != null) { plan.No = "the version of this server is unknown (plugins copied by hand?), first /ver update"; return plan; }
-            if (want != null && link == null) { plan.No = "GitHub does not know how its version compares to this server, first /ver update"; return plan; }
-            if (want != null && link.Newer && want.Base != main.Commit) { plan.No = "made for a newer version than this server has, first /ver update"; return plan; }
+            if (now == null && want != null) { plan.No = "the version of this server is unknown (plugins copied by hand?), first /git update"; return plan; }
+            if (want != null && link == null) { plan.No = "GitHub does not know how its version compares to this server, first /git update"; return plan; }
+            if (want != null && link.Newer && want.Base != main.Commit) { plan.No = "made for a newer version than this server has, first /git update"; return plan; }
             State from = plan.Up ? main : now;
             Func<Installed> start = () => new Installed { Commit = from.Commit, Date = from.Date, Files = from.Files };
             plan.After = start();
@@ -296,7 +296,7 @@ namespace Oxide.Plugins
                 var signed = want != null && Signed(want) ? want.Hand.With.FirstOrDefault(o => o != null && o.Feature == g.Name) : null;
                 bool covers = signed != null && Equal(signed.Files, g.Files);
                 if (covers && signed.Contains) { plan.Notes.Add(g.Name + " is part of " + want.Name + "."); continue; }
-                if (signed != null && !covers) plan.Notes.Add("The handoff of " + want.Name + " is for another state of " + g.Name + ". Maybe /ver update " + g.Name + " first helps.");
+                if (signed != null && !covers) plan.Notes.Add("The handoff of " + want.Name + " is for another state of " + g.Name + ". Maybe /git update " + g.Name + " first helps.");
                 var same = g.Files.Where(f => moved.Contains(f.Key) && Get(main.Files, f.Key) != f.Value || want != null && want.Files.ContainsKey(f.Key) && want.Files[f.Key] != f.Value).Select(f => f.Key).ToList();
                 plan.After.Features.Add(g);
                 if (same.Count > 0) plan.Clashes.Add(new Clash { Who = g.Name, Files = same, Same = true });
@@ -514,7 +514,7 @@ namespace Oxide.Plugins
                 foreach (var file in got.Keys) if (File.Exists(Path.Combine(Folder, file))) File.Copy(Path.Combine(Folder, file), Path.Combine(backup, file));
                 File.WriteAllText(Path.Combine(backup, "state.json"), JsonConvert.SerializeObject(new Undo { Now = _now, Added = files.Where(f => has(f, null)).ToDictionary(f => f, f => target[f][0]) }));
                 if (!Put(got, after, say)) { Directory.Move(backup, backup + "_used"); return; }
-                say("<color=#40ff40>Updated</color>, this server runs " + name + " now. Changed: " + Names(files) + (gone.Count > 0 ? (files.Count > 0 ? "; " : "") + "removed: " + Names(gone) : "") + "." + notes + " They restart now, this takes up to a minute. /ver back undoes it.");
+                say("<color=#40ff40>Updated</color>, this server runs " + name + " now. Changed: " + Names(files) + (gone.Count > 0 ? (files.Count > 0 ? "; " : "") + "removed: " + Names(gone) : "") + "." + notes + " They restart now, this takes up to a minute. /git back undoes it.");
             };
             next(0);
         }
@@ -754,7 +754,7 @@ namespace Oxide.Plugins
                 put("A", "a-one");
 
                 mains.Add(new Dictionary<string, string>(mains[0])); mains[1]["C.cs"] = "c2";       // a newer main, another file
-                want("update", "/ver confirm", "a-one b-two c1");
+                want("update", "/git confirm", "a-one b-two c1");
                 want("confirm", "Updated", "a-one b-two c2"); runs("one two");
                 want("update new", "made for an older version", "a-one b-two c2");
                 want("confirm", "Updated", "a-one b-two c2 d-new"); runs("one two new");

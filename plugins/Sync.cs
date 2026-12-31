@@ -19,7 +19,7 @@ using Oxide.Core.Plugins;
 namespace Oxide.Plugins
 {
     [Info("Sync", "Alex", "1.0.0")]
-    [Description("/ver push brings own bases, modules and the map data to GitHub, /ver update brings them here (called by Ver.cs); bases and modules also by themselves, /ver auto switches that")]
+    [Description("/git push brings own bases, modules and the map data to GitHub, /git update brings them here (called by Ver.cs); bases and modules also by themselves, /git auto switches that")]
     public class Sync : RustPlugin
     {
         [PluginReference] private Plugin BaseManager, Ver;
@@ -182,12 +182,12 @@ namespace Oxide.Plugins
         private readonly Dictionary<ulong, string> _seen = new Dictionary<ulong, string>(), _failed = new Dictionary<ulong, string>();      // player -> last commit he has; last trouble
         private readonly HashSet<string> _named = new HashSet<string>();        // what he was told already
 
-        // from Ver.cs, /ver auto
+        // from Ver.cs, /git auto
         private object SyncAuto()
         {
             _on = !_on;
             Interface.Oxide.DataFileSystem.WriteObject("Sync_Auto", _on);
-            return _on ? "Automatic sync is on: the bases and modules of every player go to GitHub when he saves them, new ones from there come when he joins and every 10 minutes." : "Automatic sync is off. /ver push and /ver update still work.";
+            return _on ? "Automatic sync is on: the bases and modules of every player go to GitHub when he saves them, new ones from there come when he joins and every 10 minutes." : "Automatic sync is off. /git push and /git update still work.";
         }
 
         // from BaseManager: he saved something
@@ -243,7 +243,7 @@ namespace Oxide.Plugins
                 _seen.Remove(side.Id);      // fetching keeps both
                 _look.Enqueue(new KeyValuePair<ulong, string>(side.Id, Newest));
             }
-            if (clash.Count > 0) lines.Add("<color=#ffb040>Different here and on GitHub, left alone</color>: " + Names(clash) + ". /ver push force = yours, /ver update force = the ones from GitHub");
+            if (clash.Count > 0) lines.Add("<color=#ffb040>Different here and on GitHub, left alone</color>: " + Names(clash) + ". /git push force = yours, /git update force = the ones from GitHub");
             lines.AddRange(plan.Notes.Where(n => _named.Add(side.Id + "|" + n)));
             return string.Join("\n", lines.ToArray());
         }
@@ -603,7 +603,7 @@ namespace Oxide.Plugins
                 foreach (var item in plan.Send) sent[item.Key] = Checked(Encoding.ASCII.GetString(Git(side, "hash-object -w --stdin", item.Value)).Trim());
                 Git(side, "update-index --add --index-info", Encoding.ASCII.GetBytes(string.Concat(sent.Select(s => "100644 " + s.Value + "\t" + Far(side, s.Key) + "\n"))));
                 // --missing-ok: else git loads the contents of all files, both maps too
-                string commit = Line(side, "commit-tree " + Line(side, "write-tree --missing-ok") + " -p " + head + " -m \"Shared from a server with /ver push\"");
+                string commit = Line(side, "commit-tree " + Line(side, "write-tree --missing-ok") + " -p " + head + " -m \"Shared from a server with /git push\"");
                 side.Race?.Invoke();
                 string said;
                 if (Run(side, "push --porcelain origin " + commit + ":" + Main, null, 600, out said) == null)
@@ -666,7 +666,7 @@ namespace Oxide.Plugins
             }) info.EnvironmentVariables[pair.Key] = pair.Value;
             Process process;
             try { process = Process.Start(info); }
-            catch (Win32Exception) { throw new Problem("git is not installed on this PC (git-scm.com), /ver push needs it. Nothing was sent."); }
+            catch (Win32Exception) { throw new Problem("git is not installed on this PC (git-scm.com), /git push needs it. Nothing was sent."); }
             _process = process;
             MemoryStream output = new MemoryStream(), errors = new MemoryStream();
             var readers = new[] { Task.Run(() => process.StandardOutput.BaseStream.CopyTo(output)), Task.Run(() => process.StandardError.BaseStream.CopyTo(errors)) };
@@ -712,8 +712,8 @@ namespace Oxide.Plugins
         {
             string text = plan.Done.Count > 0 ? "<color=#40ff40>" + (push ? "On GitHub now" : "Taken from GitHub") + "</color>: " + Names(plan.Done) + (push ? ". It comes to you on every server." : "")
                 : plan.Clash.Count + plan.Notes.Count > 0 ? (push ? "Nothing was sent." : "Nothing was taken.") : push ? "Nothing new to send." : "Bases, modules and map data are up to date.";
-            if (plan.Clash.Count > 0) text += "\n<color=#ffb040>Different here and on GitHub, left alone</color>: " + Names(plan.Clash) + "\n/ver push force = yours to GitHub, /ver update force = the ones from GitHub to you" + (push && plan.Clash.Any(IsOwn) ? ", /ver update = keep both bases" : "");
-            if (plan.Other.Count > 0) text += "\n" + (push ? "Newer on GitHub, /ver update brings: " : "Changed only here, /ver push sends: ") + Names(plan.Other);
+            if (plan.Clash.Count > 0) text += "\n<color=#ffb040>Different here and on GitHub, left alone</color>: " + Names(plan.Clash) + "\n/git push force = yours to GitHub, /git update force = the ones from GitHub to you" + (push && plan.Clash.Any(IsOwn) ? ", /git update = keep both bases" : "");
+            if (plan.Other.Count > 0) text += "\n" + (push ? "Newer on GitHub, /git update brings: " : "Changed only here, /git push sends: ") + Names(plan.Other);
             if (plan.Notes.Count > 0) text += "\n" + string.Join("\n", plan.Notes.ToArray());
             if (side.Id != 0 && !side.Personal) text += "\nBases and modules need the newest BaseManager.";
             if (!push && plan.Done.Any(p => !IsOwn(p))) text += "\n<color=#ffb040>New map data: restart the server, then once lobbyworld.build in its window.</color>";
