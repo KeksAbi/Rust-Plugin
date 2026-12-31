@@ -409,7 +409,7 @@ namespace Oxide.Plugins
             new HelpGroup { Key = "base", Icon = "folder-open", Title = "Save and load bases", Where = "in build rooms and before a raid", Rows = new[]
             {
                 new[] { "/base", "your bases, phases, costs, raid calculator" },
-                new[] { "/base browser", "bases other players have shared" },
+                new[] { "/base browser", "bases and modules other players have shared" },
                 new[] { "/base quicksave [name]", "save the base you stand on right now" },
                 new[] { "/base load name [phase]", "put it on your plot; elsewhere a tool with a preview, left click builds" },
                 new[] { "Middle mouse with that tool", "mode, rotate, move, snap" },
@@ -2549,7 +2549,8 @@ namespace Oxide.Plugins
             public int GradeType = -1;      // BuildingGrade.Enum as int, -1 = no auto-upgrade
             public ulong SkinId;
             public Dictionary<int, ulong> Skins = new Dictionary<int, ulong>();   // grade -> skin last picked for it
-            [Newtonsoft.Json.JsonIgnore] public int Copying;        // 1 to 4 = this line for F1 is marked
+            [Newtonsoft.Json.JsonIgnore] public int Copying;        // 1, 2 = this line for F1 is marked
+            public bool BarOff;             // no grade bar on the HUD
             public bool HammerOff;          // /bgrade hammer: the hammer does not paint. Else left mouse held paints the chosen grade, CTRL + right click one grade down
             public bool HasCenter;
             public float CenterX, CenterY, CenterZ;
@@ -3282,9 +3283,9 @@ namespace Oxide.Plugins
                 ui.Item(cell, grade.Value, 25, 1, 35);
                 ui.Text(cell, 0, 36, 85, 16, GradeWords[(int)grade.Key], 11, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
             }
-            ui.Copy(card, 10, 160, 217, 18, KeyBinds[0], "grade.copy 1", state.Copying == 1);
-            ui.Copy(card, 233, 160, 217, 18, KeyBinds[1], "grade.copy 2", state.Copying == 2);
-            if (selected == null) { ui.Text(card, 10, 94, 440, 26, "Everything stays twig. Pick a material, then its skin and color.", 13, ui.T.Muted); return; }
+            ui.Switch(card, 10, 156, 206, "Upgrade with hammer", !state.HammerOff, "menu.run bgrade hammer");
+            ui.Switch(card, 244, 156, 206, "Show on HUD", !state.BarOff, "grade.hud");
+            if (selected == null) return;
             var skins = _skins[selected.Grade];
             for (int i = 0; i < skins.Count && i < 6; i++)
             {
@@ -3294,7 +3295,7 @@ namespace Oxide.Plugins
             // container colours, only for skins that have a palette
             var palette = PaletteFor(selected);
             if (palette == null || palette.Length == 0) return;
-            DrawPalette(ui, card, 10, 136, 441, 18, palette, state.ContainerColour);
+            DrawPalette(ui, card, 10, 135, 441, 18, palette, state.ContainerColour);
         }
 
         private static void DrawPalette(UiKit.Ui ui, string parent, float x, float y, float w, float h, Color[] palette, uint chosen)
@@ -3319,9 +3320,20 @@ namespace Oxide.Plugins
             var player = MenuPlayer(arg);
             if (player == null) return;
             var state = StateOf(player);
-            state.Copying = arg.GetInt(0, 0);       // 1, 2 in the menu, 3, 4 in the bar
-            if (state.Copying > 2) GradeBar(player, player.GetActiveItem()); else ShowMenu(player);
+            state.Copying = arg.GetInt(0, 0);
+            GradeBar(player, player.GetActiveItem());
             state.Copying = 0;          // drawn again for something else it is a button again and does not take the keyboard
+        }
+
+        [ConsoleCommand("grade.hud")]
+        private void ConGradeHud(ConsoleSystem.Arg arg)
+        {
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            state.BarOff = !state.BarOff;
+            GradeBar(player, player.GetActiveItem());
+            Refresh(player);
         }
 
         private void DrawSymmetryTile(UiKit.Ui ui, BuildState state)
@@ -3391,23 +3403,21 @@ namespace Oxide.Plugins
         private void DrawUpgradeTile(UiKit.Ui ui, BuildState state)
         {
             string card = ui.Tile(ui.Root, Col(3), Row(0), TileW, TileH, "Upgrade");
-            ui.Switch(card, 10, 32, 206, "Grade hammer", !state.HammerOff, "menu.run bgrade hammer");
-            ui.Text(card, 10, 55, 206, 16, "Hold left: your grade. Ctrl + right: down", 11, ui.T.Muted);
             GradeOption ask = state.AskGrade > 0 ? FindGrade(state.AskGrade.ToString()) : null;
             if (ask != null)
             {
-                ui.Text(card, 10, 78, 206, 60, "All your parts within " + GradeAllRadius + " m become " + GradeName(ask) + ", better ones too?", 13, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(card, 10, 50, 206, 60, "All your parts within " + GradeAllRadius + " m become " + GradeName(ask) + ", better ones too?", 13, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
                 ui.Primary(card, 10, 145, 100, 28, "Change all", "menu.run bgrade all " + state.AskGrade + " force", ui.T.Accent, null, 13);
                 ui.Secondary(card, 116, 145, 100, 28, "Cancel", "menu.askgrade 0");
                 return;
             }
-            ui.Text(card, 10, 80, 206, 18, "CHANGE ALL YOUR PARTS", 11, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+            ui.Text(card, 10, 34, 206, 18, "CHANGE ALL YOUR PARTS", 11, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
             int i = 0;
             foreach (var grade in GradeIcons.Where(x => x.Key != BuildingGrade.Enum.Twigs))
             {
-                string cell = ui.Pick(card, 10 + i * 52, 101, 50, 72, false, "menu.askgrade " + (int)grade.Key);
-                ui.Item(cell, grade.Value, 6, 8, 38);
-                ui.Text(cell, 0, 52, 50, 16, new[] { "WOOD", "STONE", "METAL", "HQM" }[i++], 11, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+                string cell = ui.Pick(card, 10 + i * 52, 60, 50, 113, false, "menu.askgrade " + (int)grade.Key);
+                ui.Item(cell, grade.Value, 4, 24, 42);
+                ui.Text(cell, 0, 84, 50, 16, new[] { "WOOD", "STONE", "METAL", "HQM" }[i++], 11, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
             }
         }
 
@@ -3636,13 +3646,13 @@ namespace Oxide.Plugins
         private void GradeBar(BasePlayer player, Item held)
         {
             if (player == null || !player.IsConnected) return;
-            if (!BuildsWith(held) || !HasBuffs(player)) { _skinsOpen.Remove(player.userID); UiKit.Hide(player, GradeBarUi); return; }
+            if (!BuildsWith(held) || !HasBuffs(player) || StateOf(player).BarOff) { _skinsOpen.Remove(player.userID); UiKit.Hide(player, GradeBarUi); return; }
             var state = StateOf(player);
             DrawGradeBar(player, state);
             if (NeedsKeyHint(player.userID, state)) base.SendReply(player, KeyHint);
         }
 
-        private const string KeyHint = "<color=#FF6B12>Grade keys are not bound yet.</color> Press F1 and enter once (to copy: menu, Building grade):\n<color=#ffd966>bind rightarrow grade.next</color>\n<color=#ffd966>bind leftarrow grade.prev</color>\nThen the arrow keys change the grade you build in.";
+        private const string KeyHint = "<color=#FF6B12>Grade keys are not bound yet.</color> Press F1 and enter once (to copy: the bar at the bottom):\n<color=#ffd966>bind rightarrow grade.next</color>\n<color=#ffd966>bind leftarrow grade.prev</color>\nThen the arrow keys change the grade you build in.";
         private readonly HashSet<ulong> _keysHinted = new HashSet<ulong>();
 
         // the server cannot read binds: once per visit until one of the two commands has come from the player (the bar itself sends grade.set)
@@ -3690,7 +3700,7 @@ namespace Oxide.Plugins
                 if (palette != null) DrawPalette(ui, ui.Root, 6, 42 + rows * 20 + 1, w - 10, 14, palette, state.ContainerColour);
                 if (!binds) return;
                 ui.Text(ui.Root, 7, 40, w - 14, 13, "ARROW KEYS FOR THE GRADE: COPY BOTH INTO F1", 9, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
-                for (int i = 0; i < 2; i++) ui.Copy(ui.Root, 6, 54 + i * 17, w - 12, 16, KeyBinds[i], "grade.copy " + (i + 3), state.Copying == i + 3);
+                for (int i = 0; i < 2; i++) ui.Copy(ui.Root, 6, 54 + i * 17, w - 12, 16, KeyBinds[i], "grade.copy " + (i + 1), state.Copying == i + 1);
             }, true);
         }
 
@@ -3905,9 +3915,6 @@ namespace Oxide.Plugins
             state.AutoParts["floor.frame"] = "floor.ladder.hatch";
             _rambo[bot.userID] = "hv";
             draw("tools");
-            state.Copying = 2;
-            draw("tools-copy");
-            state.Copying = 0;
             state.Shape = new List<float> { 1.5f, 1.5f, 1.5f, -1.5f, -1.5f, -1.5f, -1.5f, 1.5f };
             state.Orders = new List<int> { MirrorA, MirrorB, Quad, 2, 4 };
             draw("tools-square");

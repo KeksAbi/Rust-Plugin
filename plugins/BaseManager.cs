@@ -939,7 +939,7 @@ namespace Oxide.Plugins
                 "<color=#ffd966>/base speed 1-" + MaxSpeed + "</color>  parts per second  ·  <color=#ffd966>/base fake | real</color>  color mode or real materials\n" +
                 "<color=#ffd966>/base delete Name</color>  ·  <color=#ffd966>/base list</color>\n" +
                 "<color=#ffd966>/base share Name</color>  ready for GitHub  ·  <color=#ffd966>/base get [Name]</color>  bases on GitHub: list, or take one\n" +
-                "<color=#ffd966>/base browser</color>  what others on this server have published\n" +
+                "<color=#ffd966>/base browser</color>  bases and modules others on this server have published\n" +
                 "<color=#ffd966>/base snap [metres] | lock | tol 0-100</color>  preview: snap menu (find a spot), lock, allowed underground");
         }
 
@@ -5116,7 +5116,7 @@ namespace Oxide.Plugins
 
         private class Browse
         {
-            public string Query = "", Tag;
+            public string Query = "", Tag, Show;      // Show: "bases" or "modules" only
             public int Page;
         }
 
@@ -5124,12 +5124,14 @@ namespace Oxide.Plugins
         {
             public ulong Owner;
             public BaseSave Base;
+            public Module Module;                     // null = a whole base
         }
 
         private readonly Dictionary<ulong, Browse> _browse = new Dictionary<ulong, Browse>();
         private const int BrowserPageSize = 9;
 
         private List<Shared> Published() => _bases.SelectMany(p => p.Value.Where(b => b.Public && b.Phases.Count > 0).Select(b => new Shared { Owner = p.Key, Base = b }))
+            .Concat(_modules.SelectMany(p => p.Value.Where(m => m.Save.Public && m.Save.Phases.Count > 0).Select(m => new Shared { Owner = p.Key, Base = m.Save, Module = m })))
             .OrderByDescending(x => x.Base.Loads).ThenByDescending(x => x.Base.Phases[x.Base.Phases.Count - 1].Saved).ToList();
 
         // every word has to be in the title or in a tag
@@ -5152,8 +5154,10 @@ namespace Oxide.Plugins
 
         private void DrawBrowserPage(UiKit.Ui ui, List<Shared> all, Browse s)
         {
+            int modules = all.Count(x => x.Module != null), bases = all.Count - modules;
+            if (s.Show != null) all = all.Where(x => x.Module != null == (s.Show == "modules")).ToList();
             var found = all.Where(x => Matches(x.Base, s.Query, s.Tag)).ToList();
-            ui.Header("Base browser", all.Count + (all.Count == 1 ? " published base" : " published bases") + (found.Count != all.Count ? ", " + found.Count + " found" : ""));
+            ui.Header("Base browser", bases + (bases == 1 ? " base, " : " bases, ") + modules + (modules == 1 ? " module" : " modules") + (found.Count != all.Count ? ", " + found.Count + " found" : ""));
             ui.Secondary(ui.Root, 300, 18, 134, 36, "My builds", "base.ui open", "chevron-left");
             ui.Field(ui.Root, 612, 18, 320, 36, s.Query, "base.ui browse find", 40);
             ui.Text(ui.Root, 440, 18, 160, 36, "Search title or tag", 13, ui.T.Muted, TextAnchor.MiddleRight);
@@ -5161,6 +5165,15 @@ namespace Oxide.Plugins
 
             // the tags people really use, most used first
             float x0 = 28f;
+            foreach (var show in new[] { "All", "Bases", "Modules" })
+            {
+                float w = UiKit.Ui.Width(show, 12) + 24f;
+                string key = show == "All" ? null : show.ToLowerInvariant();
+                if (key == s.Show) ui.Primary(ui.Root, x0, 72, w, 26, show, "base.ui browse show " + key, UiKit.Build, null, 12);
+                else ui.Secondary(ui.Root, x0, 72, w, 26, show, "base.ui browse show " + key, null, 12);
+                x0 += w + 6f;
+            }
+            x0 += 18f;
             foreach (var tag in all.SelectMany(x => x.Base.Tags).GroupBy(t => t).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key))
             {
                 float w = UiKit.Ui.Width(tag, 12) + 24f;
@@ -5176,8 +5189,8 @@ namespace Oxide.Plugins
             {
                 string empty = ui.Card(ui.Root, 28, 110, 944, 366);
                 ui.Icon(empty, "search", 455, 110, 34, ui.T.Faint);
-                ui.Text(empty, 0, 160, 944, 30, all.Count == 0 ? "Nobody has published a base yet" : "Nothing found", 20, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
-                ui.Text(empty, 0, 194, 944, 24, all.Count == 0 ? "Save a build and switch on Published, then it shows up here." : "Try another word or another tag.", 13, ui.T.Muted, TextAnchor.MiddleCenter);
+                ui.Text(empty, 0, 160, 944, 30, all.Count == 0 ? "Nothing published yet" : "Nothing found", 20, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
+                ui.Text(empty, 0, 194, 944, 24, all.Count == 0 ? "Save a build or a module and publish it, then it shows up here." : "Try another word or another tag.", 13, ui.T.Muted, TextAnchor.MiddleCenter);
             }
             const float cw = 306f, ch = 116f;
             for (int i = 0; i < BrowserPageSize && s.Page * BrowserPageSize + i < found.Count; i++)
@@ -5188,8 +5201,9 @@ namespace Oxide.Plugins
                 string box = ui.Box(ui.Root, 28 + i % 3 * (cw + 13f), 110 + i / 3 * (ch + 10f), cw, ch, ui.Step(i / 3));
                 string card = ui.Card(box, 0, 0, cw, ch, 14);
                 ui.Text(card, 14, 8, 196, 22, b.Name, 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-                ui.Text(card, 14, 28, 196, 18, "by " + UiKit.Plain(b.Author ?? "somebody") + ", " + p.Blocks + " parts", 12, ui.T.Muted);
-                ui.Text(card, 14, 46, 278, 18, b.Desc.Length > 46 ? UiKit.Plain(b.Desc.Substring(0, 45)) + "…" : UiKit.Plain(b.Desc), 12, ui.T.Muted);
+                ui.Text(card, 14, 28, 196, 18, "by " + UiKit.Plain(b.Author ?? "somebody") + ", " + (hit.Module != null ? PartsOf(b) : p.Blocks) + " parts", 12, ui.T.Muted);
+                if (hit.Module != null) ui.Text(card, 14, 46, 278, 18, "Module: " + KindName(hit.Module.Kind), 12, ui.T.Accent);
+                else ui.Text(card, 14, 46, 278, 18, b.Desc.Length > 46 ? UiKit.Plain(b.Desc.Substring(0, 45)) + "…" : UiKit.Plain(b.Desc), 12, ui.T.Muted);
                 float cx = 14f;
                 foreach (var c in p.Cost.OrderByDescending(c => c.Value).Take(4))
                 {
@@ -5203,7 +5217,8 @@ namespace Oxide.Plugins
                     if (tx + UiKit.Ui.Width(tag, 11) * 0.88f + 20f > cw - 10f) break;
                     tx += ui.Badge(card, tx, 88, tag, UiKit.Build) + 5f;
                 }
-                ui.Primary(card, cw - 86, 12, 74, 30, "Load", "base.ui browse load " + hit.Owner + " " + b.Name, UiKit.Build, null, 13);
+                if (hit.Module != null) ui.Primary(card, cw - 86, 12, 74, 30, "Add", "base.ui browse add " + hit.Module.Code, UiKit.Build, null, 13);
+                else ui.Primary(card, cw - 86, 12, 74, 30, "Load", "base.ui browse load " + hit.Owner + " " + b.Name, UiKit.Build, null, 13);
             }
             if (pages < 2) return;
             ui.Secondary(ui.Root, 420, 488, 32, 30, null, s.Page > 0 ? "base.ui browse prev" : null, "chevron-left", 13);
@@ -5223,13 +5238,29 @@ namespace Oxide.Plugins
                     s.Query = typed; s.Page = 0;
                     break;
                 case "tag": s.Tag = s.Tag == arg.GetString(2) ? null : arg.GetString(2); s.Page = 0; break;
+                case "show":
+                    s.Show = arg.GetString(2) == "bases" || arg.GetString(2) == "modules" ? arg.GetString(2) : null;
+                    s.Tag = null; s.Page = 0;
+                    break;
+                case "add":
+                {
+                    var shared = Published().FirstOrDefault(x => x.Module != null && x.Module.Code == arg.GetString(2));
+                    if (shared == null) { UiKit.Toast(player, "This module is not published any more.", "triangle-alert", UiKit.Warn); break; }
+                    if (shared.Owner != player.userID && !SteamReady(player)) return;
+                    var state = ModuleStateOf(player);
+                    state.Code = TakeModule(player, shared.Owner, shared.Module).Code;
+                    state.Filter = "all";
+                    if (CanModule(player)) OpenModules(player); else DrawBrowser(player);
+                    UiKit.Toast(player, "'" + shared.Base.Name + "' is in your modules", "circle-check", UiKit.Success);
+                    return;
+                }
                 case "reset": s.Query = ""; s.Tag = null; s.Page = 0; break;
                 case "prev": s.Page--; break;
                 case "next": s.Page++; break;
                 case "load":
                     ulong owner;
                     if (!ulong.TryParse(arg.GetString(2), out owner)) return;
-                    var hit = Published().FirstOrDefault(x => x.Owner == owner && x.Base.Name == arg.GetString(3));
+                    var hit = Published().FirstOrDefault(x => x.Module == null && x.Owner == owner && x.Base.Name == arg.GetString(3));
                     if (hit == null) { UiKit.Toast(player, "This base is not published any more.", "triangle-alert", UiKit.Warn); break; }
                     LoadShared(player, hit);
                     return;
@@ -5237,11 +5268,34 @@ namespace Oxide.Plugins
             DrawBrowser(player);
         }
 
+        private static bool SteamReady(BasePlayer player)
+        {
+            if (player.blueprints.steamInventory.IsLoaded) return true;
+            UiKit.Toast(player, "Steam has not sent your inventory yet, try again in a moment.", "info", UiKit.Warn);
+            return false;
+        }
+
+        // his own copy of somebody's module, once; skins and DLC items as in CopyFor
+        private Module TakeModule(BasePlayer player, ulong owner, Module m)
+        {
+            if (owner == player.userID) return m;
+            string from = owner + "|" + m.Code;
+            var mine = ModulesOf(player.userID).FirstOrDefault(x => x.Save.From == from);
+            if (mine != null) return mine;
+            mine = new Module { Kind = m.Kind, Save = Portable(m.Save) };
+            mine.Save.From = from;
+            mine.Save.Author = m.Save.Author;
+            OwnOnly(mine.Save, id => OwnsSkin(player, id), def => def.steamDlc == null || def.steamDlc.HasLicense(player));
+            m.Save.Loads++;
+            AddModule(player.userID, mine);
+            return mine;
+        }
+
         private void LoadShared(BasePlayer player, Shared hit)
         {
             if (hit.Owner != player.userID)
             {
-                if (!player.blueprints.steamInventory.IsLoaded) { UiKit.Toast(player, "Steam has not sent your inventory yet, try again in a moment.", "info", UiKit.Warn); return; }
+                if (!SteamReady(player)) return;
                 hit.Base.Loads++;
             }
             var b = hit.Owner == player.userID ? hit.Base : CopyFor(player, hit);
@@ -8325,7 +8379,8 @@ namespace Oxide.Plugins
                 ui.Text(t, 0, 0, w, 28, kind[1], 13, on ? UiKit.Hex("#111113") : ui.T.Muted, TextAnchor.MiddleCenter, UiKit.Strong);
                 at += w + 4f;
             }
-            ui.Text(bar, 700, 6, 140, 28, "ADD WITH A CODE", 13, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
+            ui.Secondary(bar, 556, 6, 146, 28, "BASE BROWSER", "base.ui browse show modules", "users", 13);
+            ui.Text(bar, 706, 6, 134, 28, "ADD WITH A CODE", 13, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
             ui.Field(bar, 850, 6, 170, 28, "", "base.ui module code", 8);
             ui.Secondary(bar, 1033, 6, 160, 28, "CREATE MODULE", "base.ui module create", "plus", 13);
 
@@ -8399,6 +8454,8 @@ namespace Oxide.Plugins
             }
             ui.Primary(card, 12, y, w0 - 24, 38, "PLACE MODULE", "base.ui module place", ui.T.Accent, null, 17);
             ui.Secondary(card, 12, y + 44, w0 - 24, 28, "UNDO LAST PLACEMENT", s.Last != null ? "base.ui module undo" : null, "rotate-ccw", 12);
+            if (sel.Save.From != null) ui.Text(card, 12, y + 78, w0 - 24, 28, "By " + UiKit.Plain(sel.Save.Author ?? "somebody"), 12, ui.T.Muted, TextAnchor.MiddleCenter);
+            else ui.Secondary(card, 12, y + 78, w0 - 24, 28, sel.Save.Public ? "PUBLISHED, TAKE IT BACK" : "PUBLISH IN THE BASE BROWSER", "base.ui module publish", "users", 12);
         }
 
         // no photos here: those belong to bases, by name
@@ -8423,7 +8480,12 @@ namespace Oxide.Plugins
             {
                 case "filter": s.Filter = arg.GetString(2, "all"); break;
                 case "select": s.Code = s.Code == arg.GetString(2, "") ? null : arg.GetString(2, ""); break;
-                case "kind": if (m != null && ModuleKinds.Any(k => k[0] == arg.GetString(2, ""))) { m.Kind = arg.GetString(2, ""); WriteSafe(ModuleFile, _modules); } break;
+                case "kind": if (m != null && ModuleKinds.Any(k => k[0] == arg.GetString(2, ""))) { m.Kind = arg.GetString(2, ""); m.Save.Tags = KindTags(m); WriteSafe(ModuleFile, _modules); } break;
+                case "publish":
+                    if (m == null || m.Save.From != null) return;
+                    Publish(player, m, !m.Save.Public);
+                    UiKit.Toast(player, m.Save.Public ? "Published, everybody finds it in the base browser" : "Only you have it now", "circle-check", UiKit.Success);
+                    break;
                 case "rename":
                 {
                     string name = CleanName(Typed(arg, 2));
@@ -8438,14 +8500,11 @@ namespace Oxide.Plugins
                 {
                     string code = Typed(arg, 2).Trim().ToUpperInvariant();
                     if (code == "") return;
-                    var found = _modules.Values.SelectMany(x => x).FirstOrDefault(x => x.Code == code);
+                    ulong owner = _modules.FirstOrDefault(p => p.Value.Any(x => x.Code == code)).Key;
+                    var found = owner == 0 ? null : ModulesOf(owner).First(x => x.Code == code);
                     if (found == null) { UiKit.Toast(player, "No module with this code on the server", "triangle-alert", UiKit.Warn); break; }
-                    if (!list.Contains(found))
-                    {
-                        found = new Module { Kind = found.Kind, Save = Clone(found.Save) };
-                        AddModule(player.userID, found);
-                    }
-                    s.Code = found.Code;
+                    if (owner != player.userID && !SteamReady(player)) return;
+                    s.Code = TakeModule(player, owner, found).Code;
                     break;
                 }
                 case "create":
@@ -8463,6 +8522,16 @@ namespace Oxide.Plugins
                     break;
             }
             OpenModules(player);
+        }
+
+        private static List<string> KindTags(Module m) => new List<string> { TagOf(KindName(m.Kind)) };
+
+        private void Publish(BasePlayer player, Module m, bool on)
+        {
+            m.Save.Public = on;
+            m.Save.Author = player.displayName;
+            m.Save.Tags = KindTags(m);
+            WriteSafe(ModuleFile, _modules);
         }
 
         private void AddModule(ulong owner, Module m)
@@ -9194,6 +9263,16 @@ namespace Oxide.Plugins
                         if (m != null)
                         {
                             UiKit.Close(bot);
+                            Func<Shared> shown = () => Published().FirstOrDefault(x => x.Module == m);
+                            check(shown() == null, "browser: shows a private module");
+                            Publish(bot, m, true);
+                            check(shown() != null && Matches(m.Save, m.Save.Name, KindTags(m)[0]), "browser: a published module is missing");
+                            var copy = TakeModule(bot, 1UL, m);
+                            check(copy != m && copy.Code != m.Code && !copy.Save.Public && copy.Save.Author == bot.displayName && PartsOf(copy.Save) == PartsOf(m.Save), "browser: the copy is wrong");
+                            check(TakeModule(bot, 1UL, m) == copy && m.Save.Loads == 1 && TakeModule(bot, bot.userID, m) == m, "browser: copied twice");
+                            ModulesOf(997).Remove(copy);
+                            Publish(bot, m, false);
+                            check(shown() == null, "browser: still shown");
                             GiveModule(bot, m, s);
                             var item = bot.inventory.containerBelt.itemList.FirstOrDefault(IsModuleTool);
                             if (item != null) bot.UpdateActiveItem(item.uid);
@@ -9285,10 +9364,20 @@ namespace Oxide.Plugins
                 one.Phases.Add(new Phase { Name = "a", Blocks = 180 + 40 * shared.Count, Cost = new Dictionary<string, int> { { "stones", 42000 }, { "metal.fragments", 18500 }, { "metal.refined", 640 } } });
                 shared.Add(new Shared { Owner = 1, Base = one });
             }
+            foreach (var kind in new[] { "loot", "bunker" })
+            {
+                var one = new Module { Code = "AB2C3", Kind = kind, Save = new BaseSave { Name = kind + "-1", Author = "Builder 7", Public = true } };
+                one.Save.Tags = KindTags(one);
+                one.Save.Phases.Add(new Phase { Name = "a", Blocks = 40, Deployables = 12, Cost = new Dictionary<string, int> { { "stones", 4200 }, { "metal.fragments", 1850 } } });
+                shared.Insert(1, new Shared { Owner = 1, Base = one.Save, Module = one });
+            }
             UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse { Tag = "bunker" }));
             snap("bases-browser-tag");
             UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse()));
             snap("bases-browser");
+            var own = shared.Where(x => x.Module != null).Select(x => x.Module).ToList();
+            ShowModules(bot, own, new ModuleState { Code = own[0].Code });
+            snap("modules-published");
             var sample = (Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, List<BaseSave>>>("UiKit_SampleBases") ?? new Dictionary<ulong, List<BaseSave>>()).Values.FirstOrDefault(l => l.Any(b => b.Phases.Count > 0));
             if (sample == null) return;
             var big = sample.OrderByDescending(b => b.Phases.Count).First();

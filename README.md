@@ -135,13 +135,13 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
   snapshots with `uikit.preview` and compare against `/base checklist` after adding, upgrading and removing parts.
 - The build menu covers the screen with dark tiles, tabs at the top: Build tools, Plot, Builds, Modules, Biomes, Environment, Phases, Checklist, Keybinds, Settings (`UiKit.ShowBuild`, theme `UiKit.Board`).
   Its buttons run the chat commands (`menu.run`), so every command keeps its own checks; the answers show on top of the menu
-- Grade bar right of the hotbar and the button "Skins" while you hold plan or hammer: grade and skin you build in; SKINS opens all skins and colours of the grade below it, MENU the build menu. The arrow keys change the grade after two binds in F1 (`bind rightarrow grade.next`, `bind leftarrow grade.prev`), which can be copied from the bar (until they have been used once) and from Build tools, Building grade: click, then CTRL + C (console `grade.test`);
+- Grade bar right of the hotbar and the button "Skins" while you hold plan or hammer: grade and skin you build in; SKINS opens all skins and colours of the grade below it, MENU the build menu. The arrow keys change the grade after two binds in F1 (`bind rightarrow grade.next`, `bind leftarrow grade.prev`), which can be copied from the bar until they have been used once: click, then CTRL + C (console `grade.test`);
   the commands `grade.next`, `grade.prev` and `grade.skin` still work for binds in F1
 - Tab "Keybinds": a server hears F (light), X (swap seats), R, E and middle mouse, so these work without F1. One key does one thing; only on a build island or for admins with buffs,
   so the flashlight in fights is untouched. RCON `keys.test`
 - Tab "Modules": build a part on its own (bunker, loot room, external, no TC needed), Create module, left click on it, saved with contents. Place it with the tool in your hand: on a foundation or
   floor, beside its edge (right click switches) or free on the ground; R turns, E takes another tile. Parts that already stand are shared, foundations without ground become floors, and what would
-  not hold by the game's own stability is not placed. Everybody can add a module with its code (kept in `data/BaseManager_Modules.json`). RCON `module.test`
+  not hold by the game's own stability is not placed. Publish puts it into the base browser, where everybody can add a copy, or give away its code (kept in `data/BaseManager_Modules.json`). RCON `module.test`
 - Tab "Environment": time and weather only you see, back to the server's own as soon as you leave the build room. RCON `sky.test`
 - Tab "Biomes": all build islands with pictures; a click takes you there. The pictures are drawn once from the map and kept in `data/Lobby_Pictures` (RCON `lobby.pictures` draws them again)
 - Auto doors, windows and hatches (tiles in Build tools): the picked door, window or hatch is put in as soon as you build the doorway, wall frame, window
@@ -154,7 +154,7 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
   Important ones (turrets, workbench 2 and 3, large boxes, ...) are always listed, with a red 0 when missing
 - `/raise 0.1`, `/raise -0.1`, `/raise max` (any number from 0.01): the whole base on your build island goes up or down as it stands, with everything in it. It stops where
   foundations would no longer reach the ground, or the ground would come through. A backup is made first (console `base.raisetest`)
-- Grade hammer, on until you switch it off (menu or `/bgrade hammer`): hold left mouse with your hammer and sweep over a building: every part gets exactly the grade and skin you picked, up or down (30 m); CTRL + right click = one grade down; symmetric twins too. RCON `paint.test`. Skin: the one
+- Upgrade with hammer, on until you switch it off (Build tools, Building grade, or `/bgrade hammer`; "Show on HUD" beside it hides the grade bar): hold left mouse with your hammer and sweep over a building: every part gets exactly the grade and skin you picked, up or down (30 m); CTRL + right click = one grade down; symmetric twins too. RCON `paint.test`. Skin: the one
   picked in the menu for that grade, else the one most parts of that grade in the building have
 - `/bgrade all <1-4|grade|skin> [force]`: your own parts within 100 m become this grade or skin (`2`, `brutalist`, `scrap king`).
   Without `force` better grades stay, with it everything changes
@@ -262,7 +262,7 @@ Saving by hand:
    Console `base.contenttest` checks this.
 
 Save window (Builds → Save build): title, tags, description, over an old one or as a new one, and published or not. Published bases
-are in the base browser (`/base browser`) for everybody on this server, filtered by tag; a copy leaves out skins and DLC parts that you do not own. RCON `base.browsertest`.
+and modules are in the base browser (`/base browser`) for everybody on this server, filtered by kind and tag; a copy leaves out skins and DLC parts that you do not own. RCON `base.browsertest`.
 
 On your own island a base from the menu is loaded at once, in place of what stands there; that is saved before. Loaded parts
 stand until somebody takes the base apart. RCON `base.stabilitytest`.

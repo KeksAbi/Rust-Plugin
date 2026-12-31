@@ -42,7 +42,7 @@ namespace Oxide.Plugins
             new Act("remove", "building", "Remove with hammer", "Removes the part you look at, hammer in hand.", null, R),
             new Act("honeycomb", "building", "Honeycomb", "Hammer in hand, looking at a foundation or floor: walls around it and a floor on top.", null, "CTRL + " + E),
             new Act("symmetry", "building", "Symmetry", "Turns symmetry on and off.", "menu.toggle"),
-            new Act("paint", "building", "Grade hammer", "Off and on: left mouse held paints parts in your grade.", "menu.run bgrade hammer"),
+            new Act("paint", "building", "Upgrade with hammer", "Off and on: left mouse held paints parts in your grade.", "menu.run bgrade hammer"),
             new Act("merge", "building", "Merge parts", "Joins buildings that touch.", "menu.run merge"),
             new Act("autolock", "auto", "Auto code lock", "Every door you place gets a code lock.", "menu.autolock"),
             new Act("autopower", "auto", "Electricity", "What you place has power.", "menu.autopower"),
