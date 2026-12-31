@@ -257,7 +257,7 @@ namespace Oxide.Plugins
         }
 
         // RCON: a mortar on a platform far from everything, a bot fires real shells (without damage) at several aims.
-        // Per aim one shell without the game's random spread must hit the predicted point, the others must land inside the predicted edge.
+        // Every shell must land where it was predicted: per aim one without the game's random offset, the others with the offset the game rolls.
         [ConsoleCommand("mortar.test")]
         private void CcMortarTest(ConsoleSystem.Arg arg)
         {
@@ -270,7 +270,7 @@ namespace Oxide.Plugins
                 {
                     var p = TerrainMeta.Position + new Vector3(TerrainMeta.Size.x * x / 20f, 0f, TerrainMeta.Size.z * z / 20f);
                     float d = keep.Count == 0 ? 9999f : keep.Min(k => Vector3Ex.Distance2D(k, p));
-                    if (arg.GetString(0) == "land" && TerrainMeta.HeightMap.GetHeight(p) < 3f) continue;
+                    if (arg.GetString(0) == "sea" && TerrainMeta.HeightMap.GetHeight(p) > -5f) continue;
                     if (d > room) { room = d; at = p; }
                 }
             at.y = WaterLevel.GetWaterOrTerrainSurface(at, false, false, null) + 5f;
@@ -280,8 +280,8 @@ namespace Oxide.Plugins
             var made = new List<BaseEntity>();
             var shells = new HashSet<TimedExplosive>();
             Mortar gun = null;
-            int flying = 0;
-            float worst = 0f, worstOut = float.MinValue;
+            int flying = 0, landed = 0;
+            float worst = 0f, worstRandom = 0f;
             Func<string, Vector3, BaseEntity> put = (prefab, p) =>
             {
                 var e = GameManager.server.CreateEntity(prefab, p);
@@ -300,7 +300,7 @@ namespace Oxide.Plugins
                 foreach (var s in shells) if (s != null && !s.IsDestroyed) s.Kill();
                 foreach (var e in made) if (e != null && !e.IsDestroyed) e.Kill();
                 _bot = null;
-                Puts("mortar.test: " + (bad.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", bad)) + "; worst without spread " + worst.ToString("0.00") + " m, widest with spread " + worstOut.ToString("0.00") + " m past the edge (negative = inside)" + info);
+                Puts("mortar.test: " + (bad.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", bad)) + "; " + landed + " shells, worst deviation " + worst.ToString("0.00") + " m at the centre, " + worstRandom.ToString("0.00") + " m with the random offset known" + info);
             };
             Action<float, Action> later = (seconds, act) => timer.Once(seconds, () =>
             {
@@ -321,18 +321,21 @@ namespace Oxide.Plugins
             info += "; range " + gun.minMaxDistance + " m, pitch " + gun.pitchClamp + ", at " + at + ", " + room.ToString("0") + " m from player things";
             Physics.SyncTransforms();
 
-            Action<string, bool> fire = (name, exact) =>
+            Action<string, bool> fire = (name, centre) =>
             {
                 var shell = ShellOf(gun, gun.magazine.ammoType);
-                var shot = Fly(gun, shell, _bot, Vector2.zero);
                 var spread = Spread(gun);
-                var ahead = Vector3.ProjectOnPlane(gun.FirePoint.forward, Vector3.up).normalized;
-                if (exact) info += "\n  " + name + ": " + Vector3Ex.Distance2D(shot.End, gun.transform.position).ToString("0") + " m, " + shot.Time.ToString("0.0") + " s, " + (!shot.Landed ? "in the air" : shot.Hit != null ? shot.Hit.ShortPrefabName : "ground or water") + ", spread " + spread.x.ToString("0.0") + " x " + spread.y.ToString("0.0") + " m";
                 var random = gun.distanceRandomnessCurve;
-                if (exact) gun.distanceRandomnessCurve = AnimationCurve.Constant(0f, 1f, 0f);
+                if (centre) gun.distanceRandomnessCurve = AnimationCurve.Constant(0f, 1f, 0f);
+                var dice = UnityEngine.Random.state;                       // Fire rolls the same offset again
+                var offset = gun.GetRandomFireOffset();
+                UnityEngine.Random.state = dice;
+                var shot = Fly(gun, shell, _bot, offset);
                 gun.Fire(_bot);
-                gun.SetHealth(gun.MaxHealth());                            // every shot wears it down
                 gun.distanceRandomnessCurve = random;
+                gun.SetHealth(gun.MaxHealth());                            // every shot wears it down
+                if (Mathf.Abs(offset.x) > spread.x || Mathf.Abs(offset.y) > spread.y) bad.Add(name + ": offset " + offset + " is more than the spread " + spread);
+                if (centre) info += "\n  " + name + ": " + Vector3Ex.Distance2D(shot.End, gun.transform.position).ToString("0") + " m, " + shot.Time.ToString("0.0") + " s, " + (!shot.Landed ? "in the air" : shot.Hit != null ? shot.Hit.ShortPrefabName : shot.End.y - TerrainMeta.HeightMap.GetHeight(shot.End) < 1f ? "ground" : "water or rock") + ", spread " + spread.x.ToString("0.0") + " x " + spread.y.ToString("0.0") + " m";
                 var bomb = BaseNetworkable.serverEntities.OfType<TimedExplosive>().FirstOrDefault(e => e.creatorEntity == _bot && !shells.Contains(e));
                 if (bomb == null) { bad.Add(name + ": no shell"); return; }
                 shells.Add(bomb);
@@ -341,17 +344,10 @@ namespace Oxide.Plugins
                 bomb.gameObject.AddComponent<Landing>().Done = end =>
                 {
                     flying--;
-                    var off = end - shot.End;
-                    if (exact)
-                    {
-                        worst = Mathf.Max(worst, off.magnitude);
-                        info += "\n  " + name + " landed " + off.magnitude.ToString("0.00") + " m off";
-                        if (off.magnitude > 0.5f) bad.Add(name + " " + off.magnitude.ToString("0.0") + " m off");
-                        return;
-                    }
-                    float past = Mathf.Max(Mathf.Abs(Vector3.Dot(off, Vector3.Cross(Vector3.up, ahead))) - spread.x, Mathf.Abs(Vector3.Dot(off, ahead)) - spread.y);
-                    worstOut = Mathf.Max(worstOut, past);
-                    if (past > 1.5f) bad.Add(name + " " + past.ToString("0.0") + " m outside the spread");
+                    landed++;
+                    float off = Vector3.Distance(end, shot.End);
+                    if (centre) worst = Mathf.Max(worst, off); else worstRandom = Mathf.Max(worstRandom, off);
+                    if (off > 0.5f) bad.Add(name + " offset " + offset + ": " + off.ToString("0.0") + " m off, at " + end + " instead of " + shot.End + " (" + shot.Hit + ")");
                 };
             };
             Action<float, float> aim = (part, yaw) => gun.aimDir = Quaternion.Euler(Mathf.Lerp(gun.pitchClamp.x, gun.pitchClamp.y, part), yaw, 0f) * Vector3.forward;
@@ -375,7 +371,7 @@ namespace Oxide.Plugins
                 });
                 when += 1.2f;
             }
-            later(when, () => { gun.AdminReload(0); aim(0.5f, 0f); });
+            later(when, () => { gun.AdminReload(0); aim(0.5f, 90f); });     // not where shells are still coming down: a roof goes up there
             later(when + 1f, () =>
             {
                 // what the operator sees

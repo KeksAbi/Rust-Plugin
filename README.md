@@ -353,7 +353,7 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - It works everywhere. For raids without it set `"Works in raid rooms": false` in `carbon/configs/MortarPreview.json` and
   reload the plugin (uses `IsRaidRoom` of `Lobby`).
 - RCON self-check: `mortar.test` fires real shells without damage from a platform far from everything and compares them with
-  the preview, in metres (about 30 seconds; `mortar.test land` looks for a place on land).
+  the preview, in metres (about 30 seconds; `mortar.test sea` does it over water).
 
 ## Summon (`plugins/Summon.cs`, admins)
 
