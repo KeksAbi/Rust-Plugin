@@ -6,7 +6,7 @@
   "CropsGrown": false,
   "Timeline": true,
   "Quick": true,
-  "NextId": 1454,
+  "NextId": 1460,
   "HasAnchor": false,
   "AX": 0.0,
   "AY": 0.0,
@@ -38825,6 +38825,198 @@
       "Corners": null,
       "SoftX": -0.620518565,
       "SoftZ": 0.7841917
+    },
+    {
+      "Id": 1454,
+      "Prefab": "assets/prefabs/npc/autoturret/skins/industrial_autoturret/industrial_autoturret_deployed.prefab",
+      "X": -35.40878,
+      "Y": 15.73045,
+      "Z": -15.076683,
+      "RX": 1.41727069E-05,
+      "RY": 233.191925,
+      "RZ": 1.83521825E-05,
+      "Skin": 0,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0,
+      "Items": [
+        {
+          "N": "pistol.python",
+          "A": 1,
+          "Ammo": 7,
+          "Cap": 2,
+          "C": 100.0,
+          "M": 100.0,
+          "AmmoType": "ammo.pistol",
+          "In": []
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 1
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 2
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 3
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 4
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 5
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 6
+        }
+      ]
+    },
+    {
+      "Id": 1455,
+      "Prefab": "assets/prefabs/npc/autoturret/skins/industrial_autoturret/industrial_autoturret_deployed.prefab",
+      "X": -43.7859955,
+      "Y": 15.73045,
+      "Z": -21.7703323,
+      "RX": 1.41727069E-05,
+      "RY": 53.191925,
+      "RZ": 1.835218E-05,
+      "Skin": 0,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0,
+      "Items": [
+        {
+          "N": "pistol.python",
+          "A": 1,
+          "Ammo": 7,
+          "Cap": 2,
+          "C": 100.0,
+          "M": 100.0,
+          "AmmoType": "ammo.pistol",
+          "In": []
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 1
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 2
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 3
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 4
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 5
+        },
+        {
+          "N": "ammo.pistol",
+          "A": 128,
+          "P": 6
+        }
+      ]
+    },
+    {
+      "Id": 1456,
+      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
+      "X": -38.38944,
+      "Y": 15.6304493,
+      "Z": -13.34572,
+      "RX": 1.34099673E-05,
+      "RY": 321.646,
+      "RZ": -1.29881546E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1457,
+      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
+      "X": -40.805336,
+      "Y": 15.6304493,
+      "Z": -23.5012932,
+      "RX": 1.34099673E-05,
+      "RY": 141.646,
+      "RZ": -1.29881546E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1458,
+      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
+      "X": -34.3780632,
+      "Y": 15.6304493,
+      "Z": -18.4154377,
+      "RX": -2.05058841E-05,
+      "RY": 141.646057,
+      "RZ": -1.27534959E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1459,
+      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
+      "X": -44.81671,
+      "Y": 15.6304493,
+      "Z": -18.4315758,
+      "RX": -2.05058841E-05,
+      "RY": 321.646057,
+      "RZ": -1.2753495E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
     }
   ],
   "Events": [
@@ -47353,23 +47545,65 @@
       "G": 2,
       "S": 10225,
       "C": 0
+    },
+    {
+      "E": 1454,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 1455,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 1456,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1457,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1458,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1459,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
     }
   ],
   "Phases": [
     {
       "Name": "Quick save",
-      "End": 1218,
+      "End": 1224,
       "Saved": "2026-12-31 14:42",
       "Wires": [],
       "Cost": {
-        "wood": 47159,
-        "metal.refined": 1015,
+        "wood": 47259,
+        "metal.refined": 1071,
         "metal.fragments": 63505,
-        "stones": 115782,
+        "stones": 116382,
         "gears": 78,
         "sheetmetal": 9,
-        "targeting.computer": 7,
-        "techparts": 25,
+        "targeting.computer": 9,
+        "techparts": 31,
         "cloth": 1235,
         "sewingkit": 20,
         "metalblade": 24,
@@ -47379,14 +47613,14 @@
         "leather": 320
       },
       "Upkeep": {
-        "stones": 20875,
-        "metal.fragments": 9072,
+        "stones": 21043,
+        "metal.fragments": 9111,
         "wood": 12,
         "metal.refined": 106
       },
       "Tcs": 5,
-      "Blocks": 784,
-      "Deployables": 411
+      "Blocks": 788,
+      "Deployables": 413
     }
   ],
   "Tags": [
