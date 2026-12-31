@@ -57,7 +57,7 @@ namespace Oxide.Plugins
         private const uint ColourNew = 2, ColourPhase = 13, ColourUp = 1, ColourWarn = 11, ColourOld = 0; // palette: green, yellow, blue, red; 0 = plain grey sheet metal
         private const float MatchDistance = 0.2f;     // a world entity is the saved one when it stands this close
 
-        [PluginReference] private Plugin Lobby, RaidSim, AdminChatCommands, SkyControl, BuildKeys, PlotTools;
+        [PluginReference] private Plugin Lobby, RaidSim, AdminChatCommands, SkyControl, BuildKeys, PlotTools, Sync;
 
         private int _groundMask;
         private int _constructionMask;
@@ -1070,6 +1070,9 @@ namespace Oxide.Plugins
         }
 
         // ---------- for Sync (/ver push, /ver update): what a player has saved, as files of the repository ----------
+
+        // he saved something himself: Sync waits some seconds, then looks what is new
+        private void SyncChanged(BasePlayer player) => Sync?.Call("SyncChanged", player);
 
         private Dictionary<string, string> SyncExport(BasePlayer player)
         {
@@ -2365,6 +2368,7 @@ namespace Oxide.Plugins
                 if (s.Label == null) s.Label = open.Name;
             }
             var result = Saved.Failed;
+            if (!auto) SyncChanged(player);
             try { result = SaveNow(player, s, label ?? s.Label, finish, quiet, auto); }
             finally
             {
@@ -5162,6 +5166,7 @@ namespace Oxide.Plugins
             b.Auto = false;
             b.Author = player.displayName;
             SaveData();
+            SyncChanged(player);
         }
 
         // ---------- base browser: what others published ----------
@@ -8533,7 +8538,7 @@ namespace Oxide.Plugins
             {
                 case "filter": s.Filter = arg.GetString(2, "all"); break;
                 case "select": s.Code = s.Code == arg.GetString(2, "") ? null : arg.GetString(2, ""); break;
-                case "kind": if (m != null && ModuleKinds.Any(k => k[0] == arg.GetString(2, ""))) { m.Kind = arg.GetString(2, ""); m.Save.Tags = KindTags(m); WriteSafe(ModuleFile, _modules); } break;
+                case "kind": if (m != null && ModuleKinds.Any(k => k[0] == arg.GetString(2, ""))) { m.Kind = arg.GetString(2, ""); m.Save.Tags = KindTags(m); WriteSafe(ModuleFile, _modules); SyncChanged(player); } break;
                 case "publish":
                     if (m == null || m.Save.From != null) return;
                     Publish(player, m, !m.Save.Public);
@@ -8547,6 +8552,7 @@ namespace Oxide.Plugins
                     m.Save.Name = name;
                     InvalidateCaches(m.Save);
                     WriteSafe(ModuleFile, _modules);
+                    SyncChanged(player);
                     break;
                 }
                 case "code":
@@ -8615,6 +8621,7 @@ namespace Oxide.Plugins
             s.Capture = false;
             ModuleHud(player, s, null);
             AddModule(player.userID, m);
+            SyncChanged(player);
             s.Code = m.Code;
             s.Filter = "all";
             OpenModules(player);
