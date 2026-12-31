@@ -398,13 +398,20 @@ namespace Oxide.Plugins
                     ",\"command\":\"" + Escape(command) + "\",\"needsKeyboard\":true}" + Rect(12f, 0f, w - 24f, h));
             }
 
-            // Text to copy: a server cannot reach the clipboard, but a click marks all of it and CTRL + C takes it
-            public void Copy(string parent, float x, float y, float w, float h, string text)
+            // Text to copy. A server cannot reach the clipboard: the click draws it again as a field that is marked at once, CTRL + C takes it
+            public void Copy(string parent, float x, float y, float w, float h, string text, string command, bool marked)
             {
-                string box = Panel(parent, x, y, w, h, T.Fill);
-                Icon(box, "copy", w - h + 2f, 3f, h - 6f, T.Accent);
+                string box = marked ? Panel(parent, x, y, w, h, T.FillPressed) : Tap(parent, x, y, w, h, command, T.Fill, T.FillHover, T.FillPressed, 0);
+                if (!marked)
+                {
+                    Text(box, 7f, 0f, w - h - 7f, h, text, 11, T.Text, TextAnchor.MiddleLeft, Strong);
+                    Icon(box, "copy", w - h + 2f, 3f, h - 6f, T.Accent);
+                    return;
+                }
+                Outline(box, 0f, 0f, w, h, T.Accent, 0);
+                Text(box, w - 76f, 0f, 70f, h, "NOW CTRL + C", 10, T.Accent, TextAnchor.MiddleRight, Strong);
                 Add(Id(), box, "{\"type\":\"UnityEngine.UI.InputField\",\"text\":\"" + Escape(text) + "\",\"fontSize\":11,\"font\":\"" + Strong + "\",\"align\":\"MiddleLeft\",\"color\":\"" + T.Text +
-                    "\",\"readOnly\":true,\"needsKeyboard\":true}" + Rect(7f, 0f, w - 7f, h));
+                    "\",\"readOnly\":true,\"needsKeyboard\":true,\"autofocus\":true}" + Rect(7f, 0f, w - 84f, h));
             }
 
             // coloured capsule with a short word, as wide as it needs

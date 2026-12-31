@@ -2549,6 +2549,7 @@ namespace Oxide.Plugins
             public int GradeType = -1;      // BuildingGrade.Enum as int, -1 = no auto-upgrade
             public ulong SkinId;
             public Dictionary<int, ulong> Skins = new Dictionary<int, ulong>();   // grade -> skin last picked for it
+            [Newtonsoft.Json.JsonIgnore] public int Copying;        // 1 to 4 = this line for F1 is marked
             public bool HammerOff;          // /bgrade hammer: the hammer does not paint. Else left mouse held paints the chosen grade, CTRL + right click one grade down
             public bool HasCenter;
             public float CenterX, CenterY, CenterZ;
@@ -3281,7 +3282,8 @@ namespace Oxide.Plugins
                 ui.Item(cell, grade.Value, 25, 1, 35);
                 ui.Text(cell, 0, 36, 85, 16, GradeWords[(int)grade.Key], 11, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
             }
-            GradeBinds(ui, card, 10, 160, 441);
+            ui.Copy(card, 10, 160, 217, 18, KeyBinds[0], "grade.copy 1", state.Copying == 1);
+            ui.Copy(card, 233, 160, 217, 18, KeyBinds[1], "grade.copy 2", state.Copying == 2);
             if (selected == null) { ui.Text(card, 10, 94, 440, 26, "Everything stays twig. Pick a material, then its skin and color.", 13, ui.T.Muted); return; }
             var skins = _skins[selected.Grade];
             for (int i = 0; i < skins.Count && i < 6; i++)
@@ -3309,11 +3311,17 @@ namespace Oxide.Plugins
         }
 
         // a server cannot hear or bind the arrow keys: both lines for F1, to copy
-        private static void GradeBinds(UiKit.Ui ui, string parent, float x, float y, float w)
+        private static readonly string[] KeyBinds = { "bind leftarrow grade.prev", "bind rightarrow grade.next" };
+
+        [ConsoleCommand("grade.copy")]
+        private void ConGradeCopy(ConsoleSystem.Arg arg)
         {
-            float each = (w - 6f) / 2f;
-            ui.Copy(parent, x, y, each, 18, "bind leftarrow grade.prev");
-            ui.Copy(parent, x + each + 6f, y, each, 18, "bind rightarrow grade.next");
+            var player = MenuPlayer(arg);
+            if (player == null) return;
+            var state = StateOf(player);
+            state.Copying = arg.GetInt(0, 0);       // 1, 2 in the menu, 3, 4 in the bar
+            if (state.Copying > 2) GradeBar(player, player.GetActiveItem()); else ShowMenu(player);
+            state.Copying = 0;          // drawn again for something else it is a button again and does not take the keyboard
         }
 
         private void DrawSymmetryTile(UiKit.Ui ui, BuildState state)
@@ -3649,7 +3657,7 @@ namespace Oxide.Plugins
             {
                 state.GradeKeys = true;
                 SaveBuildStates();
-                if (UiKit.IsShown(player, GradeBarUi)) DrawGradeBar(player, state);
+                GradeBar(player, player.GetActiveItem());
             }
             KeyGrade(player, step);
         }
@@ -3662,24 +3670,27 @@ namespace Oxide.Plugins
             bool open = _skinsOpen.Contains(player.userID);
             var skins = open && chosen != null ? _skins[chosen.Grade] : new List<GradeOption>();
             var palette = open ? PaletteFor(chosen) : null;
-            // the skins open upwards, so the buttons stay where the mouse is
-            float top = !open ? 0f : 6f + Mathf.Max(1, (skins.Count + 2) / 3) * 24f + (palette != null ? 20f : 0f);
-            // not "Hud": there the open inventory lies above it and takes the clicks
-            UiKit.Panel(player, GradeBarUi, "Hud.Menu", 0.5f, 0f, 0, 88, 372, top + (state.GradeKeys ? 48 : 86), false, ui =>
+            int columns = Mathf.Max(3, (skins.Count + 1) / 2), rows = open ? Mathf.Max(1, (skins.Count + columns - 1) / columns) : 0;
+            // Right of the button "Skins" (Skins.cs), left of health and food; the skins open downwards, the buttons stay where the mouse is.
+            // Not in "Hud": there the open inventory lies above it and takes the clicks.
+            const float w = 258f, cell = 35.3f;
+            bool binds = !open && !state.GradeKeys;          // until the arrow keys have been used once
+            float h = 42f + rows * 20f + (palette != null ? 17f : 0f) + (open ? 3f : 0f) + (binds ? 48f : 0f), each = (w - 10f) / columns;
+            UiKit.Panel(player, GradeBarUi, "Hud.Menu", 0.5f, 0f, 433, 105 - h, w, h, false, ui =>
             {
-                if (open && skins.Count == 0) ui.Text(ui.Root, 8, 6, 356, 22, "Twig has no skins.", 12, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
-                for (int i = 0; i < skins.Count; i++)
-                    BarCell(ui, 6 + i % 3 * 120.7f, 6 + i / 3 * 24, 118.6f, GradeName(skins[i]).ToUpperInvariant(), "menu.skinset " + skins[i].Skin, skins[i] == chosen);
-                if (palette != null) DrawPalette(ui, ui.Root, 6, top - 18, 360, 16, palette, state.ContainerColour);
-                ui.Text(ui.Root, 8, top + 2, 200, 18, "PLACING  <color=#FF6B12>" + GradeWords[now] + "</color>", 12, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
-                ui.Text(ui.Root, 164, top + 2, 200, 18, "SKIN  <color=#FF6B12>" + (chosen == null || chosen.Skin == 0 ? "DEFAULT" : GradeName(chosen).ToUpperInvariant()) + "</color>", 12, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
+                ui.Text(ui.Root, 7, 1, 120, 17, "PLACING  <color=#FF6B12>" + GradeWords[now] + "</color>", 10, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(ui.Root, 91, 1, 160, 17, "SKIN  <color=#FF6B12>" + (chosen == null || chosen.Skin == 0 ? "DEFAULT" : GradeName(chosen).ToUpperInvariant()) + "</color>", 10, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
                 // clickable while the mouse is free (inventory or chat open)
-                for (int i = 0; i < GradeWords.Length; i++) BarCell(ui, 6 + i * 51.7f, top + 21, 49.8f, GradeWords[i], "grade.set " + i, i == now);
-                BarCell(ui, 6 + 5 * 51.7f, top + 21, 49.8f, open ? "CLOSE" : "SKINS", "grade.skins", false);
-                BarCell(ui, 6 + 6 * 51.7f, top + 21, 49.8f, "MENU", "menu.open", false);
-                if (state.GradeKeys) return;
-                ui.Text(ui.Root, 8, top + 45, 356, 16, "ARROW KEYS FOR THE GRADE: click, CTRL + C, paste into F1", 10, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
-                GradeBinds(ui, ui.Root, 6, top + 62, 360);
+                for (int i = 0; i < GradeWords.Length; i++) BarCell(ui, 6 + i * cell, 18, cell - 1.6f, 20, GradeWords[i], "grade.set " + i, i == now);
+                BarCell(ui, 6 + 5 * cell, 18, cell - 1.6f, 20, open ? "CLOSE" : "SKINS", "grade.skins", false);
+                BarCell(ui, 6 + 6 * cell, 18, cell - 1.6f, 20, "MENU", "menu.open", false);
+                if (open && skins.Count == 0) ui.Text(ui.Root, 7, 42, w - 14, 18, "Twig has no skins.", 10, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+                for (int i = 0; i < skins.Count; i++)
+                    BarCell(ui, 6 + i % columns * each, 42 + i / columns * 20, each - 2, 18, GradeName(skins[i]).ToUpperInvariant(), "menu.skinset " + skins[i].Skin, skins[i] == chosen);
+                if (palette != null) DrawPalette(ui, ui.Root, 6, 42 + rows * 20 + 1, w - 10, 14, palette, state.ContainerColour);
+                if (!binds) return;
+                ui.Text(ui.Root, 7, 40, w - 14, 13, "ARROW KEYS FOR THE GRADE: COPY BOTH INTO F1", 9, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+                for (int i = 0; i < 2; i++) ui.Copy(ui.Root, 6, 54 + i * 17, w - 12, 16, KeyBinds[i], "grade.copy " + (i + 3), state.Copying == i + 3);
             }, true);
         }
 
@@ -3692,10 +3703,10 @@ namespace Oxide.Plugins
             ChangeGradeOf(player, s => { if (!_skinsOpen.Remove(player.userID)) _skinsOpen.Add(player.userID); });
         }
 
-        private static void BarCell(UiKit.Ui ui, float x, float y, float w, string text, string command, bool on)
+        private static void BarCell(UiKit.Ui ui, float x, float y, float w, float h, string text, string command, bool on)
         {
-            string c = on ? ui.Panel(ui.Root, x, y, w, 22, ui.T.Accent) : ui.Tap(ui.Root, x, y, w, 22, command, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 0);
-            ui.Text(c, 0, 0, w, 22, text, 11, on ? UiKit.Hex("#160A02") : ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+            string c = on ? ui.Panel(ui.Root, x, y, w, h, ui.T.Accent) : ui.Tap(ui.Root, x, y, w, h, command, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 0);
+            ui.Text(c, 0, 0, w, h, text, w < 50f || text.Length * 6f > w ? 9 : 10, on ? UiKit.Hex("#160A02") : ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
         }
 
         // 0 = twig, else the grade with the skin last picked for it
@@ -3894,6 +3905,9 @@ namespace Oxide.Plugins
             state.AutoParts["floor.frame"] = "floor.ladder.hatch";
             _rambo[bot.userID] = "hv";
             draw("tools");
+            state.Copying = 2;
+            draw("tools-copy");
+            state.Copying = 0;
             state.Shape = new List<float> { 1.5f, 1.5f, 1.5f, -1.5f, -1.5f, -1.5f, -1.5f, 1.5f };
             state.Orders = new List<int> { MirrorA, MirrorB, Quad, 2, 4 };
             draw("tools-square");
