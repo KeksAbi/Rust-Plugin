@@ -264,6 +264,7 @@ namespace Oxide.Plugins
             timer.Every(0.5f, ZoneTick);
             timer.Every(AutosaveEvery, Autosave);
             foreach (object kept in new object[] { _bases, _undo, _backups }) WriteText(System.IO.TextWriter.Null, kept);     // the texts are made now and not at the first save while somebody plays
+            foreach (var list in _bases.Values) HeadsOf(list);       // the same: later only a changed save is compared again
             timer.Every(1f, BuildHudTick);
             timer.Every(ModuleTick, ModuleTickAll);
             // loaded before cupboards got their owner: nobody could build there
@@ -1074,10 +1075,15 @@ namespace Oxide.Plugins
         {
             var list = BasesOf(player);
             if (list.Count == 0) { SendReply(player, "No bases yet. /base start Name"); return; }
-            var sb = new StringBuilder("<color=#ffb400>Your bases</color> (" + list.Count + ")");
-            foreach (var b in list)
+            var heads = HeadsOf(list);
+            var sb = new StringBuilder("<color=#ffb400>Your bases</color> (" + list.Count(b => heads[b] == b) + ")");
+            foreach (var b in list.Where(b => heads[b] == b))
+            {
                 sb.Append("\n<color=#ffd966>" + b.Name + "</color>  " + b.Phases.Count + " phases" + (b.Finished ? ", done" : "") +
                     (b.Phases.Count > 0 ? ", " + b.Phases[b.Phases.Count - 1].Blocks + " parts" : ""));
+                var others = list.Where(x => x != b && heads[x] == b).Select(x => x.Name).ToArray();
+                if (others.Length > 0) sb.Append("  ·  versions: " + string.Join(", ", others));
+            }
             SendReply(player, sb.ToString());
         }
 
@@ -1574,7 +1580,12 @@ namespace Oxide.Plugins
             {
                 if (s.Paused || s.Selecting || s.Tracking && !s.HasAnchor) return;
                 bool near = s.HasAnchor && Dist2D(me, s.O) <= CopyRange;
-                if (near && (s.Tracking || Standing(s))) { if (!s.Base.Finished) s.Tracking = true; return; }
+                if (near && (s.Tracking || Standing(s)))
+                {
+                    if (!s.Base.Finished) s.Tracking = true;
+                    else if (first != null && (job == null || job.Closed)) Rework(player, s, first);
+                    return;
+                }
             }
             ulong before = first?.net?.ID.Value ?? ulong.MaxValue;
             // two of them on one plot: the one he worked on last
@@ -1585,6 +1596,23 @@ namespace Oxide.Plugins
                     return;
                 }
             NewDraft(player, before, true);
+        }
+
+        // A finished base is changed: it stays as it was saved. All of it that stands goes into a new recording, HeadsOf lists that
+        // one as a version of the base
+        private void Rework(BasePlayer player, Session s, BaseEntity first)
+        {
+            var standing = s.Map.Keys.Select(id => BaseNetworkable.serverEntities.Find(new NetworkableId(id)) as BaseEntity).Where(e => Savable(e)).ToList();
+            NewDraft(player, standing.Contains(first) ? ulong.MaxValue : first.net.ID.Value, false, s.Base.Name);
+            var draft = SessionOf(player);
+            if (draft == s) return;
+            if (draft.Old != null)
+            {
+                draft.Old.ExceptWith(standing.Select(e => e.net.ID.Value));
+                foreach (var building in standing.OfType<DecayEntity>().Select(e => e.GetBuilding()).Where(x => x != null).Distinct())
+                    draft.Old.ExceptWith(building.decayEntities.Where(e => e != null && e.net != null).Select(e => e.net.ID.Value));
+            }
+            Record(draft, standing);
         }
 
         // everything that stands on the island and is not recorded yet joins the running phase: parts from before the recording,
@@ -1636,7 +1664,7 @@ namespace Oxide.Plugins
             return added;
         }
 
-        private void NewDraft(BasePlayer player, ulong before = ulong.MaxValue, bool auto = false)
+        private void NewDraft(BasePlayer player, ulong before = ulong.MaxValue, bool auto = false, string of = null)
         {
             var job = JobOf(player);
             if (job != null && job.Restore) { SendReply(player, "End the preview first: /phase back."); return; }
@@ -1645,7 +1673,7 @@ namespace Oxide.Plugins
             var s = OpenSession(player, new BaseSave { Name = "build" + n });
             MarkOld(player, s, before, auto);
             s.Tracking = true;
-            UiKit.Toast(player, "Recording phase 0 of a new base. Middle mouse, then Phases", "circle-check", UiKit.Success);
+            UiKit.Toast(player, of != null ? "'" + of + "' stays as saved, your changes are a new version: '" + s.Base.Name + "'" : "Recording phase 0 of a new base. Middle mouse, then Phases", "circle-check", UiKit.Success);
         }
 
         private void Rename(BasePlayer player, BaseSave b, string name)
@@ -2028,6 +2056,7 @@ namespace Oxide.Plugins
         {
             if (_quiet || block == null || block.net == null || player == null) return;
             var s = SessionOf(player);
+            if (s != null && s.Base.Finished && s.Map.ContainsKey(block.net.ID.Value)) { AutoTrack(player, block); s = SessionOf(player); }
             if (s == null || !s.Tracking) return;
             ulong nid = block.net.ID.Value, look = (player.userID << 32) + block.buildingID;
             if (block.buildingID != 0 && s.Map.ContainsKey(nid) && !_upgraded.Add(look)) return;
@@ -3036,7 +3065,7 @@ namespace Oxide.Plugins
                 : "Next phase: " + b.Phases.Count + ". Keep building, then /base save.";
             SendReply(player, "<color=#40ff40>" + b.Name + ": " + PhaseText(b, b.Phases.Count - 1) + " saved</color>" + (finish ? " (done)" : "") + ": " +
                 added + " new, " + graded + " Upgrades, " + removed + " demolished" + (purge != null ? ", earlier phases overwritten" : "") +
-                ". State: " + phase.Blocks + " parts, " + phase.Deployables + " Deployables, " + phase.Tcs + " TCs.\n" + next + (finish ? "" : "\n" + PhaseHelp));
+                ". State: " + phase.Blocks + " parts, " + phase.Deployables + " Deployables, " + phase.Tcs + " TCs.\n" + VersionText(player, b) + next + (finish ? "" : "\n" + PhaseHelp));
         }
 
         private void FillStats(BaseSave b, Phase p, List<BaseEntity> world)
@@ -5311,7 +5340,7 @@ namespace Oxide.Plugins
         }
 
         // the own saves, newest first; what the server writes by itself is replaced by itself
-        private List<BaseSave> Overridable(BasePlayer player) => BasesOf(player).Where(b => !IsSlot(b.Name) && !b.Auto && b.Name != LoadName)
+        private List<BaseSave> Overridable(BasePlayer player) => HeadsOf(BasesOf(player)).Where(p => p.Key == p.Value).Select(p => p.Key).Where(b => !IsSlot(b.Name) && !b.Auto && b.Name != LoadName)
             .OrderByDescending(b => b.Phases.Count > 0 ? b.Phases[b.Phases.Count - 1].Saved : "").ToList();
 
         private static void DrawPickPage(UiKit.Ui ui, Draft d, List<BaseSave> saves)
@@ -5947,9 +5976,8 @@ namespace Oxide.Plugins
         {
             var list = BasesOf(player);
             int blocks = b.Phases[b.Phases.Count - 1].Blocks;
-            string look = LookOf(b);
             // slots and "before-load" are replaced by themselves, an open base changes: they do not count
-            var same = list.Find(x => x != b && x.Finished && x.Before == null && !IsSlot(x.Name) && x.Name != LoadName && x.Phases.Count > 0 && x.Phases[x.Phases.Count - 1].Blocks == blocks && LookOf(x) == look);
+            var same = list.Find(x => x != b && x.Finished && x.Before == null && !IsSlot(x.Name) && x.Name != LoadName && x.Phases.Count > 0 && x.Phases[x.Phases.Count - 1].Blocks == blocks && SameBuild(x, b));
             if (same != null)
             {
                 InvalidateCaches(b);
@@ -5977,27 +6005,250 @@ namespace Oxide.Plugins
             SaveData();
         }
 
-        // the finished build as text, wherever it stands: equal = the same parts with the same things in them and the same wires
-        private static string LookOf(BaseSave b)
+        // equal = the same parts at the same places with the same things in them and the same wires, wherever it stands and however it is turned
+        private static bool SameBuild(BaseSave a, BaseSave b)
+        {
+            Shape x = LookOf(a), y = LookOf(b);
+            return x.N == y.N && (x.N == 0 || Fit(x, y, 1f) == x.N);
+        }
+
+        // every part twice: where it stands and a point in front of it, so that a turned wall is another one
+        private static Shape LookOf(BaseSave b)
         {
             var st = Replay(b, b.Events.Count);
             State x;
-            var built = b.Ents.Where(e => st.TryGetValue(e.Id, out x) && x.Built).ToDictionary(e => e.Id);
-            var roots = built.Values.Where(e => e.Parent < 0).ToList();
-            if (roots.Count == 0) return "";
-            var low = new Vector3(roots.Min(e => e.X), roots.Min(e => e.Y), roots.Min(e => e.Z));
-            Func<float, int> tenth = v => Mathf.RoundToInt(v * 10f), turn = v => (Mathf.RoundToInt(v) % 360 + 360) % 360;
-            Func<Ent, string> place = null;
-            place = e =>
+            var built = b.Ents.Where(e => st.TryGetValue(e.Id, out x) && x.Built).ToList();
+            var children = built.Where(e => e.Parent >= 0).ToLookup(e => e.Parent);
+            var wires = new Dictionary<int, string>();
+            Action<int, string> end = (id, text) => { string was; wires.TryGetValue(id, out was); wires[id] = was + " " + text; };
+            foreach (var w in b.Phases.SelectMany(p => p.Wires).OrderBy(w => w.Out).ThenBy(w => w.In)) { end(w.From, "o" + w.Out + "-" + w.In); end(w.To, "i" + w.In + "-" + w.Out); }
+            Func<Ent, string> look = null;
+            look = e =>
             {
-                Ent parent;
-                string on = e.Parent >= 0 && built.TryGetValue(e.Parent, out parent) ? place(parent) + ">" : "";
-                var from = e.Parent < 0 ? low : Vector3.zero;
-                return on + e.Prefab + " " + tenth(e.X - from.x) + " " + tenth(e.Y - from.y) + " " + tenth(e.Z - from.z);
+                string wire;
+                wires.TryGetValue(e.Id, out wire);
+                return e.Prefab + " " + st[e.Id].Grade + " " + st[e.Id].Skin + " " + st[e.Id].Colour + " " + e.Skin + " " + e.On + " " + e.Num + wire + " " + JsonConvert.SerializeObject(e.Items) +
+                    string.Join("", children[e.Id].Select(c => "\n" + c.Bone + " " + Mathf.RoundToInt(c.X * 10f) + " " + Mathf.RoundToInt(c.Y * 10f) + " " + Mathf.RoundToInt(c.Z * 10f) + " " + Mathf.RoundToInt(c.RX) + " " + Mathf.RoundToInt(c.RY) + " " + Mathf.RoundToInt(c.RZ) + " " + look(c)).OrderBy(l => l, StringComparer.Ordinal).ToArray());
             };
-            var lines = built.Values.Select(e => place(e) + " " + turn(e.RX) + " " + turn(e.RY) + " " + turn(e.RZ) + " " + st[e.Id].Grade + " " + st[e.Id].Skin + " " + st[e.Id].Colour + " " + e.Skin + " " + e.On + " " + e.Num + " " + JsonConvert.SerializeObject(e.Items))
-                .Concat(b.Phases.SelectMany(p => p.Wires).Where(w => built.ContainsKey(w.From) && built.ContainsKey(w.To)).Select(w => place(built[w.From]) + " " + w.Out + " - " + place(built[w.To]) + " " + w.In));
-            return string.Join("\n", lines.OrderBy(l => l, StringComparer.Ordinal));
+            var shape = new Shape();
+            foreach (var e in built.Where(e => e.Parent < 0))
+            {
+                string text = look(e);
+                var front = new Vector3(e.X, e.Y, e.Z) + Quaternion.Euler(e.RX, e.RY, e.RZ) * new Vector3(0.7f, 0.9f, 1.1f);
+                shape.Add(text, e.X, e.Y, e.Z, e.RY);
+                shape.Add("front " + text, front.x, front.y, front.z, e.RY);
+            }
+            shape.Fill(0.2f, 0.06f);
+            return shape;
+        }
+
+        // ---------- one building, several saves ----------
+
+        private const float VersionShare = 0.6f;      // of the smaller and of the larger save: that many parts are the same
+        private const int VersionParts = 5;           // less than that looks like every other start of a base
+
+        // names the server gives; everything else is a name from the player and a base of its own
+        private static readonly System.Text.RegularExpressions.Regex _autoName = new System.Text.RegularExpressions.Regex("^(autosave(-.+)?|(whole-build|earlier-build|found-build|before-load|before-recenter)(-[0-9]+)?|build[0-9]+)$");
+        private static bool IsAutoName(string name) => name != null && _autoName.IsMatch(name);
+
+        // the parts of a save that stand at its end, ready to be laid over another save
+        private class Shape
+        {
+            private static readonly Dictionary<string, int> _names = new Dictionary<string, int>();
+            private static int _ids;
+
+            public ulong Key;
+            public int Id, N;                         // Id: another one after every change
+            public List<int> P = new List<int>();
+            public List<float> X = new List<float>(), Y = new List<float>(), Z = new List<float>(), R = new List<float>();
+            public Dictionary<int, List<int>> Of = new Dictionary<int, List<int>>();       // kind of part -> its numbers
+            public Dictionary<int, float> Shares = new Dictionary<int, float>();           // Id of another shape -> how much is the same
+            private HashSet<long> _cells;
+            private float _size;
+
+            public void Clear()
+            {
+                Id = ++_ids;
+                N = 0;
+                P.Clear(); X.Clear(); Y.Clear(); Z.Clear(); R.Clear(); Of.Clear(); Shares.Clear();
+                _cells = null;
+            }
+
+            public void Add(string name, float x, float y, float z, float turn)
+            {
+                int p;
+                if (!_names.TryGetValue(name, out p)) _names[name] = p = _names.Count + 1;
+                P.Add(p); X.Add(x); Y.Add(y); Z.Add(z); R.Add(turn);
+                List<int> same;
+                if (!Of.TryGetValue(p, out same)) Of[p] = same = new List<int>();
+                same.Add(N++);
+            }
+
+            // a part counts for every cell it is nearer to than "near", so one look is enough to find it. Whole and half metres are in the middle of a cell
+            public void Fill(float size = 0.5f, float near = 0.15f)
+            {
+                if (_cells != null) return;
+                _size = size;
+                _cells = new HashSet<long>(N * 4);
+                for (int i = 0; i < N; i++)
+                {
+                    int x1 = Cell(X[i] + near), y1 = Cell(Y[i] + near), z1 = Cell(Z[i] + near);
+                    for (int x = Cell(X[i] - near); x <= x1; x++) for (int y = Cell(Y[i] - near); y <= y1; y++) for (int z = Cell(Z[i] - near); z <= z1; z++) _cells.Add(Pack(P[i], x, y, z));
+                }
+            }
+
+            private int Cell(float v) => (int)Math.Floor(v / _size + 0.5f);
+            private static long Pack(int p, int x, int y, int z) => ((long)p << 42) ^ ((long)(x & 0x3FFF) << 28) ^ ((long)(y & 0x3FFF) << 14) ^ (long)(z & 0x3FFF);
+            public bool Has(int p, float x, float y, float z) => _cells.Contains(Pack(p, Cell(x), Cell(y), Cell(z)));
+        }
+
+        // How many parts of a stand in b too, when one part is laid over the same kind of part there; 0 = less than share of the larger one.
+        // The rarest kinds first: a base has one tool cupboard but hundreds of walls.
+        // ponytail: 120 placements at most, a pair of bases without any rare part could be missed
+        private static int Fit(Shape a, Shape b, float share)
+        {
+            int most = Math.Max(a.N, b.N), need = (int)Math.Ceiling(most * share - 0.001f), common = 0, best = 0, tries = 120;
+            if (a.N == 0 || Math.Min(a.N, b.N) < need) return 0;
+            foreach (var kind in a.Of) { List<int> same; if (b.Of.TryGetValue(kind.Key, out same)) common += Math.Min(kind.Value.Count, same.Count); }
+            if (common < need) return 0;
+            b.Fill();
+            foreach (var kind in a.Of.Where(k => b.Of.ContainsKey(k.Key)).OrderBy(k => b.Of[k.Key].Count))
+            {
+                int refs = Math.Min(4, kind.Value.Count);
+                for (int r = 0; r < refs; r++)
+                    foreach (int j in b.Of[kind.Key])
+                    {
+                        if (tries-- == 0) return best;
+                        int n = Laid(a, b, kind.Value[r * kind.Value.Count / refs], j, need);
+                        if (n == 0) continue;
+                        best = n;
+                        need = n + 1;
+                        if (best >= most * 0.97f) return best;
+                    }
+            }
+            return best;
+        }
+
+        // part i of a on part j of b: how many others lie on each other, 0 = less than need
+        private static int Laid(Shape a, Shape b, int i, int j, int need)
+        {
+            double turn = (b.R[j] - a.R[i]) * Math.PI / 180.0;
+            float sin = (float)Math.Sin(turn), cos = (float)Math.Cos(turn);
+            float ox = b.X[j] - a.X[i] * cos - a.Z[i] * sin, oy = b.Y[j] - a.Y[i], oz = b.Z[j] + a.X[i] * sin - a.Z[i] * cos;
+            int missed = 0, spare = a.N - need;
+            for (int n = 0; n < a.N; n++)
+            {
+                int k = (int)(n * 7919L % a.N);       // from all over the base: a wrong placement is noticed after a few parts
+                if (a.N % 7919 == 0) k = n;
+                if (!b.Has(a.P[k], ox + a.X[k] * cos + a.Z[k] * sin, oy + a.Y[k], oz - a.X[k] * sin + a.Z[k] * cos) && (++missed > spare || n < 8 && missed > 6 || n < 32 && missed > 19)) return 0;
+            }
+            return a.N - missed;
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseSave, Shape> _outlines = new System.Runtime.CompilerServices.ConditionalWeakTable<BaseSave, Shape>();
+
+        private static Shape ShapeOf(BaseSave b)
+        {
+            var shape = _outlines.GetOrCreateValue(b);
+            // a part never moves and every new one has a new number, so what was built and removed tells everything (StampOf reads far more)
+            ulong key = 14695981039346656037UL;
+            Mix(ref key, b.NextId); Mix(ref key, b.Ents.Count);
+            foreach (var ev in b.Events) Mix(ref key, (long)ev.E * 4 + ev.T);
+            if (shape.Id != 0 && shape.Key == key) return shape;
+            shape.Clear();
+            shape.Key = key;
+            var built = new HashSet<int>();
+            foreach (var ev in b.Events) if (ev.T == 0) built.Add(ev.E); else if (ev.T == 2) built.Remove(ev.E);
+            foreach (var e in b.Ents) if (e.Parent < 0 && built.Contains(e.Id)) shape.Add(e.Prefab, e.X, e.Y, e.Z, e.RY);
+            return shape;
+        }
+
+        private static float ShareOf(Shape x, Shape y)
+        {
+            float share;
+            if (!x.Shares.TryGetValue(y.Id, out share)) x.Shares[y.Id] = share = x.N < VersionParts || y.N < VersionParts ? 0f : Fit(x, y, VersionShare) / (float)Math.Max(x.N, y.N);
+            return share;
+        }
+
+        // Every save -> the main save of its building, which may be itself. Only saves with a name from the server go under another
+        // one: the base of the player that is most like it, else the newest of those that are alike. Looked at when a list opens
+        private static Dictionary<BaseSave, BaseSave> HeadsOf(List<BaseSave> list)
+        {
+            var heads = new Dictionary<BaseSave, BaseSave>();
+            var named = list.Where(b => !IsAutoName(b.Name)).ToList();
+            var alone = new List<BaseSave>();
+            var shapes = list.ToDictionary(b => b, ShapeOf);
+            foreach (var b in named) heads[b] = b;
+            foreach (var b in list.Where(b => IsAutoName(b.Name)).OrderByDescending(SavedAt, StringComparer.Ordinal))
+            {
+                BaseSave head = null;
+                float most = 0f;
+                foreach (var x in named)
+                {
+                    float share = ShareOf(shapes[b], shapes[x]);
+                    if (share > most) { most = share; head = x; }
+                }
+                if (head == null) head = alone.Find(x => ShareOf(shapes[b], shapes[x]) > 0f);
+                if (head == null) alone.Add(b);
+                heads[b] = head ?? b;
+            }
+            return heads;
+        }
+
+        // all saves of the building this one belongs to: the main one, then the newest first
+        private static List<BaseSave> FamilyOf(Dictionary<BaseSave, BaseSave> heads, BaseSave b)
+        {
+            var head = heads[b];
+            return heads.Where(p => p.Value == head).Select(p => p.Key).OrderBy(x => x == head ? 0 : 1).ThenByDescending(SavedAt, StringComparer.Ordinal).ToList();
+        }
+
+        private static string VersionKind(BaseSave b)
+        {
+            if (b.Name == AutoName) return "Saved by itself when you left the island";
+            if (IsSlot(b.Name)) return "Saved by itself when you left " + b.Name.Substring(AutoName.Length + 1).Replace("build_", "").Replace("godrock_", "").Replace('_', ' ');
+            if (b.Name.StartsWith(WholeName)) return "Kept whole, some parts did not come up";
+            if (b.Name.StartsWith(FoundName)) return "Stood on the island when you got it";
+            if (b.Name.StartsWith(EarlierName)) return "How it was before";
+            if (b.Name.StartsWith(LoadName)) return "What stood here before the last load";
+            if (b.Name.StartsWith(MoveName)) return "Before it was moved to the middle";
+            return IsOpen(b) ? "Reworked, still being recorded" : "Reworked";
+        }
+
+        // for the answer after a save: he has not made a base of its own
+        private string VersionText(BasePlayer player, BaseSave b)
+        {
+            BaseSave head;
+            if (!IsAutoName(b.Name) || !HeadsOf(BasesOf(player)).TryGetValue(b, out head) || head == b) return "";
+            return "'" + b.Name + "' is a new version of '" + head.Name + "', which stays as it was. As a base of its own: /base name Name\n";
+        }
+
+        // This version gets the name of its base, the save that had it stays as "earlier-build". What the server writes over by
+        // itself is copied and not renamed: the island comes back from it
+        private void MakeMain(BasePlayer player, BaseSave b)
+        {
+            if (b == null) return;
+            var list = BasesOf(player);
+            var head = HeadsOf(list)[b];
+            if (head == b || IsAutoName(head.Name)) return;
+            if (head.Before != null || b.Before != null) { UiKit.Toast(player, "Save or discard the changes first", "triangle-alert", UiKit.Warn); return; }
+            string name = head.Name;
+            Rename(player, head, FreeName(player, EarlierName));
+            if (IsSlot(b.Name) || b.Name.StartsWith(LoadName) || b.Waiting)
+            {
+                b = Clone(b);
+                b.Name = name;
+                b.Waiting = b.Empty = b.Auto = false;
+                b.LeftOut = null;
+                list.Add(b);
+            }
+            else Rename(player, b, name);
+            b.Desc = head.Desc;
+            b.Tags = head.Tags.ToList();
+            b.Public = head.Public;
+            head.Public = false;
+            UiOf(player).Base = name;
+            SaveData();
+            UiKit.Toast(player, "'" + name + "' is this version now, the one before is '" + head.Name + "'", "circle-check", UiKit.Success);
         }
 
         // the whole build without the animation, a few milliseconds of work per frame
@@ -6997,6 +7248,8 @@ namespace Oxide.Plugins
             public int PhaseDelete;                   // 0 off, 1 choosing the phase, 2 asking yes/no, 3 discard?, 4 back to phase?
             public bool Window;                       // the save window or the base browser is open instead
             public bool More;                         // the details of the chosen base instead of the pictures of all
+            public bool Versions;                     // in the details: the versions of the base instead of the raid costs
+            public string VersionDelete;              // the version that is asked about
             public string Filter = "all", Search = "";
             public int Sort;                          // index into Sorts
         }
@@ -7030,7 +7283,11 @@ namespace Oxide.Plugins
         {
             var ui = UiOf(player);
             if (name != null) ui.Base = name;
-            if (FindBase(player, ui.Base) == null) ui.Base = BasesOf(player).OrderByDescending(SavedAt, StringComparer.Ordinal).Select(b => b.Name).FirstOrDefault();
+            if (FindBase(player, ui.Base) == null)
+            {
+                var heads = HeadsOf(BasesOf(player));
+                ui.Base = heads.OrderByDescending(p => SavedAt(p.Key), StringComparer.Ordinal).Select(p => p.Value.Name).FirstOrDefault();
+            }
             DrawMain(player);
         }
 
@@ -7067,19 +7324,31 @@ namespace Oxide.Plugins
         private void DrawDetails(UiKit.Ui ui, BasePlayer player, List<BaseSave> list, UiState state)
         {
             var sel = list.First(b => b.Name == state.Base);
+            var heads = HeadsOf(list);
+            var family = FamilyOf(heads, sel);
+            bool versions = state.Versions && family.Count > 1;
+            if (family.Count > 1) ui.Secondary(ui.Root, 406, 18, 134, 36, versions ? "Raid costs" : family.Count + " versions", "base.ui main versions", versions ? "flag" : "folder-open", 13);
             ui.Header(sel.Name, "Photo, phases, costs and raid calculator");
             ui.Secondary(ui.Root, 690, 18, 134, 36, "All builds", "base.ui main more", "chevron-left");
             ui.Secondary(ui.Root, 548, 18, 134, 36, sel.Public ? "Published" : "Edit, publish", "base.ui save edit", "users", 13);
             int k = sel.Phases.Count - 1;             // the base as it is now: its last saved phase
             if (k >= 0) ui.Primary(ui.Root, 832, 18, 140, 36, "Place base", "base.ui main place", ui.T.Accent, "download", 13);
 
+            if (versions)
+            {
+                DrawVersions(ui, family, sel, state);
+                DrawBaseCard(ui, ui.Card(ui.Root, 606, 76, 366, 438), player, sel, state, k);
+                return;
+            }
+
             // left: the bases
+            list = list.Where(b => heads[b] == b).ToList();
             // no card behind it: the scroll list lies beside the page and a redraw would cover it
             string bases = ui.Scroll(28, 76, 200, 438, list.Count * 48 - 6);
             for (int i = 0; i < list.Count; i++)
             {
                 var b = list[i];
-                bool on = b == sel;
+                bool on = b == family[0];
                 string row = on ? ui.Panel(bases, 0, i * 48, 190, 42, ui.T.Accent, 12) : ui.Tap(bases, 0, i * 48, 190, 42, "base.ui main select " + b.Name, ui.T.Card, ui.T.FillHover, ui.T.FillPressed, 12);
                 ui.Text(row, 12, 4, 170, 19, b.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
                 string about = (b.Before != null ? "Being edited" : b.Quick ? "Quick save" : b.Finished ? "Finished" : "In progress") + (b.Phases.Count > 0 ? ", " + b.Phases[b.Phases.Count - 1].Blocks + " parts" : "");
@@ -7088,6 +7357,31 @@ namespace Oxide.Plugins
 
             DrawBaseCard(ui, ui.Card(ui.Root, 236, 76, 366, 438), player, sel, state, k);
             DrawRaidCard(ui, ui.Card(ui.Root, 614, 76, 358, 438), player, sel, state, k);
+        }
+
+        // the saves of one building, the main one first
+        private static void DrawVersions(UiKit.Ui ui, List<BaseSave> family, BaseSave sel, UiState state)
+        {
+            string list = ui.Scroll(28, 76, 560, 438, family.Count * 72 - 6);
+            bool named = !IsAutoName(family[0].Name);
+            for (int i = 0; i < family.Count; i++)
+            {
+                var b = family[i];
+                string row = b == sel ? ui.Panel(list, 0, i * 72, 550, 66, ui.T.CardHover, 12) : ui.Tap(list, 0, i * 72, 550, 66, "base.ui main select " + b.Name, ui.T.Card, ui.T.CardHover, ui.T.CardPressed, 12);
+                ui.Text(row, 12, 5, 316, 20, b.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(row, 12, 25, 316, 17, i == 0 ? "The main one" : VersionKind(b), 12, i == 0 ? ui.T.Accent : ui.T.Text);
+                ui.Text(row, 12, 43, 316, 16, DateText(b) + "  ·  " + PartsOf(b).ToString("N0") + " parts", 11, ui.T.Muted);
+                if (state.VersionDelete == b.Name)
+                {
+                    ui.Text(row, 332, 18, 84, 30, "Delete it?", 12, ui.T.Text);
+                    ui.Primary(row, 416, 18, 62, 30, "Delete", "base.ui main vdelyes " + b.Name, UiKit.Pvp, null, 12);
+                    ui.Secondary(row, 484, 18, 54, 30, "Keep", "base.ui main vdelno", null, 12);
+                    continue;
+                }
+                ui.Primary(row, 336, 18, 62, 30, "Load", "base.ui main vload " + b.Name, ui.T.Accent, null, 12);
+                if (i > 0 && named) ui.Secondary(row, 404, 18, 92, 30, "Make main", "base.ui main vmain " + b.Name, null, 12);
+                ui.Danger(row, 502, 18, 36, 30, null, "base.ui main vdel " + b.Name, "trash-2", 12);
+            }
         }
 
         // ---------- the page: a picture of every base, the chosen one with its costs on the right ----------
@@ -7131,9 +7425,12 @@ namespace Oxide.Plugins
             if (!alone) ui.Secondary(bar, 880, 6, 146, 28, "SAVE BUILD", "base.ui save open", "download", 13);
             if (!alone) ui.Secondary(bar, 1033, 6, 160, 28, "CREATE NEW BUILD", "base.ui act new", "plus", 13);
 
-            var list = all.Where(b => (state.Filter == "all" || (state.Filter == "quick" ? b.Quick : state.Filter == "done" ? b.Finished && !b.Quick : !b.Finished && !b.Quick)) &&
-                (state.Search == "" || b.Name.IndexOf(state.Search, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
-            list = (state.Sort == 0 ? list.OrderByDescending(SavedAt, StringComparer.Ordinal) : state.Sort == 1 ? list.OrderByDescending(PartsOf) : list.OrderBy(b => b.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+            // one entry for each building: it shows its main save and is found by the name of every version
+            var heads = HeadsOf(all);
+            Func<BaseSave, bool> fits = b => state.Filter == "all" || (state.Filter == "quick" ? b.Quick : state.Filter == "done" ? b.Finished && !b.Quick : !b.Finished && !b.Quick);
+            var shown = heads.GroupBy(p => p.Value, p => p.Key).Where(g => g.Any(b => (b == g.Key || !b.Quick) && fits(b)) &&
+                (state.Search == "" || g.Any(b => b.Name.IndexOf(state.Search, StringComparison.OrdinalIgnoreCase) >= 0))).ToList();
+            var list = (state.Sort == 0 ? shown.OrderByDescending(g => g.Max(b => SavedAt(b)), StringComparer.Ordinal) : state.Sort == 1 ? shown.OrderByDescending(g => PartsOf(g.Key)) : shown.OrderBy(g => g.Key.Name, StringComparer.OrdinalIgnoreCase)).Select(g => g.Key).ToList();
             ui.Text(bar, 642, 6, 78, 28, list.Count == 1 ? "1 build" : list.Count + " builds", 13, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
 
             if (list.Count == 0)
@@ -7145,12 +7442,13 @@ namespace Oxide.Plugins
                 return;
             }
 
+            var sel = all.FirstOrDefault(b => b.Name == state.Base);
             const float w4 = 212f, pic = w4 / ViewShare, h = pic + 48f;
             string grid = ui.Scroll(0, 48, 882, UiKit.BoardPage - 48, (list.Count + 3) / 4 * (h + 8f) - 8f);
             for (int i = 0; i < list.Count; i++)
             {
                 var b = list[i];
-                bool on = b.Name == state.Base;
+                bool on = sel != null && heads[sel] == b;
                 string card = ui.Tap(grid, i % 4 * (w4 + 8f), i / 4 * (h + 8f), w4, h, "base.ui main select " + b.Name, ui.T.Quiet, ui.T.CardHover, ui.T.CardPressed, 0);
                 Picture(ui, card, player, b, w4);
                 ui.Text(card, 10, pic + 5, 134, 20, b.Name, 14, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
@@ -7159,11 +7457,10 @@ namespace Oxide.Plugins
                 ui.Text(card, 140, pic + 24, 62, 16, "entities", 11, ui.T.Muted, TextAnchor.MiddleRight);
                 ui.Outline(card, 0, 0, w4, h, on ? ui.T.Accent : ui.T.Edge, 0, on ? 2 : 1);
             }
-            var sel = all.FirstOrDefault(b => b.Name == state.Base);
-            if (sel != null) DrawBuild(ui, player, sel, state);
+            if (sel != null) DrawBuild(ui, player, sel, state, FamilyOf(heads, sel));
         }
 
-        private void DrawBuild(UiKit.Ui ui, BasePlayer player, BaseSave b, UiState state)
+        private void DrawBuild(UiKit.Ui ui, BasePlayer player, BaseSave b, UiState state, List<BaseSave> family)
         {
             const float w = 310f, pic = w / ViewShare;
             int k = b.Phases.Count - 1;
@@ -7213,6 +7510,7 @@ namespace Oxide.Plugins
             ui.Secondary(card, 12, y + 80, 76, 30, "PHOTO", k >= 0 ? "base.ui main photo" : null, null, 12);
             ui.Secondary(card, 94, y + 80, 76, 30, "SHARE", k >= 0 ? "base.ui main share" : null, null, 12);
             ui.Secondary(card, 176, y + 80, 122, 30, b.Public ? "PUBLISHED" : "PUBLISH", "base.ui save edit", "users", 12);
+            if (family.Count > 1) ui.Secondary(card, 12, y + 116, w - 24, 26, b == family[0] ? family.Count + " VERSIONS" : "VERSION OF " + family[0].Name, "base.ui main versions", null, 12);
         }
 
         // his own photo of the base, else a picture made from its parts
@@ -7626,6 +7924,7 @@ namespace Oxide.Plugins
             if (player == null) return;
             string group = arg.GetString(0, "").ToLowerInvariant();
             string action = arg.GetString(1, "").ToLowerInvariant();
+            if (group == "main" && action == "vload") { UiOf(player).Base = arg.GetString(2, ""); action = "load"; }      // a version loads like any base
             // the list of bases opens everywhere, from the main menu too; the rest needs a place to build
             if (!CanUse(player))
             {
@@ -7721,6 +8020,8 @@ namespace Oxide.Plugins
             var ui = UiOf(player);
             var b = FindBase(player, ui.Base);
             if (action != "close" && action != "select") ui.ConfirmDelete = action == "delete";
+            string asked = ui.VersionDelete;
+            ui.VersionDelete = action == "vdel" ? arg.GetString(2, "") : null;
             switch (action)
             {
                 case "close": CloseMain(player); return;
@@ -7733,7 +8034,16 @@ namespace Oxide.Plugins
                     ui.ConfirmDelete = false;
                     ui.PhaseDelete = 0;
                     break;
-                case "more": ui.More = !ui.More; ui.PhaseDelete = 0; break;
+                case "more": ui.More = !ui.More; ui.Versions = false; ui.PhaseDelete = 0; break;
+                case "versions": ui.Versions = !ui.More || !ui.Versions; ui.More = true; break;
+                case "vmain": MakeMain(player, FindBase(player, arg.GetString(2, ""))); break;
+                case "vdelyes":
+                    if (asked == null || asked != arg.GetString(2, "")) break;
+                    var rest = b == null ? null : FamilyOf(HeadsOf(BasesOf(player)), b).FirstOrDefault(x => x.Name != asked);
+                    Delete(player, asked);
+                    if (ui.Base == asked) ui.Base = rest?.Name;       // the page stays at this building
+                    OpenMain(player, null);
+                    return;
                 case "filter": ui.Filter = arg.GetString(2, "all"); break;
                 case "sort": ui.Sort = (ui.Sort + 1) % Sorts.Length; break;
                 case "search":
@@ -9867,6 +10177,13 @@ namespace Oxide.Plugins
             state.PhaseDelete = 1;
             bases("bases-phase");
             state.PhaseDelete = 0;
+            var twin = Clone(big);
+            twin.Name = "whole-build";
+            sample.Add(twin);
+            state.Versions = true;
+            bases("bases-versions");
+            state.Versions = false;
+            sample.Remove(twin);
             big.Before = new BaseSave();
             bases("bases-edit");
             state.PhaseDelete = 3;
@@ -11097,7 +11414,159 @@ namespace Oxide.Plugins
             Puts("phasetest: " + (problems.Count == 0 ? "PASS" : "FAIL\n  " + string.Join("\n  ", problems.ToArray())));
         }
 
-        // RCON: change a saved base and keep or discard it, name and photo along with it, and power for what is loaded
+        // a made-up building of about this many parts in the frame of its first foundation, turned and moved
+        private static BaseSave MadeUp(string name, int parts, int seed, float yaw = 0f, float x = 0f, float z = 0f)
+        {
+            var b = new BaseSave { Name = name, Finished = true };
+            var dice = new System.Random(seed);
+            float sin = Mathf.Sin(yaw * Mathf.Deg2Rad), cos = Mathf.Cos(yaw * Mathf.Deg2Rad);
+            Action<string, float, float, float, float> add = (prefab, px, py, pz, turn) =>
+            {
+                b.Ents.Add(new Ent { Id = b.NextId, Prefab = prefab, X = x + px * cos + pz * sin, Y = py, Z = z - px * sin + pz * cos, RY = Mathf.Repeat(turn + yaw, 360f) });
+                b.Events.Add(new Ev { E = b.NextId++, T = 0, G = 2 });
+            };
+            add("cupboard", 1f, 0.1f, 0.7f, 90f);
+            for (int i = 0; b.NextId < parts; i++)
+            {
+                int wide = 5 + seed % 5;
+                float px = i % wide * 3f, pz = i / wide % 8 * 3f, py = i / (wide * 8) * 3f;
+                add(i < wide * 8 ? "foundation" : dice.Next(3) > 0 ? "floor" : "floor.frame", px, py, pz, 0f);
+                for (int side = 0; side < 4; side++) if (dice.Next(3) > 0) add(dice.Next(4) == 0 ? "doorway" : "wall", px + (side == 0 ? 1.5f : side == 2 ? -1.5f : 0f), py, pz + (side == 1 ? 1.5f : side == 3 ? -1.5f : 0f), side * 90f);
+                if (dice.Next(3) == 0) add("box" + dice.Next(5), px + (float)dice.NextDouble(), py + 0.1f, pz + (float)dice.NextDouble(), dice.Next(360));
+            }
+            b.Phases.Add(new Phase { End = b.Events.Count, Blocks = b.NextId, Saved = "2026-01-01 10:00" });
+            return b;
+        }
+
+        // RCON: the saves of one building are one entry in the list, a finished base that is changed stays as it was
+        [ConsoleCommand("base.versiontest")]
+        private void CcVersionTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null || _testing) return;
+            _testing = true;
+            ClearTest();
+            var problems = new List<string>();
+            Action<bool, string> check = (ok, text) => { if (!ok) problems.Add(text); };
+            var at = new Vector3(0f, 700f, 700f);
+            BasePlayer bot = null;
+            string times = "";
+            try
+            {
+                // the last parts removed, as many new ones somewhere else
+                Func<BaseSave, float, BaseSave> changed = (b, share) =>
+                {
+                    int n = (int)(b.Ents.Count * share);
+                    for (int i = 0; i < n; i++)
+                    {
+                        b.Events.Add(new Ev { E = b.Ents[b.Ents.Count - 1 - i * 2].Id, T = 2 });
+                        b.Ents.Add(new Ent { Id = b.NextId, Prefab = "wall", X = 200f + i * 3f });
+                        b.Events.Add(new Ev { E = b.NextId++, T = 0 });
+                    }
+                    b.Phases[0].End = b.Events.Count;
+                    return b;
+                };
+                Func<BaseSave, string, BaseSave> saved = (b, when) => { b.Phases[0].Saved = when; return b; };
+                Func<List<BaseSave>, string> entries = x => { var heads = HeadsOf(x); return string.Join(" ", x.Select(b => b.Name + ">" + heads[b].Name).ToArray()); };
+
+                var list = new List<BaseSave> { MadeUp("schnee", 400, 1), MadeUp("whole-build", 400, 1, 90f, 5f, 3f), MadeUp("autosave-build_schnee", 390, 1, 33f, -7.3f, 2.1f), changed(MadeUp("build6", 400, 1, 210f, 1.7f, 9f), 0.25f),
+                    MadeUp("wueste", 400, 2), MadeUp("schnee2", 400, 1), MadeUp("build7", 400, 3), changed(MadeUp("build8", 400, 1, 12f), 0.45f), new BaseSave { Name = "empty" }, new BaseSave { Name = "build9" } };
+                string got = entries(list);
+                check(got == "schnee>schnee whole-build>schnee autosave-build_schnee>schnee build6>schnee wueste>wueste schnee2>schnee2 build7>build7 build8>build8 empty>empty build9>build9", "wrong entries: " + got);
+                check(FamilyOf(HeadsOf(list), list[3]).Count == 4 && FamilyOf(HeadsOf(list), list[3])[0] == list[0], "the versions of a base are not found from one of them");
+                list = new List<BaseSave> { saved(MadeUp("build1", 100, 4), "2026-01-01 10:00"), saved(MadeUp("autosave", 100, 4, 45f), "2026-01-03 10:00"), saved(MadeUp("found-build-2", 100, 4, 80f), "2026-01-02 10:00") };
+                check(entries(list) == "build1>autosave autosave>autosave found-build-2>autosave", "without a name from the player: " + entries(list));
+                foreach (var ev in list[1].Events.ToList()) list[1].Events.Add(new Ev { E = ev.E, T = 2 });
+                check(entries(list) == "build1>found-build-2 autosave>autosave found-build-2>found-build-2", "a changed save is not looked at again: " + entries(list));
+                check(IsAutoName("build12") && IsAutoName("before-load") && !IsAutoName("building") && !IsAutoName("build6b") && !IsAutoName("whole-build-mine"), "names of the server and of the player are mixed up");
+
+                // the same build again
+                var one = MadeUp("a", 300, 5);
+                var copy = MadeUp("b", 300, 5, 137f, 4.4f, -8.2f);
+                check(SameBuild(one, copy), "a turned copy is not the same build");
+                copy.Ents[9].Items = new List<Stored> { new Stored { N = "wood" } };
+                check(!SameBuild(one, copy), "other contents count as the same build");
+                copy.Ents[9].Items = null;
+                copy.Events[20].G = 3;
+                check(!SameBuild(one, copy), "another grade counts as the same build");
+                copy.Events[20].G = 2;
+                copy.Ents[copy.Ents.FindIndex(e => e.Prefab == "wall")].RY += 180f;
+                check(!SameBuild(one, copy), "a turned wall counts as the same build");
+
+                // 40 saves of 1000 parts, half of them named by the server
+                list = Enumerable.Range(0, 40).Select(i => MadeUp(i % 2 == 0 ? "base" + i : "build" + i, 1000, i / 4, i * 17f, i, -i)).ToList();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                int count = HeadsOf(list).Count(p => p.Key == p.Value);
+                double first = watch.Elapsed.TotalMilliseconds;
+                watch.Restart();
+                HeadsOf(list);
+                double again = watch.Elapsed.TotalMilliseconds;
+                changed(list[7], 0.02f);
+                changed(list[8], 0.02f);
+                watch.Restart();
+                HeadsOf(list);
+                double two = watch.Elapsed.TotalMilliseconds;
+                times = " 40 bases: at the start " + first.ToString("0.0") + " ms, list opened " + again.ToString("0.0") + " ms, after two changes " + two.ToString("0.0") + " ms";
+                check(count == 20, count + " entries for 40 saves instead of 20");
+                check(again < 10 && two < 40, "too slow");           // the first look is done when the plugin starts
+
+                // another version becomes the main one: names change, no save is lost
+                bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", at + Vector3.up * 5f) as BasePlayer;
+                bot.enableSaving = false;
+                bot.userID = TestId;
+                bot.UserIDString = TestId.ToString();
+                bot.Spawn();
+                BaseSave main = MadeUp("main", 100, 6), rework = MadeUp("build3", 100, 6, 20f), slot = MadeUp("autosave", 100, 6, 50f);
+                slot.Quick = true;
+                _bases[TestId] = list = new List<BaseSave> { main, rework, slot };
+                MakeMain(bot, rework);
+                check(rework.Name == "main" && main.Name == "earlier-build" && list.Count == 3, "make main: " + entries(list));
+                MakeMain(bot, slot);
+                check(slot.Name == "autosave" && list.Count == 4 && list[3].Name == "main" && rework.Name == "earlier-build-2" && HeadsOf(list).Values.Distinct().Count() == 1, "make main of an autosave: " + entries(list));
+
+                // a finished base that stands is built on: it stays, the new recording has all of it
+                _bases[TestId] = new List<BaseSave>();
+                _testPlot = new Vector4(at.x, at.y, at.z, 30f);
+                Func<float, BaseEntity, BaseEntity> put = (px, onto) =>
+                {
+                    var e = GameManager.server.CreateEntity("assets/prefabs/building core/foundation/foundation.prefab", at + new Vector3(px, 0f, 0f));
+                    e.OwnerID = TestId;
+                    ((StabilityEntity)e).grounded = true;
+                    e.Spawn();
+                    if (onto == null) ((DecayEntity)e).AttachToBuilding(BuildingManager.server.NewBuildingID()); else ((DecayEntity)e).AttachToBuilding((DecayEntity)onto);
+                    return e;
+                };
+                Func<BaseSave, int> standing = b => Replay(b, b.Events.Count).Count(p => p.Value.Built);
+                NewDraft(bot);
+                BaseEntity start = null;
+                for (int i = 0; i < 6; i++) { var e = put(i * 3f, start); start = start ?? e; TrackBuilt(bot, e); }
+                TrackBuilt(bot, put(-9f, null));      // stands apart
+                Rename(bot, SessionOf(bot).Base, "fertig");
+                check(SavePhase(bot, SessionOf(bot), "all", true, true) == Saved.Done, "the base is not saved");
+                var done = SessionOf(bot).Base;
+                ulong stamp = StampOf(done);
+                var more = put(18f, start);
+                Rework(bot, SessionOf(bot), more);
+                TrackBuilt(bot, more);
+                var draft = SessionOf(bot);
+                check(SavePhase(bot, draft, null, false, true) == Saved.Done && draft.Base != done && standing(draft.Base) == 8, "the changed base has " + standing(draft.Base) + " parts instead of 8");
+                check(StampOf(done) == stamp && done.Finished && standing(done) == 7, "the finished base was changed");
+                check(HeadsOf(BasesOf(bot))[draft.Base] == done && VersionText(bot, draft.Base) != "", "the changed base is not a version of the finished one");
+            }
+            catch (Exception e) { problems.Add(e.ToString()); }
+            finally
+            {
+                _testPlot = null;
+                _sessions.Remove(TestId);
+                _ui.Remove(TestId);
+                ClearTestParts();
+                if (bot != null && !bot.IsDestroyed) bot.Kill();
+                _bases.Remove(TestId);
+                SaveData();
+                _testing = false;
+            }
+            Puts("base.versiontest: " + (problems.Count == 0 ? "PASS" : "FAIL\n" + string.Join("\n", problems)) + times);
+        }
+
         // RCON: a new base is recorded while another one stands on the plot
         [ConsoleCommand("base.oldtest")]
         private void CcOldTest(ConsoleSystem.Arg arg)
@@ -11198,6 +11667,7 @@ namespace Oxide.Plugins
             Puts("base.oldtest: " + (problems.Count == 0 ? "PASS" : "FAIL\n" + string.Join("\n", problems)));
         }
 
+        // RCON: change a saved base and keep or discard it, name and photo along with it, and power for what is loaded
         [ConsoleCommand("base.edittest")]
         private void CcEditTest(ConsoleSystem.Arg arg)
         {
