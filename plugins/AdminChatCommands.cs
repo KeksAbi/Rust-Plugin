@@ -1859,7 +1859,63 @@ namespace Oxide.Plugins
             if (!InfiniteAmmo(player)) return;
             var item = player.GetActiveItem();
             var weapon = item != null ? item.GetHeldEntity() as BaseProjectile : null;
+            if (LauncherAmmo(player, weapon) == null) { RefillMagazine(weapon); return; }
+            // seen as empty for a moment, as after every real shot: client and server keep the same count
+            weapon.SetAmmoCount(0);
+            weapon.SendNetworkUpdateImmediate();
+            weapon.Invoke(() => RefillMagazine(weapon), RocketEvery / 2f);
+            HoldFire(player, weapon);
+        }
+
+        // ---------- rambo with a rocket launcher: a rocket every 0.2 s while the left mouse button is held ----------
+
+        private const float RocketEvery = 0.2f;
+        private readonly Dictionary<ulong, Timer> _holding = new Dictionary<ulong, Timer>();
+
+        // the rocket of /rambo real, hv or pyro if this is a rocket launcher, otherwise null
+        private ItemDefinition LauncherAmmo(BasePlayer player, BaseProjectile weapon)
+        {
+            string type, ammo;
+            if (player == null || !(weapon is BaseLauncher) || !_rambo.TryGetValue(player.userID, out type) || !RocketAmmo.TryGetValue(type, out ammo) || !ammo.StartsWith("ammo.rocket")) return null;
+            return weapon.GetItem()?.info.shortname.StartsWith("rocket.launcher") == true ? ItemManager.FindItemDefinition(ammo) : null;
+        }
+
+        private bool HoldsFire(BasePlayer player, BaseProjectile weapon) =>
+            player != null && weapon != null && player.serverInput.IsDown(BUTTON.FIRE_PRIMARY) && player.CanInteract() && player.GetHeldEntity() == weapon
+            && LauncherAmmo(player, weapon) != null && UiKit.PageOf(player) == null && !player.inventory.loot.IsLooting();
+
+        // The first rocket of a click is the client's own, the server adds the next ones. Only while the game would refuse
+        // the client's shot (attack cooldown) the first one comes from here too.
+        private void HoldFire(BasePlayer player, BaseProjectile weapon)
+        {
+            ulong id = player.userID;
+            if (_holding.ContainsKey(id)) return;
+            _holding[id] = timer.Every(RocketEvery, () =>
+            {
+                if (HoldsFire(player, weapon)) { LaunchHeld(player, weapon); return; }
+                _holding[id].Destroy();
+                _holding.Remove(id);
+            });
+        }
+
+        private void LaunchHeld(BasePlayer player, BaseProjectile weapon)
+        {
+            var direction = player.eyes.HeadForward();
+            RaycastHit hit;
+            float ahead = Physics.Raycast(player.eyes.position, direction, out hit, 1f, 1237003025) ? hit.distance - 0.1f : 1f;      // both as in SV_Launch of the game
+            var rocket = FireRocket(player, RocketPrefab(_rambo[player.userID]), direction, ahead);
+            if (rocket == null) return;
+            weapon.SignalBroadcast(BaseEntity.Signal.Attack, string.Empty);
+            weapon.StartAttackCooldown(weapon.ScaleRepeatDelay(weapon.repeatDelay));
+            Interface.CallHook("OnRocketLaunched", player, rocket);         // ours empties the magazine, others count the rockets
+        }
+
+        // the client must not reload while the server does it
+        private object OnWeaponReload(BaseProjectile weapon, BasePlayer player)
+        {
+            if (LauncherAmmo(player, weapon) == null) return null;
             RefillMagazine(weapon);
+            return false;
         }
 
         // C4, satchels, grenades: the stack never runs out (the item stays in hand) and the server cooldown is cleared,
@@ -1874,12 +1930,12 @@ namespace Oxide.Plugins
         }
 
         // spawned like the launcher does it: creator set, speed from the rocket itself (HV flies faster)
-        private static void FireRocket(BasePlayer player, string prefab, Vector3 direction)
+        private static BaseEntity FireRocket(BasePlayer player, string prefab, Vector3 direction, float ahead = 1.5f)
         {
-            if (prefab == null || player == null || player.IsDead()) return;
-            Vector3 start = player.eyes.position + direction * 1.5f;
+            if (prefab == null || player == null || player.IsDead()) return null;
+            Vector3 start = player.eyes.position + direction * ahead;
             var rocket = GameManager.server.CreateEntity(prefab, start, Quaternion.LookRotation(direction), true);
-            if (rocket == null) return;
+            if (rocket == null) return null;
             rocket.creatorEntity = player;
             var explosive = rocket as TimedExplosive;
             if (explosive != null) explosive.SetCreator(player);
@@ -1887,6 +1943,7 @@ namespace Oxide.Plugins
             if (flight != null) flight.InitializeVelocity(direction * flight.speed);
             else rocket.SetVelocity(direction * GrenadeSpeed);
             rocket.Spawn();
+            return rocket;
         }
 
         // follows the bullet's flight (with its drop) and puts a C4 where it lands; freq > 0 = RF C4
@@ -1976,8 +2033,9 @@ namespace Oxide.Plugins
             System.Action finish = () =>
             {
                 _rambo.Remove(id);
+                bot.inventory.Strip();
                 foreach (var e in made) if (e != null && !e.IsDestroyed) e.Kill();
-                Puts("rambo.test: " + (problems.Count == 0 ? "PASS, C4 and RF C4 stick, explode and credit the shooter" : "FAIL " + string.Join("; ", problems)));
+                Puts("rambo.test: " + (problems.Count == 0 ? "PASS, C4 and RF C4 stick, explode and credit the shooter, a held launcher fires every 0.2 s" : "FAIL " + string.Join("; ", problems)));
             };
             var side = new Vector3(-8f, 0f, 0f);
             var normal = shoot("c4", walls[0].transform.position + side, walls[0].transform.position + Vector3.up * 1.5f);
@@ -2013,9 +2071,67 @@ namespace Oxide.Plugins
                 {
                     if (!rf.IsDestroyed) problems.Add("the RF C4 ignored its frequency");
                     if (walls[1].health >= full || walls[1].lastAttacker != bot) problems.Add("wall 2: " + walls[1].health + " of " + full + ", attacker " + walls[1].lastAttacker);
-                    finish();
+                    LauncherTest(bot, problems, finish);
                 });
             });
+        }
+
+        // a held button without a real client: 1.1 s with each rocket type, then a click whose first rocket is the client's
+        private void LauncherTest(BasePlayer bot, List<string> problems, System.Action done)
+        {
+            ulong id = bot.userID;
+            _rambo[id] = "real";
+            var item = ItemManager.CreateByName("rocket.launcher");
+            item.MoveToContainer(bot.inventory.containerBelt);
+            bot.UpdateActiveItem(item.uid);
+            var weapon = bot.GetHeldEntity() as BaseLauncher;
+            if (weapon == null) { problems.Add("no launcher in hand"); done(); return; }
+            var types = new Queue<string>(new[] { "real", "hv", "pyro" });
+            System.Action<bool> press = on =>
+            {
+                bot.serverInput.current.buttons = on ? (int)BUTTON.FIRE_PRIMARY : 0;
+                OnPlayerInput(bot, bot.serverInput);
+            };
+            System.Action next = null;
+            next = () =>
+            {
+                bool click = types.Count == 0;
+                string type = click ? "real" : types.Dequeue();
+                _rambo[id] = type;
+                RefillMagazine(weapon);
+                bool cooling = type == "pyro";          // clicked again right after hv: the game refuses the client's shot, so the server's comes at once
+                if (!cooling) weapon.ResetAttackCooldown();
+                var shots = new List<float>();
+                var seen = new HashSet<ulong>();
+                int last = weapon.primaryMagazine.contents, changes = 0;
+                float start = Time.time;
+                press(true);
+                if (click) { weapon.StartAttackCooldown(1f); OnRocketLaunched(bot, null); press(true); }       // what the client's shot does
+                Timer look = null;
+                look = timer.Every(0.02f, () =>
+                {
+                    float now = Time.time - start;
+                    if (weapon.primaryMagazine.contents != last) { last = weapon.primaryMagazine.contents; changes++; }
+                    foreach (var rocket in BaseNetworkable.serverEntities.OfType<TimedExplosive>().Where(x => x.creatorEntity == bot && !x.IsDestroyed).ToList())     // no collider to search for
+                    {
+                        if (seen.Add(rocket.net.ID.Value)) { shots.Add(now); if (rocket.PrefabName != RocketPrefab(type)) problems.Add(type + ": fires " + rocket.ShortPrefabName); }
+                        if (now > 1.5f) rocket.Kill();
+                    }
+                    if (now > 1.1f && bot.serverInput.IsDown(BUTTON.FIRE_PRIMARY)) press(false);
+                    if (now < 1.8f) return;
+                    look.Destroy();
+                    string times = string.Join(" ", shots.Select(x => x.ToString("0.00")));
+                    int magazine = 2 * (shots.Count + (click ? 1 : 0));
+                    Puts("rambo.test launcher " + type + (click ? " after a click" : "") + ": rockets at " + times + ", magazine changed " + changes + " times, repeat delay " + weapon.repeatDelay);
+                    if (shots.Count < 4 || shots.Count > 6 || shots[0] < 0.15f != cooling || shots.Last() > 1.2f) problems.Add(type + ": rockets at " + times);
+                    for (int i = 1; i < shots.Count; i++) if (shots[i] - shots[i - 1] < 0.1f || shots[i] - shots[i - 1] > 0.3f) problems.Add(type + ": uneven, " + times);
+                    if (Mathf.Abs(changes - magazine) > (click ? 1 : 0) || weapon.primaryMagazine.contents != 1) problems.Add(type + ": magazine changed " + changes + " times, now " + weapon.primaryMagazine.contents);
+                    if (_holding.ContainsKey(id)) problems.Add(type + ": still firing after the release");
+                    if (OnWeaponReload(weapon, bot) == null) problems.Add(type + ": the client may reload");
+                    if (click) done(); else next();
+                });
+            };
+            next();
         }
 
         private void OnActiveItemChanged(BasePlayer player, Item oldItem, Item newItem)
@@ -2025,9 +2141,10 @@ namespace Oxide.Plugins
             RefillMagazine(newItem.GetHeldEntity() as BaseProjectile);
         }
 
-        private static void RefillMagazine(BaseProjectile weapon)
+        private void RefillMagazine(BaseProjectile weapon)
         {
             if (weapon == null || weapon.primaryMagazine == null) return;
+            weapon.primaryMagazine.ammoType = LauncherAmmo(weapon.GetOwnerPlayer(), weapon) ?? weapon.primaryMagazine.ammoType;     // the client's own shot is the chosen rocket too
             weapon.primaryMagazine.contents = weapon.primaryMagazine.capacity;
             weapon.SendNetworkUpdateImmediate();
         }
@@ -2099,6 +2216,15 @@ namespace Oxide.Plugins
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
             if (input == null) return;
+            if (input.IsDown(BUTTON.FIRE_PRIMARY) && _rambo.ContainsKey(player.userID) && !_holding.ContainsKey(player.userID))
+            {
+                var launcher = player.GetHeldEntity() as BaseProjectile;
+                if (HoldsFire(player, launcher))
+                {
+                    HoldFire(player, launcher);
+                    if (launcher.HasAttackCooldown()) LaunchHeld(player, launcher);
+                }
+            }
             bool down = input.IsDown(BUTTON.DUCK) && input.WasJustPressed(BUTTON.FIRE_SECONDARY);      // alone it opens the wheel of the game
             if (down || input.IsDown(BUTTON.FIRE_PRIMARY))
             {
