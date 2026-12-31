@@ -110,7 +110,8 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
   simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
   cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends.
   With `real`, `hv` or `pyro` and a rocket launcher in hand, holding the left mouse button fires one of these rockets every 0.2 s; the magazine goes 1, 0, 1 with every rocket and reloading is blocked
-- `/admin` switches your own admin rights off and on again (you stay on the list), `/admin list`,
+- `/admin` switches noclip, god mode, admin view and buffs off and on again, to play normally for a while. Commands and menu pages for
+  admins ask the server's list and keep working; `/rambo` and the `/loadout` lock need it on, `/loadout`, `/summon` and `/mlrs` only in a match or raid. `/admin list`,
   `/admin give <player | profile link | SteamID64>`, `/admin remove <name | SteamID64>`. Only the owners from `users.cfg` give and take,
   not those who got admin from somebody. RCON `admin.test`. Also `/giveadmin`, `/adminlist`
 - `/showtc` (BaseManager, on/off): a real see-through sphere around the building blocked zone of every tool cupboard within

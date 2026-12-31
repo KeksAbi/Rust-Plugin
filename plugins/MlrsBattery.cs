@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Oxide.Core.Plugins;
 using UnityEngine;
 
 namespace Oxide.Plugins
@@ -10,6 +11,8 @@ namespace Oxide.Plugins
     [Description("/mlrs: a row of synced MLRS trucks. Rockets and target are copied to every truck, firing runs truck after truck, all at once or in groups")]
     public class MlrsBattery : RustPlugin
     {
+        [PluginReference] private Plugin Lobby;
+
         private const int DefaultCount = 10;
         private const int MaxCount = 50;
         private const float Spacing = 6f;           // metres between trucks, side by side
@@ -98,10 +101,16 @@ namespace Oxide.Plugins
 
         // ---------- command ----------
 
+        // an admin of the server by its list, also with /admin switched off
+        private static bool Listed(BasePlayer player) => ServerUsers.Is(player.userID, ServerUsers.UserGroup.Owner) || ServerUsers.Is(player.userID, ServerUsers.UserGroup.Moderator);
+
+        // this gives power: with /admin switched off not in a match or raid
+        private bool MayUse(BasePlayer player) => Listed(player) && (player.IsAdmin || Lobby?.Call("InFight", player) is false);
+
         [ChatCommand("mlrs")]
         private void CmdMlrs(BasePlayer player, string command, string[] args)
         {
-            if (!player.IsAdmin) { SendReply(player, "Admins only."); return; }
+            if (!MayUse(player)) { SendReply(player, Listed(player) ? "Not in a match while /admin is off." : "Admins only."); return; }
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             switch (sub)
             {

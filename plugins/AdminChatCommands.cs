@@ -252,7 +252,15 @@ namespace Oxide.Plugins
         {
             if (player == null) return false;
             if (player.IsAdmin) return true;
-            SendReply(player, "Admins only.");
+            SendReply(player, Listed(player.userID) ? "This needs /admin on." : "Admins only.");
+            return false;
+        }
+
+        // for commands that give no power in a fight: the server's list counts, not the /admin switch
+        private bool IsServerAdmin(BasePlayer player)
+        {
+            if (player != null && Listed(player.userID)) return true;
+            if (player != null) SendReply(player, "Admins only.");
             return false;
         }
 
@@ -291,7 +299,7 @@ namespace Oxide.Plugins
         }
 
         // rights on the server's own list, also while the switch in the lobby is off
-        private static bool HasRights(BasePlayer player) => player.IsAdmin || Listed(player.userID);
+        private static bool HasRights(BasePlayer player) => Listed(player.userID);
 
         private readonly Dictionary<ulong, string> _helpOpen = new Dictionary<ulong, string>();      // the group that is folded out
 
@@ -318,7 +326,7 @@ namespace Oxide.Plugins
         private static void DrawHelp(UiKit.Ui ui, string open, bool rights, bool adminOn)
         {
             const float head = 48f, gap = 6f, row = 28f, w = 930f, view = 432f;
-            ui.Header("Commands", "Type them in the chat. Click a group to open it." + (rights && !adminOn ? " Admin commands need the Admin button on the Play page." : ""));
+            ui.Header("Commands", "Type them in the chat. Click a group to open it." + (rights && !adminOn ? " Noclip, god mode and buffs need /admin on." : ""));
             var groups = HelpFor(rights);
             int at = groups.FindIndex(g => g.Key == open);
             float body = at < 0 ? 0f : groups[at].Rows.Length * row + 14f, content = groups.Count * (head + gap) - gap + body;
@@ -444,9 +452,9 @@ namespace Oxide.Plugins
                 new[] { "/skip", "owner: start the raid now" },
                 new[] { "/raid end", "owner: end the raid" },
             } },
-            new HelpGroup { Key = "admin", Icon = "crown", Title = "Admin tools", Where = "admin switched on", Admin = true, Rows = new[]
+            new HelpGroup { Key = "admin", Icon = "crown", Title = "Admin tools", Where = "admins", Admin = true, Rows = new[]
             {
-                new[] { "/admin [on | off]", "your own admin rights off and on again" },
+                new[] { "/admin [on | off]", "noclip, god mode and buffs off and on, commands always work" },
                 new[] { "/creative", "your building rights on or off, off = play legit" },
                 new[] { "Map marker", "teleports you there" },
                 new[] { "/rambo [real | hv | pyro | off]", "every shot a rocket, endless explosives; also he, smoke, 40mm" },
@@ -458,12 +466,12 @@ namespace Oxide.Plugins
                 new[] { "/mlrs spawn [number]", "MLRS trucks side by side" },
                 new[] { "/mlrs load | pos | start | stop", "rockets, target, fire; /mlrs shows all" },
             } },
-            new HelpGroup { Key = "nature", Icon = "leaf", Title = "Nature", Where = "admin switched on", Admin = true, Rows = new[]
+            new HelpGroup { Key = "nature", Icon = "leaf", Title = "Nature", Where = "admins", Admin = true, Rows = new[]
             {
                 new[] { "/lorax what [1-500]", "nodes, trees, farm, animals or all grow faster" },
                 new[] { "/lorax off | status | list", "normal, values, spawn groups" },
             } },
-            new HelpGroup { Key = "server", Icon = "wrench", Title = "Server", Where = "admin switched on", Admin = true, Rows = new[]
+            new HelpGroup { Key = "server", Icon = "wrench", Title = "Server", Where = "admins", Admin = true, Rows = new[]
             {
                 new[] { "/time hh:mm", "time of day" },
                 new[] { "/save", "save the server now" },
@@ -477,7 +485,7 @@ namespace Oxide.Plugins
         [ChatCommand("creative")]
         private void CmdCreative(BasePlayer player, string command, string[] args)
         {
-            if (!IsAllowed(player)) return;
+            if (!IsServerAdmin(player)) return;
             ulong id = player.userID;
             bool nowLegit = _legitPlayers.Add(id);
             if (!nowLegit) _legitPlayers.Remove(id);
@@ -487,7 +495,7 @@ namespace Oxide.Plugins
             SkyControl?.Call("ApplySky", player);
             SendReply(player, nowLegit
                 ? "Legit mode: creative and admin buffs OFF. Turn off noclip with /noclip first if needed."
-                : "Creative mode: admin buffs ON.");
+                : player.IsAdmin ? "Creative mode: admin buffs ON." : "Creative mode: admin buffs are back with /admin on.");
         }
 
         // like noclip a setting of the client: the server asks the player's game to change it
@@ -550,7 +558,7 @@ namespace Oxide.Plugins
         [ChatCommand("time")]
         private void CmdTime(BasePlayer player, string command, string[] args)
         {
-            if (!IsAllowed(player)) return;
+            if (!IsServerAdmin(player)) return;
             // accepts 10, 1:00, 01:00, 24:00 (= midnight)
             var match = args.Length == 1 ? System.Text.RegularExpressions.Regex.Match(args[0], @"^(\d{1,2})(?::(\d{2}))?$") : System.Text.RegularExpressions.Match.Empty;
             int hours = match.Success ? int.Parse(match.Groups[1].Value) : -1;
@@ -568,7 +576,7 @@ namespace Oxide.Plugins
         [ChatCommand("save")]
         private void CmdSave(BasePlayer player, string command, string[] args)
         {
-            if (!IsAllowed(player)) return;
+            if (!IsServerAdmin(player)) return;
             ConsoleSystem.Run(ConsoleSystem.Option.Server, "server.save");
             SendReply(player, "Server saved.");
             Puts(string.Format("{0} saved the server", player.displayName));
@@ -1142,7 +1150,7 @@ namespace Oxide.Plugins
                 bool on = word == "" ? !player.IsAdmin : word == "on";
                 if (!on && player.IsAdmin && player.IsFlying) { SendReply(player, "Turn noclip off first."); return; }
                 SwitchAdmin(player, on);
-                SendReply(player, on ? "Admin is on." : "Admin is off: you are a normal player. /admin switches it on again.");
+                SendReply(player, on ? "Admin is on." : "Admin is off: no noclip, god mode, admin view or buffs. Your commands keep working, /admin switches it on again.");
                 return;
             }
             if (word == "list") { AdminList(player); return; }
@@ -1158,7 +1166,7 @@ namespace Oxide.Plugins
             }
             var admins = FindAdmins(who);
             if (admins.Count != 1) { SendReply(player, admins.Count == 0 ? "No admin named '" + who + "'. /admin list shows them." : "Several admins match, use the SteamID64 from /admin list."); return; }
-            if (admins[0] == player.userID) { SendReply(player, "You stay an owner, or nobody could give it back. /admin off makes you a normal player."); return; }
+            if (admins[0] == player.userID) { SendReply(player, "You stay an owner, or nobody could give it back. /admin off lets you play like a normal player."); return; }
             if (IsHead(admins[0])) { SendReply(player, "That is an owner of the server: only the users.cfg changes that."); return; }
             RemoveAdmin(admins[0]);
             SendReply(player, "Admin removed: " + admins[0]);
@@ -1176,13 +1184,20 @@ namespace Oxide.Plugins
 
         private void SwitchAdmin(BasePlayer player, bool on)
         {
-            if (!on) _godPlayers.Remove(player.userID);
+            if (!on) DropPowers(player.userID);
             var connection = player.net?.connection;
             if (connection != null) connection.authLevel = !on ? 0u : ServerUsers.Is(player.userID, ServerUsers.UserGroup.Owner) ? 2u : 1u;
             player.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, on);
             player.SendNetworkUpdateImmediate();
             if (Lobby != null) Lobby.Call("SetAdmin", player, on);       // and what goes with it in the lobby
             else if (on) ApplyMode(player);
+        }
+
+        // also called by the Lobby plugin, whose menu has the same switch
+        private void DropPowers(ulong id)
+        {
+            _godPlayers.Remove(id);
+            _rambo.Remove(id);
         }
 
         private void RemoveAdmin(ulong id)
@@ -1205,6 +1220,7 @@ namespace Oxide.Plugins
             if (arg.Connection != null) return;
             const ulong a = 76561190000000001UL, b = 76561190000000002UL;
             var problems = new List<string>();
+            BasePlayer bot = null;
             try
             {
                 ServerUsers.Set(a, ServerUsers.UserGroup.Owner, "TestOwner", "owner", -1L);
@@ -1212,8 +1228,41 @@ namespace Oxide.Plugins
                 if (!IsHead(a) || IsHead(b)) problems.Add("the wrong one may give admin");
                 if (!Listed(b) || Listed(b + 1) || IsHead(b + 1)) problems.Add("the wrong one is listed");
                 if (FindAdmins("testgiv").Count != 1 || FindAdmins("testgiv")[0] != b || FindAdmins(a.ToString()).Count != 1) problems.Add("an admin is not found");
+
+                bot = (BasePlayer)GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", Vector3.up * 500f);
+                bot.enableSaving = false;
+                bot.userID = b;
+                bot.UserIDString = b.ToString();
+                bot.displayName = "Admin test";
+                bot.Spawn();
+                var none = new string[0];
+                // command: a command for admins works; power: noclip, god mode and rambo do
+                System.Action<string, bool, bool> want = (who, command, power) =>
+                {
+                    CmdGod(bot, "god", none);
+                    CmdRambo(bot, "rambo", none);
+                    if (IsServerAdmin(bot) != command) problems.Add(who + (command ? " may use no command" : " may use a command"));
+                    foreach (var p in new[] { "Loadout", "Summon", "MlrsBattery" })
+                        if (plugins.Find(p) != null && !(plugins.Find(p).Call("MayUse", bot) is bool ok && ok == command)) problems.Add(who + ": wrong answer of " + p);
+                    if (HasBuffs(bot) != power || IsBuffAllowed(bot) != power || _godPlayers.Contains(bot.userID) != power || _rambo.ContainsKey(bot.userID) != power) problems.Add(who + (power ? " has no powers" : " has powers"));
+                };
+                SwitchAdmin(bot, true);
+                want("an admin", true, true);
+                Call("DropPowers", (ulong)bot.userID);       // as the Lobby calls it
+                if (_godPlayers.Contains(b) || _rambo.ContainsKey(b)) problems.Add("the switch of the Lobby leaves god mode or rambo on");
+                CmdRambo(bot, "rambo", none);
+                SwitchAdmin(bot, false);
+                if (_godPlayers.Contains(b) || _rambo.ContainsKey(b)) problems.Add("god mode or rambo stays on");
+                want("a switched-off admin", true, false);
+                ServerUsers.Remove(b);
+                want("a removed admin", false, false);
+                bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);      // the list counts, not a flag that is left over
+                if (IsServerAdmin(bot) || new[] { "Loadout", "Summon", "MlrsBattery" }.Any(p => plugins.Find(p)?.Call("MayUse", bot) is true)) problems.Add("a removed admin keeps commands");
+                bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, false);
+                bot.userID = b + 1;
+                want("a normal player", false, false);
             }
-            finally { ServerUsers.Remove(a); ServerUsers.Remove(b); }
+            finally { ServerUsers.Remove(a); ServerUsers.Remove(b); DropPowers(b); DropPowers(b + 1); if (bot != null && !bot.IsDestroyed) bot.Kill(); }
             if (Listed(a) || Listed(b)) problems.Add("the test admins stay");
             Puts("admin.test: " + (problems.Count == 0 ? "PASS, " + ServerUsers.GetAll(ServerUsers.UserGroup.Owner).Count() + " admin(s)" : "FAIL " + string.Join("; ", problems.ToArray())));
         }
@@ -1297,7 +1346,7 @@ namespace Oxide.Plugins
         [ChatCommand("adminlist")]
         private void CmdAdminList(BasePlayer player, string command, string[] args)
         {
-            if (IsAllowed(player)) AdminList(player);
+            if (IsServerAdmin(player)) AdminList(player);
         }
 
         private void AdminList(BasePlayer player)
@@ -3335,7 +3384,7 @@ namespace Oxide.Plugins
         private void DrawStrips(UiKit.Ui ui, BasePlayer player, BuildState state)
         {
             // everybody has a time of his own with SkyControl, without it only admins set the one of the server
-            bool sky = SkyControl != null, time = sky || player.IsAdmin;
+            bool sky = SkyControl != null, time = sky || Listed(player.userID);
             float row = Mathf.Min((UiKit.BoardPage - (time ? 4 * 40f - 8f : 3 * 40f - 8f)) / (time ? 13f : 12f), 39f), y = 0f;
             var bases = BaseManager?.Call("MenuState", player) as bool[] ?? new bool[2];
             System.Func<bool, string> sw = on => on ? "on" : "off";
