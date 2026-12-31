@@ -303,7 +303,12 @@ Saving by hand:
    Console `base.contenttest` checks this.
 
 Save window (Builds → Save build): title, tags, description, over an old one or as a new one, and published or not. Published bases
-and modules are in the base browser (`/base browser`) for everybody on this server, filtered by kind and tag; a copy leaves out skins and DLC parts that you do not own. RCON `base.browsertest`.
+and modules are in the base browser (`/base browser`) for everybody on this server; a copy leaves out skins and DLC parts that you do not own. RCON `base.browsertest`.
+- **Tags**: up to 8 in the save window, typed or clicked. `2x`, `3x`, `5x` and `10x` say for which gather rate a base is meant.
+- **Rating**: click a card in the browser for its details and give 1 to 10 stars. One vote per player, a new one replaces the old one, nobody rates his own work.
+  Votes are in `data/BaseManager_votes.json` on this server only and never go to GitHub. They follow a new name, stay while something is overwritten or not published, and go when it is deleted.
+- **Filter and sort**: bases or modules, several tags at once (all have to fit), words, average rating (5+ to 9+), most loaded or best rated first.
+  Best rated counts five extra votes in the middle (5.5), so a single 10 does not beat many 9s; what nobody rated comes last.
 
 On your own island a base from the menu is loaded at once, in place of what stands there; that is saved before. Loaded parts
 stand until somebody takes the base apart. RCON `base.stabilitytest`.
