@@ -17,13 +17,14 @@ namespace Oxide.Plugins
         // What players read after an update, one line each. It stands here and not in a text file, so it arrives with the plugins (/ver update).
         private static readonly string[] News =
         {
+            "Symmetry: copies follow the rules of the game, one that would stick in another part or stand too close is left out",
+            "Mortar: get on one and you see where the shell lands, /mortar switches it",
+            "Autofill: boxes and lockers you place are filled, /autofill",
             "Phases: back to the end of the last phase, and for every gone part you choose mistake or wanted",
             "Bases and modules you save go to GitHub by themselves and come from there every 10 minutes (only who may /ver update, /ver auto switches it)",
             "/admin only turns noclip, god mode and buffs off, admin commands keep working",
             "Rambo: hold the button with a rocket launcher, a rocket every 0.2 s",
-            "Hammer: left click upgrades to your building grade, off in the menu under Building grade",
-            "Modules can be published and found in the module browser",
-            "Grade with the arrow keys instead of F: copy the two binds in the menu under Building grade"
+            "Hammer: left click upgrades to your building grade, off in the menu under Building grade"
         };
 
         private class Data

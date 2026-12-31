@@ -195,7 +195,7 @@ namespace Oxide.Plugins
         {
             Action plugins = () => Run(new[] { "update" }, by, say, true);
             if (_busy) { say("Already working on it, a moment ..."); return; }
-            if (Sync == null) { if (push) say("Sync.cs is missing on this server, /ver update brings it."); else plugins(); return; }
+            if (Sync == null || _fake != null) { if (push) say("Sync.cs is missing on this server, /ver update brings it."); else plugins(); return; }
             Action<bool> done = ok =>
             {
                 _busy = false;

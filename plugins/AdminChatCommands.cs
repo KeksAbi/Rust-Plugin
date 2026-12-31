@@ -5781,6 +5781,11 @@ namespace Oxide.Plugins
         {
             Vector3 copyCenter = SlotOf(source, center, move);
             if (SlotTaken(copyCenter, reserved) || Foreign(ownerId, copyCenter)) return null;
+            if (Refused(source, PlaceOf(source, center, move), TurnOf(source, move)))
+            {
+                TellRefused(BasePlayer.FindByID(ownerId));
+                return null;
+            }
 
             var copy = GameManager.server.CreateEntity(source.PrefabName, PlaceOf(source, center, move), TurnOf(source, move), true) as BuildingBlock;
             if (copy == null) return null;
@@ -6005,6 +6010,24 @@ namespace Oxide.Plugins
             var modes = new Dictionary<string, string> { { "rhombus", "101 102 104 2" }, { "square", "101 102 104 2 4" }, { "triangle", "101 3" } };
             try
             {
+                // a real base with neighbours on all sides, two floors: nothing the game allows by hand is left out
+                var heart = make(FoundationPrefab, at, 0f);
+                var base4 = new BuildState { AutoLock = false, AutoPower = false, HasCenter = true, Center = at, Enabled = true };
+                base4.Orders.Add(4);
+                foreach (var part in new[]
+                {
+                    new { Path = FoundationPrefab, At = new Vector3(3f, 0f, 0f), Yaw = 0f }, new { Path = FoundationPrefab, At = new Vector3(3f, 0f, 3f), Yaw = 0f }, new { Path = WallPrefab, At = new Vector3(4.5f, 0f, 0f), Yaw = 0f },
+                    new { Path = core + "wall.doorway/wall.doorway.prefab", At = new Vector3(1.5f, 0f, 0f), Yaw = 0f }, new { Path = WallPrefab, At = new Vector3(4.5f, 0f, 3f), Yaw = 0f }, new { Path = WallPrefab, At = new Vector3(3f, 0f, 4.5f), Yaw = 270f },
+                    new { Path = core + "floor/floor.prefab", At = new Vector3(3f, 3f, 0f), Yaw = 0f }, new { Path = core + "floor/floor.prefab", At = new Vector3(3f, 3f, 3f), Yaw = 0f }, new { Path = WallPrefab, At = new Vector3(4.5f, 3f, 0f), Yaw = 0f },
+                    new { Path = core + "roof/roof.prefab", At = new Vector3(3f, 3f, 3f), Yaw = 0f }, new { Path = PartPrefab("box.wooden.large"), At = new Vector3(3f, 0.1f, 0f), Yaw = 0f }
+                })
+                {
+                    int before = all().Count;
+                    Copy(make(part.Path, at + part.At, part.Yaw), base4);
+                    if (all().Count != before + 4) problems.Add("base 4-WAY: " + (all().Count - before) + " of 4 " + part.Path.Substring(part.Path.LastIndexOf('/') + 1) + " at " + part.At);
+                }
+                foreach (var e in all()) e.Kill();
+
                 foreach (var shape in modes)
                 {
                     var middle = new List<BaseEntity>();
@@ -6049,6 +6072,18 @@ namespace Oxide.Plugins
                             source.Kill();
                         }
 
+                        // across a mirror axis but not symmetric to it: the copy would stick in the original
+                        if (mode == MirrorA || mode == Quad)
+                            foreach (var path in new[] { core + "foundation.triangle/foundation.triangle.prefab", FoundationPrefab })
+                            {
+                                var source = make(path, state.Center + along * 9f + across * 1f, turned + 20f);
+                                Physics.SyncTransforms();
+                                Copy(source, state);
+                                int copies = all().Count(e => e != source && e.prefabID == source.prefabID && !middle.Contains(e));
+                                if (copies != (mode == Quad ? 1 : 0)) problems.Add(shape.Key + " " + ModeName(mode) + ": " + source.ShortPrefabName + " in its own copy, " + copies + " copies");
+                                foreach (var e in all()) if (!middle.Contains(e)) e.Kill();
+                            }
+
                         // on the axis: a foundation, a wall across it and a wall along it
                         if (mode != MirrorA && mode != Quad) continue;
                         foreach (var part in new[] { new { Path = FoundationPrefab, Yaw = 0f }, new { Path = WallPrefab, Yaw = 90f }, new { Path = WallPrefab, Yaw = 0f } })
@@ -6084,6 +6119,7 @@ namespace Oxide.Plugins
             foreach (var spot in Spots(source, state))
             {
                 if (SameAt(source, spot.Key).Count > 0 || Foreign(source.OwnerID, spot.Key)) continue;
+                if (source.GetParentEntity() == null && Refused(source, spot.Key, spot.Value)) { TellRefused(player); continue; }
                 var copy = GameManager.server.CreateEntity(source.PrefabName, spot.Key, spot.Value, true);
                 if (copy == null) continue;
                 copy.OwnerID = source.OwnerID;
@@ -6120,6 +6156,25 @@ namespace Oxide.Plugins
         private static Vector3 WorldCenter(BaseEntity entity)
         {
             return entity.transform.TransformPoint(entity.bounds.center);
+        }
+
+        // Would the game refuse this part here if he placed it by hand? Its own two checks: no room, and too close to another part.
+        // Without them a foundation could stick in another one; the game took the two for neighbours and left the side between them open.
+        private static bool Refused(BaseEntity source, Vector3 at, Quaternion turn)
+        {
+            const int people = 1 << 17;               // somebody standing there is no reason
+            Physics.SyncTransforms();                 // the copies made just now too
+            var volumes = PrefabAttribute.server.FindAll<DeployVolume>(source.prefabID);
+            // where even the original would not pass (freely placed by an admin) the check says nothing
+            if (DeployVolume.Check(at, turn, volumes, ~people) &&
+                !DeployVolume.Check(source.transform.position, source.transform.rotation, volumes, null, DeployVolume.TypeFilterMode.Ignore, source, ~people)) return true;
+            var block = source as BuildingBlock;
+            return block != null && BuildingProximity.Check(BasePlayer.FindByID(source.OwnerID), block.blockDefinition, at, turn);
+        }
+
+        private void TellRefused(BasePlayer player)
+        {
+            if (player != null) SendReply(player, "Symmetry: one copy left out, the game does not allow that part there (in or too close to another one).");
         }
 
         // A slot is taken when any building block already fills that spot, whatever its type:
