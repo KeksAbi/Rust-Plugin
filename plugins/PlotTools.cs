@@ -462,7 +462,7 @@ namespace Oxide.Plugins
             foreach (var x in Amounts("wood 18400,stones 96250,metal.fragments 41800,metal.refined 1240")) sample.Blocks[x.Key] = x.Value;
             foreach (var x in Amounts("door.double.hinged.toptier 9,wall.frame.garagedoor 14,furnace 8,autoturret 6,cupboard.tool 4,box.wooden.large 22,lock.code 31,workbench3 1")) sample.Items[x.Key] = x.Value;
             sample.Twig["wood"] = 12300;
-            _sample = new Plot { Key = "preview", MayChange = true, Private = true };
+            _sample = new Plot { Key = "preview", MayChange = true, Private = true, Own = true };
             _counted["preview"] = sample;
             var l = LiveOf(bot);
             var o = OptOf(bot);
@@ -594,13 +594,13 @@ namespace Oxide.Plugins
             var l = LiveOf(player);
             string may = plot.MayChange ? "plot.set " : null;
             ui.Text(card, 18, 13, 300, 28, "Plot", 18, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
-            if (!plot.MayChange) ui.Text(card, 150, 13, 296, 28, "The host of this plot decides", 12, ui.T.Muted, TextAnchor.MiddleRight);
-            Row(ui, card, 52, "Private plot", plot.Private ? "Nobody but you gets in. Off: your team may too" : "Your team may come in too, nobody else", plot.Private, may, "private");
+            if (!plot.MayChange) ui.Text(card, 150, 13, 296, 28, "Only the owner and his team decide", 12, ui.T.Muted, TextAnchor.MiddleRight);
+            Row(ui, card, 52, "Private plot", plot.Private ? "Nobody but you gets in. Off: your team may too" : "Your team may come in too, nobody else", plot.Private, plot.Own ? may : null, "private");
             Row(ui, card, 98, "Stability", "Off: nothing falls down", !_data.Floating.ContainsKey(plot.Key), may, "stability");
             Row(ui, card, 144, "TC range", "Lines around the area of your cupboards", l.Range, "plot.set ", "range");
             Row(ui, card, 190, "Isolate plot", "You see no other island, more FPS", _isolated.Contains(player.userID), "plot.set ", "isolate");
             Row(ui, card, 236, "Plot hider", "Nobody outside sees your island", _data.Hidden.ContainsKey(plot.Key), may, "hide");
-            Row(ui, card, 282, "Auto save", "The copy for your next plot, every 5 minutes and when you leave", !OptOf(player).NoAutoSave, may, "autosave");
+            Row(ui, card, 282, "Auto save", "The copy for your next plot, every 5 minutes and when you leave", !OptOf(player).NoAutoSave, plot.Own ? may : null, "autosave");
             ui.Secondary(card, 14, 340, 214, 38, "Save plot", "plot.do save", "download");
             ui.Secondary(card, 236, 340, 214, 38, "Load plot", "plot.do load", "folder-open");
             ui.Secondary(card, 14, 386, 140, 38, "Recenter", plot.MayChange ? "plot.do recenter" : null, "move");
@@ -627,7 +627,7 @@ namespace Oxide.Plugins
             if (plot == null) return;
             var l = LiveOf(player);
             string what = arg.GetString(0);
-            if (!plot.MayChange && what != "range" && what != "isolate") return;
+            if (!plot.MayChange && what != "range" && what != "isolate" || !plot.Own && (what == "private" || what == "autosave")) return;
             switch (what)
             {
                 case "private": Lobby?.Call("SetPlotPrivate", player, !plot.Private); break;
@@ -704,7 +704,7 @@ namespace Oxide.Plugins
         private void CmdHeight(BasePlayer player)
         {
             var plot = PlotOf(player);
-            if (plot == null || !plot.MayChange) { UiKit.Toast(player, plot == null ? "Go to your plot first: /home" : "Only the owner of this plot can do that.", "info", UiKit.Warn); return; }
+            if (plot == null || !plot.MayChange) { UiKit.Toast(player, plot == null ? "Go to your plot first: /home" : "Only the owner of this plot and his team can do that.", "info", UiKit.Warn); return; }
             var l = LiveOf(player);
             l.Height = null;
             ShowHeight(player, l, plot);
