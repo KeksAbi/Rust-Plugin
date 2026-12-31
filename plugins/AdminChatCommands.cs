@@ -2151,7 +2151,7 @@ namespace Oxide.Plugins
                 bool cooling = type == "pyro";          // clicked again right after hv: the game refuses the client's shot, so the server's comes at once
                 if (!cooling) weapon.ResetAttackCooldown();
                 var shots = new List<float>();
-                var seen = new HashSet<ulong>();
+                var seen = new HashSet<ulong>(BaseNetworkable.serverEntities.OfType<TimedExplosive>().Select(x => x.net.ID.Value));     // the C4 of the test before still lies there
                 int last = weapon.primaryMagazine.contents, changes = 0;
                 float start = Time.time;
                 press(true);
