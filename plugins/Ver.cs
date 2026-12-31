@@ -98,7 +98,7 @@ namespace Oxide.Plugins
 
         private static bool IsHead(ulong id) => ServerUsers.Is(id, ServerUsers.UserGroup.Owner) && !(ServerUsers.Get(id).notes ?? "").StartsWith("giveadmin by");
 
-        private void Run(string[] args, ulong by, Action<string> say)
+        private void Run(string[] args, ulong by, Action<string> say, bool shared = false)
         {
             string what = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             bool head = May(by);
@@ -108,8 +108,9 @@ namespace Oxide.Plugins
                 List(what, string.Join(" ", args.Skip(1).ToArray()).Trim(), say);
                 return;
             }
-            if (what != "" && what != "update" && what != "back") { say("/ver = compare with GitHub, /ver update = copy the plugins from there, /ver back = undo the last update, /ver list, /ver add <name>, /ver remove <name> = who may update"); return; }
+            if (what != "" && what != "update" && what != "back" && what != "push") { say("/ver = compare with GitHub, /ver update = bring bases, modules, map data and plugins from there, /ver push = send your bases and modules and the map data there, /ver update force or /ver push force = also what both sides changed, /ver back = undo the last update, /ver list, /ver add <name>, /ver remove <name> = who may update"); return; }
             if (what != "" && !head) { say("You are not on the list. The owner of the server can add you: /ver add <name>"); return; }
+            if (what == "push" || what == "update" && !shared && (args.Length == 1 || args[1].ToLowerInvariant() == "force")) { Share(what == "push", args.Length > 1 && args[1].ToLowerInvariant() == "force", by, say); return; }
             if (_busy) { say("Already working on it, a moment ..."); return; }
             if (what == "back") { Back(say); return; }
             Ask(what == "update" ? 0f : 2f, say, state =>
@@ -122,6 +123,31 @@ namespace Oxide.Plugins
                     (old.Count > 0 ? "\nDifferent: " + Names(old) : "") + (missing.Count > 0 ? "\nMissing: " + Names(missing) : "") +
                     (head ? "\n/ver update copies them from GitHub. The plugins restart, so not in the middle of a match." : ""));
             });
+        }
+
+        // Bases, modules and map data: Sync.cs. An update brings them first, the plugins after that restart everything
+        [PluginReference] private Oxide.Core.Plugins.Plugin Sync;
+
+        private void Share(bool push, bool force, ulong by, Action<string> say)
+        {
+            Action plugins = () => Run(new[] { "update" }, by, say, true);
+            if (_busy) { say("Already working on it, a moment ..."); return; }
+            if (Sync == null) { if (push) say("Sync.cs is missing on this server, /ver update brings it."); else plugins(); return; }
+            Action<bool> done = ok =>
+            {
+                _busy = false;
+                if (push || !ok) return;
+                _asked = DateTime.UtcNow.AddSeconds(5);     // the same commit again, without asking GitHub again
+                plugins();
+            };
+            Action<string> start = commit =>
+            {
+                _busy = true;
+                if ((push ? Sync?.Call("SyncPush", by, force, say, done) : Sync?.Call("SyncUpdate", by, commit, force, say, done)) != null) return;
+                say("Bases, modules and map data: not possible right now, see the log of the server.");
+                done(true);
+            };
+            if (push) start(null); else Ask(0f, say, state => start(state.Commit));
         }
 
         private static string Names(IEnumerable<string> files) => string.Join(", ", files.OrderBy(f => f).Select(f => Path.GetFileNameWithoutExtension(f)).ToArray());
@@ -223,6 +249,8 @@ namespace Oxide.Plugins
                 ServerUsers.Set(given, ServerUsers.UserGroup.Owner, "TestGiven", "giveadmin by TestOwner", -1L);
                 want(friend, "update", "not on the list");
                 want(given, "update", "not on the list");
+                want(friend, "push", "not on the list");
+                want(given, "push force", "not on the list");
                 want(friend, "add " + friend, "Only the owner");
                 want(0, "add " + friend, "may use");
                 if (!May(friend)) bad.Add("friend may not after add");
