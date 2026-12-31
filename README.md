@@ -135,7 +135,7 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
   snapshots with `uikit.preview` and compare against `/base checklist` after adding, upgrading and removing parts.
 - The build menu covers the screen with dark tiles, tabs at the top: Build tools, Plot, Builds, Modules, Biomes, Environment, Phases, Checklist, Keybinds, Settings (`UiKit.ShowBuild`, theme `UiKit.Board`).
   Its buttons run the chat commands (`menu.run`), so every command keeps its own checks; the answers show on top of the menu
-- Grade bar above the hotbar while you hold plan or hammer: grade and skin you build in. the arrow keys change the grade after two binds in F1 (`bind rightarrow grade.next`, `bind leftarrow grade.prev`), which can be copied from the bar and from Build tools, Building grade: click, CTRL + C (console `grade.test`);
+- Grade bar above the hotbar while you hold plan or hammer: grade and skin you build in; SKINS opens all skins and colours of the grade upwards, MENU the build menu. The arrow keys change the grade after two binds in F1 (`bind rightarrow grade.next`, `bind leftarrow grade.prev`), which can be copied from the bar and from Build tools, Building grade: click, CTRL + C (console `grade.test`);
   the commands `grade.next`, `grade.prev` and `grade.skin` still work for binds in F1
 - Tab "Keybinds": a server hears F (light), X (swap seats), R, E and middle mouse, so these work without F1. One key does one thing; only on a build island or for admins with buffs,
   so the flashlight in fights is untouched. RCON `keys.test`
@@ -154,7 +154,7 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
   Important ones (turrets, workbench 2 and 3, large boxes, ...) are always listed, with a red 0 when missing
 - `/raise 0.1`, `/raise -0.1`, `/raise max` (any number from 0.01): the whole base on your build island goes up or down as it stands, with everything in it. It stops where
   foundations would no longer reach the ground, or the ground would come through. A backup is made first (console `base.raisetest`)
-- `/bgrade hammer` (on/off): hold left mouse with your hammer and sweep over a building: every part gets exactly the grade and skin you picked, up or down (30 m); right click = one grade down; symmetric twins too. RCON `paint.test`. Skin: the one
+- Grade hammer, on until you switch it off (menu or `/bgrade hammer`): hold left mouse with your hammer and sweep over a building: every part gets exactly the grade and skin you picked, up or down (30 m); CTRL + right click = one grade down; symmetric twins too. RCON `paint.test`. Skin: the one
   picked in the menu for that grade, else the one most parts of that grade in the building have
 - `/bgrade all <1-4|grade|skin> [force]`: your own parts within 100 m become this grade or skin (`2`, `brutalist`, `scrap king`).
   Without `force` better grades stay, with it everything changes

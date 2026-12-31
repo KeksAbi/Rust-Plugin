@@ -2077,6 +2077,9 @@ namespace Oxide.Plugins
             return null;
         }
 
+        // AdminChatCommands: then the hammer does not paint
+        private bool MarksArea(BasePlayer player) => SessionOf(player)?.Selecting == true;
+
         private static Bounds AreaBox(Session s)
         {
             Vector3 a = s.P1.Value, c = s.P2 ?? s.P1.Value;

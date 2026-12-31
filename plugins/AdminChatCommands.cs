@@ -373,7 +373,7 @@ namespace Oxide.Plugins
                 new[] { "Hammer + R", "remove what you look at: parts, deployables, vehicles, items" },
                 new[] { "Hammer + Ctrl + E", "on a foundation or floor: walls around it and a floor on top" },
                 new[] { "/undo, /redo", "what you placed or removed, then older states of the island" },
-                new[] { "/bgrade hammer", "hold left click = paint your grade and skin, right click = one down" },
+                new[] { "/bgrade hammer", "off and on: hold left click = paint your grade and skin, Ctrl + right click = one down" },
                 new[] { "/bgrade all 1-4 | skin [force]", "your parts within 100 m, force = better ones too" },
                 new[] { "/bgradeall grade", "your entire plot, up or down: twig, wood, stone, metal, hqm" },
                 new[] { "/color", "all container pieces of this building in one color" },
@@ -2099,12 +2099,12 @@ namespace Oxide.Plugins
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
             if (input == null) return;
-            bool down = input.WasJustPressed(BUTTON.FIRE_SECONDARY);
+            bool down = input.IsDown(BUTTON.DUCK) && input.WasJustPressed(BUTTON.FIRE_SECONDARY);      // alone it opens the wheel of the game
             if (down || input.IsDown(BUTTON.FIRE_PRIMARY))
             {
                 // not while the hammer does something else: picking a pattern, kept foundations, the named ones of /easybox and /easylocker
                 BuildState mine;
-                var held = _build.TryGetValue(player.userID, out mine) && mine.GradeHammer && mine.Pick == null && !_keep.ContainsKey(player.userID) && HasBuffs(player) ? player.GetActiveItem() : null;
+                var held = _build.TryGetValue(player.userID, out mine) && !mine.HammerOff && mine.Pick == null && !_keep.ContainsKey(player.userID) && HasBuffs(player) ? player.GetActiveItem() : null;
                 if (held != null && held.info.shortname == "hammer" && string.IsNullOrEmpty(held.name))
                 {
                     if (down) GradeClick(player, -1);
@@ -2549,7 +2549,7 @@ namespace Oxide.Plugins
             public int GradeType = -1;      // BuildingGrade.Enum as int, -1 = no auto-upgrade
             public ulong SkinId;
             public Dictionary<int, ulong> Skins = new Dictionary<int, ulong>();   // grade -> skin last picked for it
-            public bool GradeHammer;        // /bgrade hammer: left mouse held paints the chosen grade, right click one grade down
+            public bool HammerOff;          // /bgrade hammer: the hammer does not paint. Else left mouse held paints the chosen grade, CTRL + right click one grade down
             public bool HasCenter;
             public float CenterX, CenterY, CenterZ;
             public string CenterInfo = "";
@@ -2827,16 +2827,16 @@ namespace Oxide.Plugins
             else CmdMenu(player, command, args);
         }
 
-        // ---------- /bgrade hammer: left mouse held paints the chosen grade, right click one grade down ----------
+        // ---------- /bgrade hammer: left mouse held paints the chosen grade, CTRL + right click one grade down; on until switched off ----------
 
         private void ToggleGradeHammer(BasePlayer player)
         {
             if (!IsBuffAllowed(player)) return;
             var state = StateOf(player);
-            state.GradeHammer = !state.GradeHammer;
+            state.HammerOff = !state.HammerOff;
             SaveBuildStates();
-            SendReply(player, state.GradeHammer
-                ? "<color=#40ff40>Grade hammer on.</color> <color=#ffd966>Hold left click</color> with your hammer and sweep over parts: they get exactly the grade and skin you picked. <color=#ffd966>Right click</color> one grade down. Symmetry counts. Off: /bgrade hammer"
+            SendReply(player, !state.HammerOff
+                ? "<color=#40ff40>Grade hammer on.</color> <color=#ffd966>Hold left click</color> with your hammer and sweep over parts: they get exactly the grade and skin you picked. <color=#ffd966>Ctrl + right click</color> one grade down. Symmetry counts. Off: /bgrade hammer"
                 : "Grade hammer off.");
         }
 
@@ -2875,7 +2875,7 @@ namespace Oxide.Plugins
             if (!Physics.Raycast(player.eyes.HeadRay(), out hit, HammerRemoveRange, _removeMask, QueryTriggerInteraction.Ignore)) return;
             var block = hit.GetEntity() as BuildingBlock;
             if (block == null || block.IsDestroyed || block.net == null || block.net.ID.Value == brush.Last) return;
-            if (ChosenGrade(state) == null) { if (first) UiKit.Toast(player, "Pick a grade first", "triangle-alert", UiKit.Warn); return; }
+            if (ChosenGrade(state) == null || BaseManager?.Call("MarksArea", player) is true) return;      // twig picked, or the hammer marks an area to save
             if (BaseManager?.Call("HiddenFor", player, block) is true) { if (first) UiKit.Toast(player, "A part hidden by /showtc is in the way", "triangle-alert", UiKit.Warn); return; }
             brush.Last = block.net.ID.Value;
             if (Theirs(player, block)) { if (first) UiKit.Toast(player, NotYours, "triangle-alert", UiKit.Warn); return; }
@@ -3292,14 +3292,19 @@ namespace Oxide.Plugins
             // container colours, only for skins that have a palette
             var palette = PaletteFor(selected);
             if (palette == null || palette.Length == 0) return;
-            float step = Mathf.Min(441f / palette.Length, 40f);
+            DrawPalette(ui, card, 10, 136, 441, 18, palette, state.ContainerColour);
+        }
+
+        private static void DrawPalette(UiKit.Ui ui, string parent, float x, float y, float w, float h, Color[] palette, uint chosen)
+        {
+            float step = Mathf.Min(w / palette.Length, 40f);
             for (int i = 0; i < palette.Length; i++)
             {
                 uint index = (uint)(i + 1);
                 var c = palette[i];
                 string color = F(c.r) + " " + F(c.g) + " " + F(c.b) + " 1";
-                string cell = ui.Tap(card, 10 + i * step, 136, step - 4, 18, "menu.colour " + index, color, UiKit.Alpha(color, 0.8f), UiKit.Alpha(color, 0.6f), 0);
-                if (state.ContainerColour == index) { ui.Outline(cell, 0, 0, step - 4, 18, UiKit.White, 0, 2); ui.Panel(card, 10 + i * step, 155, step - 4, 2, ui.T.Accent); }
+                string cell = ui.Tap(parent, x + i * step, y, step - 4, h, "menu.colour " + index, color, UiKit.Alpha(color, 0.8f), UiKit.Alpha(color, 0.6f), 0);
+                if (chosen == index) ui.Outline(cell, 0, 0, step - 4, h, UiKit.White, 0, 2);
             }
         }
 
@@ -3378,8 +3383,8 @@ namespace Oxide.Plugins
         private void DrawUpgradeTile(UiKit.Ui ui, BuildState state)
         {
             string card = ui.Tile(ui.Root, Col(3), Row(0), TileW, TileH, "Upgrade");
-            ui.Switch(card, 10, 32, 206, "Grade hammer", state.GradeHammer, "menu.run bgrade hammer");
-            ui.Text(card, 10, 55, 206, 16, "Hold left: your grade. Right: one down", 11, ui.T.Muted);
+            ui.Switch(card, 10, 32, 206, "Grade hammer", !state.HammerOff, "menu.run bgrade hammer");
+            ui.Text(card, 10, 55, 206, 16, "Hold left: your grade. Ctrl + right: down", 11, ui.T.Muted);
             GradeOption ask = state.AskGrade > 0 ? FindGrade(state.AskGrade.ToString()) : null;
             if (ask != null)
             {
@@ -3623,7 +3628,7 @@ namespace Oxide.Plugins
         private void GradeBar(BasePlayer player, Item held)
         {
             if (player == null || !player.IsConnected) return;
-            if (!BuildsWith(held) || !HasBuffs(player)) { UiKit.Hide(player, GradeBarUi); return; }
+            if (!BuildsWith(held) || !HasBuffs(player)) { _skinsOpen.Remove(player.userID); UiKit.Hide(player, GradeBarUi); return; }
             var state = StateOf(player);
             DrawGradeBar(player, state);
             if (NeedsKeyHint(player.userID, state)) base.SendReply(player, KeyHint);
@@ -3654,30 +3659,43 @@ namespace Oxide.Plugins
             if (_grades.Count == 0) LoadGradeOptions();
             var chosen = ChosenGrade(state);
             int now = chosen == null ? 0 : (int)chosen.Grade;
-            UiKit.Panel(player, GradeBarUi, "Hud", 0.5f, 0f, 0, 88, 372, state.GradeKeys ? 72 : 110, false, ui =>
+            bool open = _skinsOpen.Contains(player.userID);
+            var skins = open && chosen != null ? _skins[chosen.Grade] : new List<GradeOption>();
+            var palette = open ? PaletteFor(chosen) : null;
+            // the skins open upwards, so the buttons stay where the mouse is
+            float top = !open ? 0f : 6f + Mathf.Max(1, (skins.Count + 2) / 3) * 24f + (palette != null ? 20f : 0f);
+            // not "Hud": there the open inventory lies above it and takes the clicks
+            UiKit.Panel(player, GradeBarUi, "Hud.Menu", 0.5f, 0f, 0, 88, 372, top + (state.GradeKeys ? 48 : 86), false, ui =>
             {
-                ui.Text(ui.Root, 8, 2, 200, 18, "PLACING  <color=#FF6B12>" + GradeWords[now] + "</color>", 12, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
-                ui.Text(ui.Root, 164, 2, 200, 18, "SKIN  <color=#FF6B12>" + (chosen == null || chosen.Skin == 0 ? "DEFAULT" : GradeName(chosen).ToUpperInvariant()) + "</color>", 12, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
+                if (open && skins.Count == 0) ui.Text(ui.Root, 8, 6, 356, 22, "Twig has no skins.", 12, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+                for (int i = 0; i < skins.Count; i++)
+                    BarCell(ui, 6 + i % 3 * 120.7f, 6 + i / 3 * 24, 118.6f, GradeName(skins[i]).ToUpperInvariant(), "menu.skinset " + skins[i].Skin, skins[i] == chosen);
+                if (palette != null) DrawPalette(ui, ui.Root, 6, top - 18, 360, 16, palette, state.ContainerColour);
+                ui.Text(ui.Root, 8, top + 2, 200, 18, "PLACING  <color=#FF6B12>" + GradeWords[now] + "</color>", 12, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+                ui.Text(ui.Root, 164, top + 2, 200, 18, "SKIN  <color=#FF6B12>" + (chosen == null || chosen.Skin == 0 ? "DEFAULT" : GradeName(chosen).ToUpperInvariant()) + "</color>", 12, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
                 // clickable while the mouse is free (inventory or chat open)
-                for (int i = 0; i < GradeWords.Length; i++) BarCell(ui, i, 0, GradeWords[i], "grade.set " + i, i == now);
-                BarCell(ui, 5, 0, "SKIN", "grade.skin", false);
-                BarCell(ui, 0, 1, "MENU", "menu.open", false);
-                BarCell(ui, 1, 1, "BUILDS", "base.ui tab bases", false);
-                BarCell(ui, 2, 1, "PHASES", "base.ui tab phases", false);
-                BarCell(ui, 3, 1, "LIST", "base.ui tab checklist", false);
-                BarCell(ui, 4, 1, "SETTINGS", "base.ui tab base.settings", false);
-                BarCell(ui, 5, 1, "SAVE", "menu.run base quicksave", false);
+                for (int i = 0; i < GradeWords.Length; i++) BarCell(ui, 6 + i * 51.7f, top + 21, 49.8f, GradeWords[i], "grade.set " + i, i == now);
+                BarCell(ui, 6 + 5 * 51.7f, top + 21, 49.8f, open ? "CLOSE" : "SKINS", "grade.skins", false);
+                BarCell(ui, 6 + 6 * 51.7f, top + 21, 49.8f, "MENU", "menu.open", false);
                 if (state.GradeKeys) return;
-                ui.Text(ui.Root, 8, 69, 356, 16, "ARROW KEYS FOR THE GRADE: click, CTRL + C, paste into F1", 10, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
-                GradeBinds(ui, ui.Root, 6, 86, 360);
+                ui.Text(ui.Root, 8, top + 45, 356, 16, "ARROW KEYS FOR THE GRADE: click, CTRL + C, paste into F1", 10, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+                GradeBinds(ui, ui.Root, 6, top + 62, 360);
             }, true);
         }
 
-        private static void BarCell(UiKit.Ui ui, int column, int row, string text, string command, bool on)
+        private readonly HashSet<ulong> _skinsOpen = new HashSet<ulong>();
+
+        [ConsoleCommand("grade.skins")]
+        private void ConGradeSkins(ConsoleSystem.Arg arg)
         {
-            float x = 6 + column * 60.4f, y = 21 + row * 24;
-            string c = on ? ui.Panel(ui.Root, x, y, 58, 22, ui.T.Accent) : ui.Tap(ui.Root, x, y, 58, 22, command, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 0);
-            ui.Text(c, 0, 0, 58, 22, text, 11, on ? UiKit.Hex("#160A02") : ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+            var player = arg.Player();
+            ChangeGradeOf(player, s => { if (!_skinsOpen.Remove(player.userID)) _skinsOpen.Add(player.userID); });
+        }
+
+        private static void BarCell(UiKit.Ui ui, float x, float y, float w, string text, string command, bool on)
+        {
+            string c = on ? ui.Panel(ui.Root, x, y, w, 22, ui.T.Accent) : ui.Tap(ui.Root, x, y, w, 22, command, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 0);
+            ui.Text(c, 0, 0, w, 22, text, 11, on ? UiKit.Hex("#160A02") : ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
         }
 
         // 0 = twig, else the grade with the skin last picked for it
@@ -3854,6 +3872,12 @@ namespace Oxide.Plugins
             snap("hud-grade-twig");
             DrawGradeBar(bot, new BuildState { GradeType = 2 });
             snap("hud-grade");
+            _skinsOpen.Add(bot.userID);
+            DrawGradeBar(bot, new BuildState { GradeType = 2, GradeKeys = true });
+            snap("hud-grade-skins");
+            DrawGradeBar(bot, new BuildState { GradeType = 3, SkinId = _skins[BuildingGrade.Enum.Metal].First(o => PaletteFor(o) != null).Skin, ContainerColour = 3 });
+            snap("hud-grade-colours");
+            _skinsOpen.Remove(bot.userID);
             state.BgradeOn = true;
             state.GradeType = (int)BuildingGrade.Enum.Metal;
             foreach (var option in _skins[BuildingGrade.Enum.Metal]) if (PaletteFor(option) != null) state.SkinId = option.Skin;
