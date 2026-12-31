@@ -36,8 +36,8 @@ namespace Oxide.Plugins
         {
             new Act("menu", "menu", "Open menu", "Opens the build menu, and closes it again. Middle mouse alone needs hammer or plan in hand.", null, Middle),
             Tab("bases", "Builds"), Tab("modules", "Modules"), Tab("biomes", "Biomes"), Tab("environment", "Environment"), Tab("phases", "Phases"), Tab("checklist", "Checklist"), Tab(Page, "Keybinds"),
-            new Act("next", "building", "Next grade", "With plan or hammer in hand: the next grade you build in.", null, F),
-            new Act("last", "building", "Last grade", "The grade before, with plan or hammer in hand.", null, "CTRL + " + F),
+            new Act("next", "building", "Next grade", "For the arrow key: bind rightarrow grade.next in F1, to copy in Build tools. Or set a key here.", null),
+            new Act("last", "building", "Last grade", "For the arrow key: bind leftarrow grade.prev in F1, to copy in Build tools. Or set a key here.", null),
             new Act("skin", "building", "Next skin", "The next skin of the grade you build in.", null),
             new Act("remove", "building", "Remove with hammer", "Removes the part you look at, hammer in hand.", null, R),
             new Act("honeycomb", "building", "Honeycomb", "Hammer in hand, looking at a foundation or floor: walls around it and a floor on top.", null, "CTRL + " + E),
@@ -298,14 +298,16 @@ namespace Oxide.Plugins
             var bad = new List<string>();
             System.Action<string, string, string> want = (step, key, id) => { var a = ActOf(1, key); if ((a?.Id ?? "") != id) bad.Add(step + " " + key + " = " + (a?.Id ?? "none")); };
             if (Acts.Where(a => a.Key != null).GroupBy(a => a.Key).Any(g => g.Count() > 1) || Acts.GroupBy(a => a.Id).Any(g => g.Count() > 1)) bad.Add("double default");
-            want("default", F, "next"); want("default", "CTRL + F", "last"); want("default", R, "remove"); want("default", X, "noclip"); want("default", Middle, "menu");
+            want("default", F, ""); want("default", "CTRL + F", ""); want("default", R, "remove"); want("default", X, "noclip"); want("default", Middle, "menu");
             SetKey(1, Acts.First(a => a.Id == "god"), F);
             want("moved", F, "god");
-            if (KeyOf(1, Acts.First(a => a.Id == "next")) != "") bad.Add("next kept F");
-            SetKey(1, Acts.First(a => a.Id == "god"), "");
+            SetKey(1, Acts.First(a => a.Id == "next"), F);
+            want("moved on", F, "next");
+            if (KeyOf(1, Acts.First(a => a.Id == "god")) != "") bad.Add("god kept F");
+            SetKey(1, Acts.First(a => a.Id == "next"), "");
             want("none", F, "");
             _keys.Remove(1);
-            want("reset", F, "next");
+            want("reset", F, "");
             Plugin owner;
             foreach (var name in Acts.Where(a => a.Run != null).Select(a => a.Run.Split(' ')[0]).Distinct()) if (Find(name, out owner) == null) bad.Add("no command " + name);
             // a command sent for a player arrives as his

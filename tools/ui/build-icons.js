@@ -3,7 +3,7 @@ const fs = require('fs'), path = require('path'), puppeteer = require('puppeteer
 const SIZE = 64;
 const icons = `hammer swords layers trophy settings x arrow-right arrow-left chevron-left chevron-right chevron-up chevron-down users user crown lock lock-open check
 plus minus crosshair target play pause log-out box map shield dices camera trash-2 zap leaf scan-eye rotate-ccw rotate-cw move search info triangle-alert
-hexagon folder-open mouse skull sun moon sparkles gauge circle-check flag wrench skip-forward skip-back repeat download shirt`.split(/\s+/);
+hexagon folder-open mouse skull sun moon sparkles gauge circle-check flag wrench skip-forward skip-back repeat download copy shirt`.split(/\s+/);
 const chrome = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 
 (async () => {

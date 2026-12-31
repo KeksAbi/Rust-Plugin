@@ -1065,7 +1065,10 @@ namespace Oxide.Plugins
         {
             if (input == null || !input.WasJustPressed(BUTTON.FIRE_THIRD) || player.IsDead()) return;
             var item = player.GetActiveItem();
-            if (item != null && (item.info.shortname == "hammer" || item.info.shortname == "building.planner" || !string.IsNullOrEmpty(item.name))) return;
+            // whoever may not use the building tools here gets the menu of the lobby with hammer and plan too, a weapon with a name is no tool
+            bool tool = item != null && (item.info.shortname == "hammer" || item.info.shortname == "building.planner");
+            if (tool && (!string.IsNullOrEmpty(item.name) || AdminChatCommands?.Call("HasBuffs", player) is true)) return;
+            if (item?.name != null && (item.name.StartsWith("Base: ") || item.name.StartsWith("Module: "))) return;
             if (UiKit.PageOf(player) != null) UiKit.Close(player);
             else if (InBuildRoom(player)) AdminChatCommands?.Call("ShowMenu", player);
             else if (_roomOf.ContainsKey(player.userID)) OpenRoom(player);

@@ -23,7 +23,7 @@ namespace Oxide.Plugins
             "/undo and /redo take back single steps, up to 100",
             "All doors, windows and hatches of the game can be put in by themselves",
             "Raid simulator: with \"Always electricity\" furnaces burn without wood too",
-            "/help is a window now"
+            "Grade with the arrow keys instead of F: copy the two binds in the menu under Building grade"
         };
 
         private class Data

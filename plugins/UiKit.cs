@@ -54,7 +54,7 @@ namespace Oxide.Plugins
         // the build menu: near-black tiles with the game visible between them, opaque greys, one orange accent
         public static readonly Theme Board = new Theme
         {
-            Window = Hex("#0B0B0C", 0.98f), Edge = "1 1 1 0.3",
+            Window = Hex("#0B0B0C"), Edge = "1 1 1 0.3",
             Card = Hex("#161618"), CardHover = Hex("#222225"), CardPressed = Hex("#2C2C30"), Quiet = Hex("#111113"),
             Fill = Hex("#212124"), FillHover = Hex("#333338"), FillPressed = Hex("#4A4A50"), Line = Hex("#2E2E32"),
             Text = White, Muted = Hex("#A9A9AE"), Faint = Hex("#77777D"), Accent = Orange, Square = true,
@@ -398,6 +398,15 @@ namespace Oxide.Plugins
                     ",\"command\":\"" + Escape(command) + "\",\"needsKeyboard\":true}" + Rect(12f, 0f, w - 24f, h));
             }
 
+            // Text to copy: a server cannot reach the clipboard, but a click marks all of it and CTRL + C takes it
+            public void Copy(string parent, float x, float y, float w, float h, string text)
+            {
+                string box = Panel(parent, x, y, w, h, T.Fill);
+                Icon(box, "copy", w - h + 2f, 3f, h - 6f, T.Accent);
+                Add(Id(), box, "{\"type\":\"UnityEngine.UI.InputField\",\"text\":\"" + Escape(text) + "\",\"fontSize\":11,\"font\":\"" + Strong + "\",\"align\":\"MiddleLeft\",\"color\":\"" + T.Text +
+                    "\",\"readOnly\":true,\"needsKeyboard\":true}" + Rect(7f, 0f, w - 7f, h));
+            }
+
             // coloured capsule with a short word, as wide as it needs
             public float Badge(string parent, float x, float y, string text, string color)
             {
@@ -539,6 +548,8 @@ namespace Oxide.Plugins
             ui.Add(Menu, "Overlay", Ui.Group(ui.Motion ? OpenTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\"}" + Ui.Full, ui.Motion ? CloseTime : 0f, Menu);
             int w = ui.T.Square ? BoardW : WindowW, h = ui.T.Square ? BoardH : WindowH;
             ui.Add(Window, Menu, "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\"},{\"type\":\"RectTransform\",\"anchormin\":\"0.5 0.5\",\"anchormax\":\"0.5 0.5\",\"offsetmin\":\"" + -w / 2 + " " + -h / 2 + "\",\"offsetmax\":\"" + w / 2 + " " + h / 2 + "\"}");
+            // one dark ground under all tiles, between them the game was visible
+            if (ui.T.Square) ui.Panel(Window, -10f, -10f, BoardW + 20f, BoardH + 20f, Hex("#050506", 0.96f));
             if (ui.T.Square) { BoardKeys(ui, KeysOf?.Invoke(player)); return; }
             // the blur is the first thing drawn: anything below it would cost an extra canvas. It is dark itself, a white one covers the game in grey
             ui.Add("kit.glass", Window, Ui.Rounded(28, White) + ",{\"type\":\"UnityEngine.UI.Mask\",\"showMaskGraphic\":false}" + Ui.Full);

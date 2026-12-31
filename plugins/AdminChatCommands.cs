@@ -369,7 +369,7 @@ namespace Oxide.Plugins
             new HelpGroup { Key = "build", Icon = "hammer", Title = "Building", Where = "in build rooms", Rows = new[]
             {
                 new[] { "Middle mouse, /menu", "build menu: grade, skin, color, symmetry, auto doors, power" },
-                new[] { "F, Ctrl + F", "next and last grade, plan or hammer in hand; keys: tab Keybinds" },
+                new[] { "Arrow keys", "next and last grade; the two binds for F1 stand in the menu under Building grade" },
                 new[] { "Hammer + R", "remove what you look at: parts, deployables, vehicles, items" },
                 new[] { "Hammer + Ctrl + E", "on a foundation or floor: walls around it and a floor on top" },
                 new[] { "/undo, /redo", "what you placed or removed, then older states of the island" },
@@ -2131,7 +2131,7 @@ namespace Oxide.Plugins
         {
             if (!HasBuffs(player)) return;
             bool island = Lobby?.Call("InBuildRoom", player) is true;
-            if (plain && (!BuildsWith(player.GetActiveItem()) || !StateOf(player).MiddleMenu && !island)) return;
+            if (plain && (!BuildsWith(player.GetActiveItem()) || StateOf(player).MiddleOff && !island)) return;
             if ((island || !plain) && UiKit.PageOf(player) != null) UiKit.Close(player);
             else if (UiKit.PageOf(player) == ToolsPage || UiKit.PageOf(player) == PlotPage) CloseMenu(player);
             else ShowMenu(player);
@@ -2563,7 +2563,7 @@ namespace Oxide.Plugins
             public bool AutoLock = true;    // every door you place gets a code lock with your code
             public bool AutoPower = true;   // placed electrics get power; turrets a gun and ammo, SAM sites and shotgun traps ammo
             public GunKind TurretGun;       // what auto turrets get, null = Python
-            public bool MiddleMenu;         // middle mouse with hammer or plan opens this menu (off: middle click splits stacks in peace)
+            public bool MiddleOff;          // middle mouse with hammer or plan does not open this menu away from the islands (middle click splits stacks in peace)
             public Dictionary<string, string> AutoParts = new Dictionary<string, string>();   // frame, doorway, window, shutter -> item that is put in as soon as you build one
             public Dictionary<string, string> PartWas = new Dictionary<string, string>();     // the ones switched off, for switching on again
             public bool Triangles;          // triangle frames have their own entry in AutoParts (older files: one for both)
@@ -3215,7 +3215,7 @@ namespace Oxide.Plugins
             var personal = new List<string[]>
             {
                 new[] { "Noclip", "menu.run noclip", sw(player.IsFlying) }, new[] { "God mode", "menu.run god", sw(_godPlayers.Contains(player.userID)) },
-                new[] { "Middle mouse", "menu.middle", sw(state.MiddleMenu) }, new[] { "Heal", "menu.run heal" },
+                new[] { "Middle mouse", "menu.middle", sw(!state.MiddleOff) }, new[] { "Heal", "menu.run heal" },
                 new[] { "Clear inventory", "menu.run clear inventory" }, new[] { "Unlock all", "menu.run unlockall" },
             };
             string card = Strip(ui, ref y, row, 4, "Personal", personal);
@@ -3277,16 +3277,17 @@ namespace Oxide.Plugins
             foreach (var grade in GradeIcons)
             {
                 if (grade.Key != BuildingGrade.Enum.Twigs && !_skins.ContainsKey(grade.Key)) continue;
-                string cell = ui.Pick(card, 10 + g++ * 89, 32, 85, 60, (selected == null ? BuildingGrade.Enum.Twigs : selected.Grade) == grade.Key, "menu.gradeset " + (int)grade.Key);
-                ui.Item(cell, grade.Value, 24, 3, 38);
-                ui.Text(cell, 0, 41, 85, 16, GradeWords[(int)grade.Key], 11, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+                string cell = ui.Pick(card, 10 + g++ * 89, 30, 85, 53, (selected == null ? BuildingGrade.Enum.Twigs : selected.Grade) == grade.Key, "menu.gradeset " + (int)grade.Key);
+                ui.Item(cell, grade.Value, 25, 1, 35);
+                ui.Text(cell, 0, 36, 85, 16, GradeWords[(int)grade.Key], 11, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
             }
-            if (selected == null) { ui.Text(card, 10, 100, 440, 26, "Everything stays twig. Pick a material, then its skin and color.", 13, ui.T.Muted); return; }
+            GradeBinds(ui, card, 10, 160, 441);
+            if (selected == null) { ui.Text(card, 10, 94, 440, 26, "Everything stays twig. Pick a material, then its skin and color.", 13, ui.T.Muted); return; }
             var skins = _skins[selected.Grade];
             for (int i = 0; i < skins.Count && i < 6; i++)
             {
-                string cell = ui.Pick(card, 10 + i % 3 * 148, 97 + i / 3 * 27, 144, 24, skins[i].Skin == selected.Skin, "menu.skinset " + skins[i].Skin);
-                ui.Text(cell, 0, 0, 144, 24, skins[i].Skin == 0 ? "Default" : GradeName(skins[i]), 12, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
+                string cell = ui.Pick(card, 10 + i % 3 * 148, 87 + i / 3 * 24, 144, 22, skins[i].Skin == selected.Skin, "menu.skinset " + skins[i].Skin);
+                ui.Text(cell, 0, 0, 144, 22, skins[i].Skin == 0 ? "Default" : GradeName(skins[i]), 12, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Strong);
             }
             // container colours, only for skins that have a palette
             var palette = PaletteFor(selected);
@@ -3297,9 +3298,17 @@ namespace Oxide.Plugins
                 uint index = (uint)(i + 1);
                 var c = palette[i];
                 string color = F(c.r) + " " + F(c.g) + " " + F(c.b) + " 1";
-                string cell = ui.Tap(card, 10 + i * step, 153, step - 4, 22, "menu.colour " + index, color, UiKit.Alpha(color, 0.8f), UiKit.Alpha(color, 0.6f), 0);
-                if (state.ContainerColour == index) { ui.Outline(cell, 0, 0, step - 4, 22, UiKit.White, 0, 2); ui.Panel(card, 10 + i * step, 177, step - 4, 2, ui.T.Accent); }
+                string cell = ui.Tap(card, 10 + i * step, 136, step - 4, 18, "menu.colour " + index, color, UiKit.Alpha(color, 0.8f), UiKit.Alpha(color, 0.6f), 0);
+                if (state.ContainerColour == index) { ui.Outline(cell, 0, 0, step - 4, 18, UiKit.White, 0, 2); ui.Panel(card, 10 + i * step, 155, step - 4, 2, ui.T.Accent); }
             }
+        }
+
+        // a server cannot hear or bind the arrow keys: both lines for F1, to copy
+        private static void GradeBinds(UiKit.Ui ui, string parent, float x, float y, float w)
+        {
+            float each = (w - 6f) / 2f;
+            ui.Copy(parent, x, y, each, 18, "bind leftarrow grade.prev");
+            ui.Copy(parent, x + each + 6f, y, each, 18, "bind rightarrow grade.next");
         }
 
         private void DrawSymmetryTile(UiKit.Ui ui, BuildState state)
@@ -3617,10 +3626,10 @@ namespace Oxide.Plugins
             if (!BuildsWith(held) || !HasBuffs(player)) { UiKit.Hide(player, GradeBarUi); return; }
             var state = StateOf(player);
             DrawGradeBar(player, state);
-            if (BuildKeys == null && NeedsKeyHint(player.userID, state)) base.SendReply(player, KeyHint);
+            if (NeedsKeyHint(player.userID, state)) base.SendReply(player, KeyHint);
         }
 
-        private const string KeyHint = "<color=#FF6B12>Grade keys are not bound yet.</color> Press F1 and enter once:\n<color=#ffd966>bind rightarrow grade.next</color>\n<color=#ffd966>bind leftarrow grade.prev</color>\nThen the arrow keys change the grade you build in.";
+        private const string KeyHint = "<color=#FF6B12>Grade keys are not bound yet.</color> Press F1 and enter once (to copy: menu, Building grade):\n<color=#ffd966>bind rightarrow grade.next</color>\n<color=#ffd966>bind leftarrow grade.prev</color>\nThen the arrow keys change the grade you build in.";
         private readonly HashSet<ulong> _keysHinted = new HashSet<ulong>();
 
         // the server cannot read binds: once per visit until one of the two commands has come from the player (the bar itself sends grade.set)
@@ -3631,7 +3640,12 @@ namespace Oxide.Plugins
             var player = MenuPlayer(arg);
             if (player == null) return;
             var state = StateOf(player);
-            if (!state.GradeKeys) { state.GradeKeys = true; SaveBuildStates(); }
+            if (!state.GradeKeys)
+            {
+                state.GradeKeys = true;
+                SaveBuildStates();
+                if (UiKit.IsShown(player, GradeBarUi)) DrawGradeBar(player, state);
+            }
             KeyGrade(player, step);
         }
 
@@ -3640,7 +3654,7 @@ namespace Oxide.Plugins
             if (_grades.Count == 0) LoadGradeOptions();
             var chosen = ChosenGrade(state);
             int now = chosen == null ? 0 : (int)chosen.Grade;
-            UiKit.Panel(player, GradeBarUi, "Hud", 0.5f, 0f, 0, 88, 372, 72, false, ui =>
+            UiKit.Panel(player, GradeBarUi, "Hud", 0.5f, 0f, 0, 88, 372, state.GradeKeys ? 72 : 110, false, ui =>
             {
                 ui.Text(ui.Root, 8, 2, 200, 18, "PLACING  <color=#FF6B12>" + GradeWords[now] + "</color>", 12, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
                 ui.Text(ui.Root, 164, 2, 200, 18, "SKIN  <color=#FF6B12>" + (chosen == null || chosen.Skin == 0 ? "DEFAULT" : GradeName(chosen).ToUpperInvariant()) + "</color>", 12, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
@@ -3653,6 +3667,9 @@ namespace Oxide.Plugins
                 BarCell(ui, 3, 1, "LIST", "base.ui tab checklist", false);
                 BarCell(ui, 4, 1, "SETTINGS", "base.ui tab base.settings", false);
                 BarCell(ui, 5, 1, "SAVE", "menu.run base quicksave", false);
+                if (state.GradeKeys) return;
+                ui.Text(ui.Root, 8, 69, 356, 16, "ARROW KEYS FOR THE GRADE: click, CTRL + C, paste into F1", 10, ui.T.Muted, TextAnchor.MiddleLeft, UiKit.Strong);
+                GradeBinds(ui, ui.Root, 6, 86, 360);
             }, true);
         }
 
@@ -4067,7 +4084,7 @@ namespace Oxide.Plugins
         {
             var player = MenuPlayer(arg);
             if (player == null) return;
-            StateOf(player).MiddleMenu = !StateOf(player).MiddleMenu;
+            StateOf(player).MiddleOff = !StateOf(player).MiddleOff;
             Refresh(player);
         }
 
