@@ -242,7 +242,12 @@ namespace Oxide.Plugins
             if (!side.Personal) return side;
             var own = BaseManager.Call("SyncExport", player) as Dictionary<string, string>;
             if (own == null) { side.Personal = false; return side; }        // an older BaseManager
-            side.Export = () => BaseManager?.Call("SyncExport", player) as Dictionary<string, string> ?? new Dictionary<string, string>();
+            side.Export = () =>
+            {
+                var files = own ?? BaseManager?.Call("SyncExport", player) as Dictionary<string, string> ?? new Dictionary<string, string>();
+                own = null;     // read just now, that does for the first time
+                return files;
+            };
             side.Import = (path, json, replace) => BaseManager == null || player == null || !player.IsConnected ? "you have left" : BaseManager.Call("SyncImport", player, path, json, replace) as string;
             return side;
         }

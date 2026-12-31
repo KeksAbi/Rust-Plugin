@@ -340,7 +340,7 @@ Saved bases can be changed right in the menu: type a new name (a space becomes `
 shown (instant camera), and "Edit design" (`/base edit Name`). Editing goes on at the copy that stands near you, or gives
 you the tool to place the whole base first. What you build, upgrade and tear down goes into the last phase; "Save changes"
 (`/base save`) keeps it, "Discard" (`/base discard`) brings the saved and the standing base back as they were. "Record" adds
-a new phase instead. RCON `base.edittest` checks all of it.
+a new phase instead. RCON `base.edittest` checks all of it. RCON `base.stamptest` checks that every field of a save reaches the disk: only changed bases are turned into text again, `StampOf` tells which.
 
 A loaded base goes as low as the ground allows, but never so low that something standing on the ground in a gap of the base
 (an oil refinery, for example) would end up in it. Electrics of a loaded base without wires get power like placed ones when

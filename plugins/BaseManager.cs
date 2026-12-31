@@ -160,6 +160,7 @@ namespace Oxide.Plugins
             [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public HashSet<int> LeftOut;        // parts the last load did not put up (somebody else's plot): missing, not torn down
             [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Waiting;          // a saved plot that is not standing completely yet: a half built island never replaces it
             public bool Empty;                        // a saved plot: its owner left an empty island, nothing comes back by itself
+            public BaseSave Shallow() => (BaseSave)MemberwiseClone();
         }
 
         // ---------- runtime ----------
@@ -259,6 +260,7 @@ namespace Oxide.Plugins
             timer.Every(5f, KeepAlive);
             timer.Every(0.5f, ZoneTick);
             timer.Every(AutosaveEvery, Autosave);
+            foreach (object kept in new object[] { _bases, _undo, _backups }) WriteText(System.IO.TextWriter.Null, kept);     // the texts are made now and not at the first save while somebody plays
             timer.Every(1f, BuildHudTick);
             timer.Every(ModuleTick, ModuleTickAll);
             // loaded before cupboards got their owner: nobody could build there
@@ -332,7 +334,7 @@ namespace Oxide.Plugins
             string file = FileOf(name), fresh = FileOf(name + "_new");
             try
             {
-                Interface.Oxide.DataFileSystem.WriteObject(name + "_new", data);
+                using (var stream = new System.IO.StreamWriter(fresh, false, new System.Text.UTF8Encoding(false), 1 << 16)) WriteText(stream, data);
                 if (System.IO.File.Exists(file)) System.IO.File.Replace(fresh, file, file + ".bak");
                 else System.IO.File.Move(fresh, file);
                 return true;
@@ -340,6 +342,126 @@ namespace Oxide.Plugins
             catch (Exception e) { PrintWarning("Safe write of " + name + " failed, writing directly: " + e.Message); }
             try { Interface.Oxide.DataFileSystem.WriteObject(name, data); return true; }
             catch (Exception e) { PrintWarning("Could not write " + name + ": " + e.Message); return false; }
+        }
+
+        // The files hold several MB and mostly one base has changed: the text of every other one is kept. All of them anew took over half a second each time.
+        private class BaseText : JsonConverter
+        {
+            public override bool CanConvert(Type type) => type == typeof(BaseSave);
+            public override bool CanRead => false;
+            public override object ReadJson(JsonReader reader, Type type, object old, JsonSerializer serializer) { throw new NotSupportedException(); }
+            public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer) => writer.WriteRawValue(TextOf(_texts, (BaseSave)value, b => JsonConvert.SerializeObject(b)));
+        }
+
+        private static void WriteText(System.IO.TextWriter to, object data)
+        {
+            var writer = new JsonSerializer();
+            writer.Converters.Add(new BaseText());
+            writer.Serialize(to, data);
+        }
+
+        private class Text { public ulong Stamp; public string Json; }
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BaseSave, Text> _texts = new System.Runtime.CompilerServices.ConditionalWeakTable<BaseSave, Text>(),
+            _shared = new System.Runtime.CompilerServices.ConditionalWeakTable<BaseSave, Text>();      // as the file has it; as SyncExport gives it away
+
+        private static string TextOf(System.Runtime.CompilerServices.ConditionalWeakTable<BaseSave, Text> texts, BaseSave b, Func<BaseSave, string> make)
+        {
+            var t = texts.GetOrCreateValue(b);
+            ulong stamp = StampOf(b);
+            if (t.Json == null || t.Stamp != stamp) { t.Json = make(b); t.Stamp = stamp; }
+            return t.Json;
+        }
+
+        // Changes with everything a base holds. A new field goes in here too, base.stamptest finds forgotten ones
+        private static ulong StampOf(BaseSave b)
+        {
+            ulong h = 14695981039346656037UL;
+            Mix(ref h, b.Name); Mix(ref h, b.Desc); Mix(ref h, b.Author); Mix(ref h, b.From); Mix(ref h, b.On);
+            Mix(ref h, (b.Finished ? 1 : 0) | (b.PowerOn ? 2 : 0) | (b.CropsGrown ? 4 : 0) | (b.Timeline ? 8 : 0) | (b.Quick ? 16 : 0) | (b.HasAnchor ? 32 : 0) | (b.HasArea ? 64 : 0) |
+                (b.Public ? 128 : 0) | (b.Auto ? 256 : 0) | (b.Waiting ? 512 : 0) | (b.Empty ? 1024 : 0));
+            Mix(ref h, b.NextId); Mix(ref h, b.Loads);
+            Mix(ref h, b.AX); Mix(ref h, b.AY); Mix(ref h, b.AZ); Mix(ref h, b.AYaw);
+            Mix(ref h, b.AreaX0); Mix(ref h, b.AreaY0); Mix(ref h, b.AreaZ0); Mix(ref h, b.AreaX1); Mix(ref h, b.AreaY1); Mix(ref h, b.AreaZ1);
+            Mix(ref h, b.RX); Mix(ref h, b.RY); Mix(ref h, b.RZ); Mix(ref h, b.RYaw); Mix(ref h, b.PX); Mix(ref h, b.PY); Mix(ref h, b.PZ);
+            Mix(ref h, b.Ents?.Count ?? -1);
+            if (b.Ents != null)
+                foreach (var e in b.Ents)
+                {
+                    Mix(ref h, e.Id); Mix(ref h, e.Prefab); Mix(ref h, e.X); Mix(ref h, e.Y); Mix(ref h, e.Z); Mix(ref h, e.RX); Mix(ref h, e.RY); Mix(ref h, e.RZ);
+                    Mix(ref h, (long)e.Skin); Mix(ref h, e.Group); Mix(ref h, e.Parent); Mix(ref h, e.Bone); Mix(ref h, e.Top); Mix(ref h, e.Corners);
+                    Mix(ref h, e.SoftX); Mix(ref h, e.SoftZ); Mix(ref h, e.On ? 1 : 0); Mix(ref h, e.Num); Mix(ref h, e.Items);
+                }
+            Mix(ref h, b.Events?.Count ?? -1);
+            if (b.Events != null) foreach (var e in b.Events) { Mix(ref h, e.E); Mix(ref h, e.T); Mix(ref h, e.G); Mix(ref h, (long)e.S); Mix(ref h, e.C); }
+            Mix(ref h, b.Phases?.Count ?? -1);
+            if (b.Phases != null)
+                foreach (var p in b.Phases)
+                {
+                    Mix(ref h, p.Name); Mix(ref h, p.End); Mix(ref h, p.Saved); Mix(ref h, p.Open ? 1 : 0); Mix(ref h, p.Tcs); Mix(ref h, p.Blocks); Mix(ref h, p.Deployables);
+                    Mix(ref h, p.Cost); Mix(ref h, p.Upkeep);
+                    Mix(ref h, p.Wires?.Count ?? -1);
+                    if (p.Wires != null) foreach (var w in p.Wires) { Mix(ref h, w.From); Mix(ref h, w.Out); Mix(ref h, w.To); Mix(ref h, w.In); Mix(ref h, w.Colour); Mix(ref h, w.Points); }
+                }
+            Mix(ref h, b.Tags?.Count ?? -1);
+            if (b.Tags != null) foreach (var tag in b.Tags) Mix(ref h, tag);
+            Mix(ref h, b.LeftOut?.Count ?? -1);
+            if (b.LeftOut != null) foreach (int id in b.LeftOut) Mix(ref h, id);
+            if (b.Before != null) Mix(ref h, (long)StampOf(b.Before));
+            return h;
+        }
+
+        private static void Mix(ref ulong h, long x) { h = (h ^ (ulong)x) * 1099511628211UL; h ^= h >> 29; }
+        private static void Mix(ref ulong h, float x) => Mix(ref h, (long)x.GetHashCode() + 7);
+        private static void Mix(ref ulong h, string x) => Mix(ref h, x == null ? -3L : (long)x.GetHashCode() * 31 + x.Length);
+        private static void Mix(ref ulong h, List<float> x) { Mix(ref h, x?.Count ?? -1); if (x != null) foreach (float f in x) Mix(ref h, f); }
+        private static void Mix(ref ulong h, Dictionary<string, int> x) { Mix(ref h, x?.Count ?? -1); if (x != null) foreach (var p in x) { Mix(ref h, p.Key); Mix(ref h, p.Value); } }
+        private static void Mix(ref ulong h, List<Stored> x)
+        {
+            Mix(ref h, x?.Count ?? -1);
+            if (x == null) return;
+            foreach (var i in x)
+            {
+                Mix(ref h, i.N); Mix(ref h, i.A); Mix(ref h, i.P); Mix(ref h, i.Ammo); Mix(ref h, i.Data); Mix(ref h, i.Bp); Mix(ref h, i.Cap); Mix(ref h, i.Cell); Mix(ref h, i.Turn);
+                Mix(ref h, (long)i.S); Mix(ref h, i.C); Mix(ref h, i.M); Mix(ref h, i.Name); Mix(ref h, i.Text); Mix(ref h, i.AmmoType); Mix(ref h, i.In);
+            }
+        }
+
+        // RCON: every field of a save, changed one after the other, must change the stamp, else its change would not reach the disk
+        [ConsoleCommand("base.stamptest")]
+        private void StampTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var bad = new List<string>();
+            var b = new BaseSave { Name = "a", LeftOut = new HashSet<int> { 1 }, Before = new BaseSave() };
+            b.Ents.Add(new Ent { Corners = new List<float> { 1f }, Items = new List<Stored> { new Stored { In = new List<Stored> { new Stored() } } } });
+            b.Events.Add(new Ev());
+            b.Phases.Add(new Phase { Wires = new List<Wire> { new Wire { Points = new List<float> { 1f } } }, Cost = new Dictionary<string, int> { { "wood", 1 } } });
+            int fields = 0;
+            foreach (object o in new object[] { b, b.Ents[0], b.Ents[0].Items[0], b.Ents[0].Items[0].In[0], b.Events[0], b.Phases[0], b.Phases[0].Wires[0], b.Before })
+                foreach (var field in o.GetType().GetFields())
+                {
+                    object old = field.GetValue(o), other = old is bool ? !(bool)old : old is int ? (int)old + 1 : old is uint ? (uint)old + 1u : old is ulong ? (object)((ulong)old + 1UL) : old is float ? (float)old + 0.001f :
+                        field.FieldType == typeof(string) ? (object)(old + "x") : null;
+                    ulong stamp = StampOf(b);
+                    if (other == null && old == null) other = Activator.CreateInstance(field.FieldType);
+                    field.SetValue(o, other);
+                    if (StampOf(b) == stamp) bad.Add(o.GetType().Name + "." + field.Name);
+                    field.SetValue(o, old);
+                    if (StampOf(b) != stamp) bad.Add(o.GetType().Name + "." + field.Name + " back");
+                    fields++;
+                }
+            // what is written is what the plain way writes, also after a change
+            var all = new Dictionary<ulong, List<BaseSave>> { { 1, new List<BaseSave> { b, new BaseSave { Name = "b" } } } };
+            for (int i = 0; i < 2; i++, b.Ents[0].Items[0].A = 7)
+                if (JsonConvert.SerializeObject(all, Formatting.None, new BaseText()) != JsonConvert.SerializeObject(all)) bad.Add("text " + i);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            string real = JsonConvert.SerializeObject(_bases, Formatting.None, new BaseText());
+            double first = watch.Elapsed.TotalMilliseconds;
+            watch.Restart();
+            string again = JsonConvert.SerializeObject(_bases, Formatting.None, new BaseText());
+            double second = watch.Elapsed.TotalMilliseconds;
+            if (real != again || real != JsonConvert.SerializeObject(_bases)) bad.Add("the real bases are written in another way");
+            Puts("stamptest: " + (bad.Count == 0 ? "PASS " : "FAIL " + string.Join(", ", bad.ToArray()) + " ") + fields + " fields, " + real.Length / 1024 + " KB, first " + first.ToString("0") + " ms, again " + second.ToString("0") + " ms");
         }
 
         // a broken file is put aside and the one before it is used, so nothing gets overwritten with an empty list
@@ -979,9 +1101,10 @@ namespace Oxide.Plugins
         private static BaseSave Clone(BaseSave b) => JsonConvert.DeserializeObject<BaseSave>(JsonConvert.SerializeObject(b));
 
         // a copy without its place in this world
-        private static BaseSave Portable(BaseSave b)
+        private static BaseSave Portable(BaseSave b) => Strip(Clone(b));
+
+        private static BaseSave Strip(BaseSave copy)
         {
-            var copy = Clone(b);
             copy.Before = null;
             copy.From = copy.Author = null;           // whose it is stays on this server
             copy.Public = false;
@@ -1081,9 +1204,9 @@ namespace Oxide.Plugins
             var files = new Dictionary<string, string>();
             // not what the server saved by itself, and not what he took from others: that is theirs to publish
             foreach (var b in BasesOf(player))
-                if (b.Phases.Count > 0 && !b.Auto && b.From == null && ValidName(b.Name)) files["bases/" + b.Name + ".json"] = JsonConvert.SerializeObject(Portable(b), Formatting.Indented);
+                if (b.Phases.Count > 0 && !b.Auto && !IsSlot(b.Name) && b.From == null && ValidName(b.Name)) files["bases/" + b.Name + ".json"] = TextOf(_shared, b, x => JsonConvert.SerializeObject(Strip(x.Shallow()), Formatting.Indented));
             foreach (var m in ModulesOf(player.userID))
-                if (m.Save.Phases.Count > 0 && m.Save.From == null && ValidName(m.Save.Name)) files["modules/" + m.Save.Name + ".json"] = JsonConvert.SerializeObject(new Module { Kind = m.Kind, Save = Portable(m.Save) }, Formatting.Indented);
+                if (m.Save.Phases.Count > 0 && m.Save.From == null && ValidName(m.Save.Name)) files["modules/" + m.Save.Name + ".json"] = JsonConvert.SerializeObject(new Module { Kind = m.Kind, Save = Strip(m.Save.Shallow()) }, Formatting.Indented);
             return files;
         }
 
@@ -1835,14 +1958,18 @@ namespace Oxide.Plugins
         }
 
         // no grade argument: Carbon unboxes it, and a plugin calling this hook with a null grade threw in the dispatcher
+        private readonly HashSet<ulong> _upgraded = new HashSet<ulong>();     // player and building: those that are looked at in a moment: a whole base upgraded at once calls this for every block
+
         private void OnStructureUpgrade(BuildingBlock block, BasePlayer player)
         {
             if (_quiet || block == null || block.net == null || player == null) return;
             var s = SessionOf(player);
             if (s == null || !s.Tracking) return;
-            ulong nid = block.net.ID.Value;
+            ulong nid = block.net.ID.Value, look = (player.userID << 32) + block.buildingID;
+            if (block.buildingID != 0 && s.Map.ContainsKey(nid) && !_upgraded.Add(look)) return;
             timer.Once(TrackDelay, () =>
             {
+                _upgraded.Remove(look);
                 int id;
                 if (block == null || block.IsDestroyed || !s.Map.TryGetValue(nid, out id) || !s.Tracking) return;
                 // this block first, then symmetric twins upgraded by another plugin (no hook): every tracked block
@@ -2370,7 +2497,7 @@ namespace Oxide.Plugins
                 if (s.Label == null) s.Label = open.Name;
             }
             var result = Saved.Failed;
-            if (!auto) SyncChanged(player);
+            if (!auto && !IsSlot(b.Name)) SyncChanged(player);      // the island saves itself every few minutes, that is nothing for GitHub
             try { result = SaveNow(player, s, label ?? s.Label, finish, quiet, auto); }
             finally
             {
