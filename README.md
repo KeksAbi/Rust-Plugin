@@ -19,6 +19,7 @@ and a **main** server with a PvP and build lobby.
 | `plugins/BaseManager.cs` | Save whole bases in phases, rebuild them animated, cost and raid calculator |
 | `plugins/Lorax.cs` | Faster nodes, trees, farming and animals |
 | `plugins/MlrsBattery.cs` | `/mlrs`: a row of synced MLRS trucks, fired one by one, all at once or in groups |
+| `plugins/MortarPreview.cs` | Shows whoever operates a mortar the flight path, the impact and the spread, `/mortar` switches it; console `mortar.test` |
 | `plugins/Summon.cs` | `/summon bradley\|chinook\|patrol [amount] [drive]`: tanks and helicopters where you look, hostile or driven by yourself; console `summon.test` |
 | `plugins/Loadout.cs` | `/loadout`: save, load and clear your whole inventory; `/easylocker`, `/easybox`: fill lockers and boxes with a hammer (everybody with build rights) |
 | `plugins/MapForge.cs` | Main only, console, makes the map: `forge.world <name>` moves the procedural map into one corner of a 6000 world, `forge.build <name>` raises islands far out at sea (lobby, build plots, godrocks, arenas like Nuketown; build plots are flat squares in rows, around the others hills hide the mainland) and walls in fight boxes in the natural landscape, `forge.lobby <name>` shapes the four-biome lobby. Files go to `maps_public/`. `forge.verify` checks the loaded map, `forge.boxes` is a dry run of the box search |
@@ -368,6 +369,18 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
 - Whatever you do in one truck counts for all: rockets you put in or take out, the target you set from the seat.
   Firing from the seat starts the row (that truck first). Rockets belong to you, so they show on your map.
 - Targets closer than 200 m are out of the MLRS range; `/mlrs pos` warns about it.
+
+## Mortar Preview (`plugins/MortarPreview.cs`)
+
+- Get on a mortar: a row of blue spheres shows the flight path of the next shell, the big red one where it explodes, eight small
+  red ones the edge of the area it can land in. The game adds a random offset to every shot, so the big one is the
+  middle, not a promise. The preview follows the aim about 7 times a second and knows terrain, water and buildings.
+- Only the player on the mortar gets the spheres, no admin rights needed. Getting off, dying or leaving removes them.
+- `/mortar` switches it off and on for yourself, remembered in `carbon/data/MortarPreview.json`.
+- It works everywhere. For raids without it set `"Works in raid rooms": false` in `carbon/configs/MortarPreview.json` and
+  reload the plugin (uses `IsRaidRoom` of `Lobby`).
+- RCON self-check: `mortar.test` fires real shells without damage from a platform far from everything and compares them with
+  the preview, in metres (about 30 seconds; `mortar.test sea` does it over water).
 
 ## Summon (`plugins/Summon.cs`, admins)
 
