@@ -229,6 +229,7 @@ namespace Oxide.Plugins
             try { _photos = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, string>>(Name + "_photos"); }
             catch (Exception e) { PrintWarning("Could not read photos: " + e.Message); }
             if (_photos == null) _photos = new Dictionary<string, string>();
+            _votes = ReadSafe<Dictionary<string, Dictionary<ulong, int>>>(VoteFile) ?? _votes;
             if (_bases.Count == 0) MigrateFootprints();
             try { _noAutosave = Interface.Oxide.DataFileSystem.ReadObject<HashSet<ulong>>(Name + "_noautosave") ?? _noAutosave; }
             catch (Exception e) { PrintWarning("Could not read the autosave settings: " + e.Message); }
@@ -1117,6 +1118,7 @@ namespace Oxide.Plugins
             if (b == null) { SendReply(player, "No base '" + name + "'. /base list"); return; }
             BasesOf(player).Remove(b);
             Forget(player, b);
+            DropVotes(player.userID + "|" + b.Name);
             InvalidateCaches(b);
             SaveData();
             SendReply(player, "Base '" + b.Name + "' deleted.");
@@ -1787,6 +1789,7 @@ namespace Oxide.Plugins
             if (ui.Base == b.Name) ui.Base = name;
             Unlock(PreviewOf(player));
             bool copy = IsSlot(b.Name) && name.StartsWith(EarlierName);      // PlotTools puts a slot aside
+            MoveVotes(player.userID, b.Name, name);
             b.Name = name;
             b.Auto = false;                           // a name from the player: it is his now
             if (copy) KeepNewest(player, b);
@@ -5392,7 +5395,8 @@ namespace Oxide.Plugins
         // ---------- save window: title, tags, description, and who may see it ----------
 
         private const int MaxTags = 8;
-        private static readonly string[] UsualTags = { "solo", "duo", "trio", "4man", "6man", "8man", "bunker", "cheap", "starter", "boat" };
+        private static readonly string[] UsualTags = { "solo", "duo", "trio", "4man", "6man", "8man", "bunker", "cheap", "starter", "boat" },
+            GatherTags = { "2x", "3x", "5x", "10x" };                // the server it is meant for: how much more a hit gives there
 
         private class Draft
         {
@@ -5505,20 +5509,20 @@ namespace Oxide.Plugins
                 else if (i == d.Tags.Count) ui.Field(card, x, y, 132, 30, "", "base.ui save tag", 12);
                 else ui.Panel(card, x, y, 132, 30, ui.T.Quiet, 10);
             }
-            float tx = 24f;
-            foreach (var tag in UsualTags.Where(t => !d.Tags.Contains(t)))
+            float tx = 24f, ty = 178f;
+            foreach (var tag in UsualTags.Concat(GatherTags).Where(t => !d.Tags.Contains(t)))
             {
                 float w = UiKit.Ui.Width(tag, 12) + 20f;
-                if (tx + w > 576f) break;
-                ui.Secondary(card, tx, 178, w, 24, tag, d.Tags.Count < MaxTags ? "base.ui save chip " + tag : null, null, 12);
+                if (tx + w > 576f) { if (ty > 178f) break; tx = 24f; ty = 206f; }
+                ui.Secondary(card, tx, ty, w, 24, tag, d.Tags.Count < MaxTags ? "base.ui save chip " + tag : null, null, 12);
                 tx += w + 6f;
             }
-            ui.Text(card, 24, 212, 300, 20, "Description (optional)", 13, ui.T.Muted);
-            ui.Field(card, 24, 234, 552, 34, d.Desc, "base.ui save desc", 200);
-            ui.Text(card, 24, 284, 480, 24, "Published", 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
-            ui.Text(card, 24, 306, 480, 20, "Everybody on this server finds it in the base browser and can load it.", 12, ui.T.Muted);
-            ui.Toggle(card, 532, 290, d.Public, "base.ui save public");
-            if (d.Error != null) ui.Text(card, 24, 344, 552, 22, d.Error, 13, UiKit.Ink(UiKit.Pvp), TextAnchor.MiddleCenter);
+            ui.Text(card, 24, 238, 300, 20, "Description (optional)", 13, ui.T.Muted);
+            ui.Field(card, 24, 260, 552, 34, d.Desc, "base.ui save desc", 200);
+            ui.Text(card, 24, 306, 480, 24, "Published", 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            ui.Text(card, 24, 328, 480, 20, "Everybody on this server finds it in the base browser and can load it.", 12, ui.T.Muted);
+            ui.Toggle(card, 532, 312, d.Public, "base.ui save public");
+            if (d.Error != null) ui.Text(card, 24, 353, 552, 22, d.Error, 13, UiKit.Ink(UiKit.Pvp), TextAnchor.MiddleCenter);
             ui.Secondary(card, 24, 380, 176, 38, "Cancel", "base.ui open");
             if (d.Edit != null) { ui.Primary(card, 212, 380, 364, 38, "Save changes", "base.ui save apply", UiKit.Build, "check"); return; }
             ui.Secondary(card, 212, 380, 176, 38, "Override", "base.ui save override");
@@ -5638,8 +5642,11 @@ namespace Oxide.Plugins
 
         private class Browse
         {
-            public string Query = "", Tag, Show;      // Show: "bases" or "modules" only
-            public int Page;
+            public string Query = "", Show;           // Show: "bases" or "modules" only
+            public List<string> Tags = new List<string>();   // it has to have all of them
+            public int Page, Min;                     // Min: this average rating or better, 0 = all
+            public bool Best;                         // best rated first instead of most loaded
+            public string Open;                       // Key of the one whose details are shown
         }
 
         private class Shared
@@ -5647,6 +5654,50 @@ namespace Oxide.Plugins
             public ulong Owner;
             public BaseSave Base;
             public Module Module;                     // null = a whole base
+            public Dictionary<ulong, int> Votes = NoVotes;
+            public string Id => Module != null ? ModuleId(Module) : Base.Name;
+            public string Key => Owner + "|" + Id;
+        }
+
+        // Votes have a file of their own: bases go to the public repository, who voted must not
+        private const string VoteFile = "BaseManager_votes";
+        private const int MaxStars = 10;
+        private static readonly Dictionary<ulong, int> NoVotes = new Dictionary<ulong, int>();
+        private Dictionary<string, Dictionary<ulong, int>> _votes = new Dictionary<string, Dictionary<ulong, int>>();      // Shared.Key -> voter -> stars
+
+        // the code never changes, the name does; no base can have a dot in its name
+        private static string ModuleId(Module m) => "module." + m.Code;
+
+        // as it is shown, so "8 or better" fits what one reads
+        private static double Average(Dictionary<ulong, int> votes) => votes.Count == 0 ? 0 : Math.Round(votes.Values.Average(), 1);
+
+        // Counts as if five more people had given the middle: one 10 does not beat twenty times 9. Nobody voted = last
+        private static double Score(Dictionary<ulong, int> votes) => votes.Count == 0 ? 0 : (votes.Values.Sum() + 5 * 5.5) / (votes.Count + 5);
+
+        // null = counted, else why not. A second vote of the same player replaces his first
+        private string Vote(ulong voter, Shared hit, int stars)
+        {
+            if (hit == null) return "This is not published any more.";
+            if (hit.Owner == voter) return "You cannot rate your own work.";
+            if (stars < 1 || stars > MaxStars) return "Rate it from 1 to " + MaxStars + ".";
+            Dictionary<ulong, int> votes;
+            if (!_votes.TryGetValue(hit.Key, out votes)) _votes[hit.Key] = votes = new Dictionary<ulong, int>();
+            int before;
+            if (votes.TryGetValue(voter, out before) && before == stars) return null;
+            votes[voter] = stars;
+            WriteSafe(VoteFile, _votes);
+            return null;
+        }
+
+        private void DropVotes(string key) { if (_votes.Remove(key)) WriteSafe(VoteFile, _votes); }
+
+        private void MoveVotes(ulong owner, string from, string to)
+        {
+            Dictionary<ulong, int> votes;
+            if (!_votes.TryGetValue(owner + "|" + from, out votes)) return;
+            _votes.Remove(owner + "|" + from);
+            _votes[owner + "|" + to] = votes;
+            WriteSafe(VoteFile, _votes);
         }
 
         private readonly Dictionary<ulong, Browse> _browse = new Dictionary<ulong, Browse>();
@@ -5654,6 +5705,7 @@ namespace Oxide.Plugins
 
         private List<Shared> Published() => _bases.SelectMany(p => p.Value.Where(b => b.Public && b.Phases.Count > 0).Select(b => new Shared { Owner = p.Key, Base = b }))
             .Concat(_modules.SelectMany(p => p.Value.Where(m => m.Save.Public && m.Save.Phases.Count > 0).Select(m => new Shared { Owner = p.Key, Base = m.Save, Module = m })))
+            .Select(x => { Dictionary<ulong, int> votes; if (_votes.TryGetValue(x.Key, out votes)) x.Votes = votes; return x; })
             .OrderByDescending(x => x.Base.Loads).ThenByDescending(x => x.Base.Phases[x.Base.Phases.Count - 1].Saved).ToList();
 
         // every word has to be in the title or in a tag
@@ -5665,20 +5717,74 @@ namespace Oxide.Plugins
             return true;
         }
 
+        // what the search, the tags and the rating leave over, in the chosen order
+        private static List<Shared> Find(List<Shared> all, Browse s)
+        {
+            var found = all.Where(x => Matches(x.Base, s.Query, null) && s.Tags.All(x.Base.Tags.Contains) && Average(x.Votes) >= s.Min);
+            return (s.Best ? found.OrderByDescending(x => Score(x.Votes)) : found).ToList();
+        }
+
         private void DrawBrowser(BasePlayer player)
         {
             Browse s;
             if (!_browse.TryGetValue(player.userID, out s)) _browse[player.userID] = s = new Browse();
             _drafts.Remove(player.userID);
             UiOf(player).Window = true;
-            UiKit.ShowBuild(player, BasesPage, !CanUse(player), false, ui => DrawBrowserPage(ui, Published(), s));
+            UiKit.ShowBuild(player, BasesPage, !CanUse(player), false, ui =>
+            {
+                var all = Published();
+                var open = s.Open == null ? null : all.FirstOrDefault(x => x.Key == s.Open);
+                if (open != null) DrawSharedPage(ui, open, player.userID); else DrawBrowserPage(ui, all, s, player.userID);
+            });
         }
 
-        private void DrawBrowserPage(UiKit.Ui ui, List<Shared> all, Browse s)
+        // one of them: everything about it, and the stars to rate it
+        private static void DrawSharedPage(UiKit.Ui ui, Shared hit, ulong me)
+        {
+            var b = hit.Base;
+            var p = b.Phases[b.Phases.Count - 1];
+            ui.Header(b.Name, (hit.Module != null ? "Module: " + KindName(hit.Module.Kind) + ", by " : "by ") + UiKit.Plain(b.Author ?? "somebody") + ", " + (hit.Module != null ? PartsOf(b) : p.Blocks) + " parts, loaded " + b.Loads + (b.Loads == 1 ? " time" : " times"));
+            ui.Secondary(ui.Root, 838, 18, 134, 36, "Back", "base.ui browse back", "chevron-left");
+            string card = ui.Card(ui.Root, 200, 76, 600, 400);
+            ui.Text(card, 24, 14, 300, 20, "Description", 13, ui.T.Muted);
+            ui.Text(card, 24, 36, 552, 54, string.IsNullOrEmpty(b.Desc) ? "-" : UiKit.Plain(b.Desc), 13, ui.T.Text, TextAnchor.UpperLeft);
+            float cx = 24f;
+            foreach (var c in p.Cost.OrderByDescending(c => c.Value).Take(7))
+            {
+                ui.Item(card, c.Key, cx, 99, 17);
+                ui.Text(card, cx + 21, 98, 54, 18, c.Value < 10000 ? c.Value.ToString() : c.Value / 1000 + "k", 13, ui.T.Text);
+                cx += 78f;
+            }
+            float tx = 24f, ty = 128f;
+            foreach (var tag in b.Tags)
+            {
+                if (tx + UiKit.Ui.Width(tag, 11) * 0.88f + 20f > 576f) { tx = 24f; ty += 25f; }
+                tx += ui.Badge(card, tx, ty, tag, UiKit.Build) + 5f;
+            }
+            int mine;
+            hit.Votes.TryGetValue(me, out mine);
+            ui.Text(card, 24, 188, 120, 24, "Rating", 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
+            ui.Text(card, 276, 188, 300, 24, hit.Votes.Count == 0 ? "No votes yet" : Stars(hit.Votes) + " of " + MaxStars + (hit.Votes.Count == 1 ? ", 1 vote" : ", " + hit.Votes.Count + " votes"), 15, ui.T.Text, TextAnchor.MiddleRight, UiKit.Display);
+            for (int i = 1; i <= MaxStars; i++)
+            {
+                float x = 24f + (i - 1) * 55.5f;
+                string star = hit.Owner == me ? ui.Panel(card, x, 220, 52, 52, ui.T.Quiet, 10) : ui.Tap(card, x, 220, 52, 52, "base.ui browse rate " + hit.Owner + " " + hit.Id + " " + i, ui.T.Fill, ui.T.FillHover, ui.T.FillPressed, 10);
+                ui.Text(star, 0, 3, 52, 28, "★", 20, i <= mine ? UiKit.Warn : ui.T.Faint, TextAnchor.MiddleCenter, UiKit.Display);
+                ui.Text(star, 0, 31, 52, 16, i.ToString(), 12, i <= mine ? ui.T.Text : ui.T.Muted, TextAnchor.MiddleCenter, UiKit.Strong);
+            }
+            ui.Text(card, 24, 282, 552, 22, hit.Owner == me ? "This is yours: only others can rate it." : mine > 0 ? "Your rating: " + mine + ". Click another star to change it." : "Click a star to rate it.", 13, ui.T.Muted);
+            if (hit.Module != null) ui.Primary(card, 400, 340, 176, 38, "Add", "base.ui browse add " + hit.Module.Code, UiKit.Build, "plus");
+            else ui.Primary(card, 400, 340, 176, 38, "Load", "base.ui browse load " + hit.Owner + " " + b.Name, UiKit.Build, "download");
+        }
+
+        // the title font is the one that has a star
+        private static string Stars(Dictionary<ulong, int> votes) => "★ " + Average(votes).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+
+        private void DrawBrowserPage(UiKit.Ui ui, List<Shared> all, Browse s, ulong me = 0)
         {
             int modules = all.Count(x => x.Module != null), bases = all.Count - modules;
             if (s.Show != null) all = all.Where(x => x.Module != null == (s.Show == "modules")).ToList();
-            var found = all.Where(x => Matches(x.Base, s.Query, s.Tag)).ToList();
+            var found = Find(all, s);
             ui.Header(s.Show == "modules" ? "Module browser" : "Base browser", bases + (bases == 1 ? " base, " : " bases, ") + modules + (modules == 1 ? " module" : " modules") + (found.Count != all.Count ? ", " + found.Count + " found" : ""));
             if (s.Show == "modules") ui.Secondary(ui.Root, 300, 18, 134, 36, "My modules", "base.ui tab " + ModulesPage, "chevron-left");
             else ui.Secondary(ui.Root, 300, 18, 134, 36, "My builds", "base.ui open", "chevron-left");
@@ -5686,7 +5792,7 @@ namespace Oxide.Plugins
             ui.Text(ui.Root, 440, 18, 160, 36, "Search title or tag", 13, ui.T.Muted, TextAnchor.MiddleRight);
             ui.Secondary(ui.Root, 936, 18, 36, 36, null, "base.ui browse reset", "x", 13);
 
-            // the tags people really use, most used first
+            // the gather rates, then the tags people really use, most used first
             float x0 = 28f;
             foreach (var show in new[] { "All", "Bases", "Modules" })
             {
@@ -5697,11 +5803,11 @@ namespace Oxide.Plugins
                 x0 += w + 6f;
             }
             x0 += 18f;
-            foreach (var tag in all.SelectMany(x => x.Base.Tags).GroupBy(t => t).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key))
+            foreach (var tag in (s.Show == "modules" ? new string[0] : GatherTags).Concat(all.SelectMany(x => x.Base.Tags).Where(t => !GatherTags.Contains(t)).GroupBy(t => t).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key)))
             {
                 float w = UiKit.Ui.Width(tag, 12) + 24f;
                 if (x0 + w > 972f) break;
-                if (tag == s.Tag) ui.Primary(ui.Root, x0, 72, w, 26, tag, "base.ui browse tag " + tag, UiKit.Build, null, 12);
+                if (s.Tags.Contains(tag)) ui.Primary(ui.Root, x0, 72, w, 26, tag, "base.ui browse tag " + tag, UiKit.Build, null, 12);
                 else ui.Secondary(ui.Root, x0, 72, w, 26, tag, "base.ui browse tag " + tag, null, 12);
                 x0 += w + 6f;
             }
@@ -5713,7 +5819,7 @@ namespace Oxide.Plugins
                 string empty = ui.Card(ui.Root, 28, 110, 944, 366);
                 ui.Icon(empty, "search", 455, 110, 34, ui.T.Faint);
                 ui.Text(empty, 0, 160, 944, 30, all.Count == 0 ? "Nothing published yet" : "Nothing found", 20, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
-                ui.Text(empty, 0, 194, 944, 24, all.Count == 0 ? "Save a build or a module and publish it, then it shows up here." : "Try another word or another tag.", 13, ui.T.Muted, TextAnchor.MiddleCenter);
+                ui.Text(empty, 0, 194, 944, 24, all.Count == 0 ? "Save a build or a module and publish it, then it shows up here." : "Try another word, tag or rating.", 13, ui.T.Muted, TextAnchor.MiddleCenter);
             }
             const float cw = 306f, ch = 116f;
             for (int i = 0; i < BrowserPageSize && s.Page * BrowserPageSize + i < found.Count; i++)
@@ -5722,11 +5828,16 @@ namespace Oxide.Plugins
                 var b = hit.Base;
                 var p = b.Phases[b.Phases.Count - 1];
                 string box = ui.Box(ui.Root, 28 + i % 3 * (cw + 13f), 110 + i / 3 * (ch + 10f), cw, ch, ui.Step(i / 3));
-                string card = ui.Card(box, 0, 0, cw, ch, 14);
+                string card = ui.CardTap(box, 0, 0, cw, ch, "base.ui browse details " + hit.Owner + " " + hit.Id, 14);
                 ui.Text(card, 14, 8, 196, 22, b.Name, 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
                 ui.Text(card, 14, 28, 196, 18, "by " + UiKit.Plain(b.Author ?? "somebody") + ", " + (hit.Module != null ? PartsOf(b) : p.Blocks) + " parts", 12, ui.T.Muted);
-                if (hit.Module != null) ui.Text(card, 14, 46, 278, 18, "Module: " + KindName(hit.Module.Kind), 12, ui.T.Accent);
-                else ui.Text(card, 14, 46, 278, 18, b.Desc.Length > 46 ? UiKit.Plain(b.Desc.Substring(0, 45)) + "…" : UiKit.Plain(b.Desc), 12, ui.T.Muted);
+                if (hit.Module != null) ui.Text(card, 14, 46, 180, 18, "Module: " + KindName(hit.Module.Kind), 12, ui.T.Accent);
+                else ui.Text(card, 14, 46, 180, 18, b.Desc.Length > 30 ? UiKit.Plain(b.Desc.Substring(0, 29)) + "…" : UiKit.Plain(b.Desc), 12, ui.T.Muted);
+                int mine;
+                hit.Votes.TryGetValue(me, out mine);
+                if (hit.Votes.Count > 0) ui.Text(card, 194, 46, 100, 18, Stars(hit.Votes) + " (" + hit.Votes.Count + ")", 12, UiKit.Warn, TextAnchor.MiddleRight, UiKit.Display);
+                else if (hit.Owner != me) ui.Text(card, 194, 46, 100, 18, "★ Rate", 12, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Display);
+                if (mine > 0) ui.Text(card, 234, 88, 60, 20, "You: " + mine, 12, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
                 float cx = 14f;
                 foreach (var c in p.Cost.OrderByDescending(c => c.Value).Take(4))
                 {
@@ -5735,14 +5846,17 @@ namespace Oxide.Plugins
                     cx += 70f;
                 }
                 float tx = 14f;
-                foreach (var tag in b.Tags.Take(4))
+                foreach (var tag in b.Tags.OrderByDescending(GatherTags.Contains).Take(4))
                 {
-                    if (tx + UiKit.Ui.Width(tag, 11) * 0.88f + 20f > cw - 10f) break;
+                    if (tx + UiKit.Ui.Width(tag, 11) * 0.88f + 20f > cw - (mine > 0 ? 64f : 10f)) break;
                     tx += ui.Badge(card, tx, 88, tag, UiKit.Build) + 5f;
                 }
                 if (hit.Module != null) ui.Primary(card, cw - 86, 12, 74, 30, "Add", "base.ui browse add " + hit.Module.Code, UiKit.Build, null, 13);
                 else ui.Primary(card, cw - 86, 12, 74, 30, "Load", "base.ui browse load " + hit.Owner + " " + b.Name, UiKit.Build, null, 13);
             }
+            ui.Segments(ui.Root, 28, 488, 230, 30, new[] { new[] { "loads", "Most loaded" }, new[] { "best", "Best rated" } }, s.Best ? "best" : "loads", "base.ui browse sort", 12);
+            ui.Text(ui.Root, 600, 488, 96, 30, "Rating", 13, ui.T.Muted, TextAnchor.MiddleRight);
+            ui.Segments(ui.Root, 706, 488, 266, 30, new[] { "0", "5", "6", "7", "8", "9" }.Select(n => new[] { n, n == "0" ? "All" : n + "+" }).ToList(), s.Min.ToString(), "base.ui browse min", 12);
             if (pages < 2) return;
             ui.Secondary(ui.Root, 420, 488, 32, 30, null, s.Page > 0 ? "base.ui browse prev" : null, "chevron-left", 13);
             ui.Text(ui.Root, 452, 488, 96, 30, s.Page + 1 + " / " + pages, 13, ui.T.Muted, TextAnchor.MiddleCenter);
@@ -5753,6 +5867,7 @@ namespace Oxide.Plugins
         {
             Browse s;
             if (!_browse.TryGetValue(player.userID, out s)) _browse[player.userID] = s = new Browse();
+            if (action != "find" && action != "rate") s.Open = null;       // a field sends its text late, when the details are open already
             switch (action)
             {
                 case "find":
@@ -5760,10 +5875,21 @@ namespace Oxide.Plugins
                     if (typed == s.Query) return;     // clicked elsewhere: a redraw would take the button away under the mouse
                     s.Query = typed; s.Page = 0;
                     break;
-                case "tag": s.Tag = s.Tag == arg.GetString(2) ? null : arg.GetString(2); s.Page = 0; break;
+                case "tag":
+                    string tag = arg.GetString(2);
+                    if (!s.Tags.Remove(tag) && (GatherTags.Contains(tag) || Published().Any(x => x.Base.Tags.Contains(tag)))) s.Tags.Add(tag);
+                    s.Page = 0;
+                    break;
+                case "sort": s.Best = arg.GetString(2) == "best"; s.Page = 0; break;
+                case "min": s.Min = Mathf.Clamp(arg.GetInt(2), 0, MaxStars); s.Page = 0; break;
+                case "details": s.Open = arg.GetString(2) + "|" + arg.GetString(3); break;
+                case "rate":
+                    string key = arg.GetString(2) + "|" + arg.GetString(3), error = Vote(player.userID, Published().FirstOrDefault(x => x.Key == key), arg.GetInt(4));
+                    if (error != null) UiKit.Toast(player, error, "triangle-alert", UiKit.Warn);
+                    break;
                 case "show":
                     s.Show = arg.GetString(2) == "bases" || arg.GetString(2) == "modules" ? arg.GetString(2) : null;
-                    s.Tag = null; s.Page = 0;
+                    s.Tags.Clear(); s.Page = 0;
                     break;
                 case "add":
                 {
@@ -5777,7 +5903,7 @@ namespace Oxide.Plugins
                     UiKit.Toast(player, "'" + shared.Base.Name + "' is in your modules", "circle-check", UiKit.Success);
                     return;
                 }
-                case "reset": s.Query = ""; s.Tag = null; s.Page = 0; break;
+                case "reset": s.Query = ""; s.Tags.Clear(); s.Min = 0; s.Page = 0; break;
                 case "prev": s.Page--; break;
                 case "next": s.Page++; break;
                 case "load":
@@ -6402,6 +6528,7 @@ namespace Oxide.Plugins
             b.Tags = head.Tags.ToList();
             b.Public = head.Public;
             head.Public = false;
+            MoveVotes(player.userID, head.Name, name);
             UiOf(player).Base = name;
             SaveData();
             UiKit.Toast(player, "'" + name + "' is this version now, the one before is '" + head.Name + "'", "circle-check", UiKit.Success);
@@ -6654,6 +6781,46 @@ namespace Oxide.Plugins
             check(big > 0, "no workshop skin above the int range to test with");
             check(kept == free && kept < items.Count / 10, "a stranger keeps " + kept + " of " + items.Count + " skins, free for all are " + free);
             check(!OwnsSkin(poor, 99999999999UL), "an unknown skin counts as owned");
+            // ratings, on two bases of a tester
+            _bases.Remove(TestId);
+            foreach (string key in _votes.Keys.Where(k => k.StartsWith(TestId + "|")).ToList()) _votes.Remove(key);
+            Func<string, string, BaseSave> publish = (name, tag) =>
+            {
+                var one = new BaseSave { Name = name, Public = true, Tags = { "solo", tag } };
+                one.Phases.Add(new Phase { Name = "a", Saved = "" });
+                BasesOf(poor).Add(one);
+                return one;
+            };
+            BaseSave liked = publish("rate-liked", "2x"), lucky = publish("rate-lucky", "10x");
+            publish("rate-none", "2x").Loads = 9;
+            Func<List<Shared>> his = () => Published().Where(x => x.Owner == TestId).ToList();
+            Func<string, Shared> hit = name => his().FirstOrDefault(x => x.Base.Name == name);
+            Func<Browse, string> find = s => string.Join(" ", Find(his(), s).Select(x => x.Base.Name).ToArray());
+            const ulong Voter = 4242424242;
+            check(Vote(Voter, hit("rate-liked"), 3) == null && Vote(Voter, hit("rate-liked"), 9) == null && hit("rate-liked").Votes.Count == 1 && hit("rate-liked").Votes[Voter] == 9, "rating: a second vote does not replace the first");
+            check(Vote(Voter + 1, hit("rate-liked"), 8) == null && Average(hit("rate-liked").Votes) == 8.5 && Stars(hit("rate-liked").Votes) == "★ 8.5", "rating: average " + Average(hit("rate-liked").Votes));
+            check(Vote(Voter, hit("rate-liked"), 0) != null && Vote(Voter, hit("rate-liked"), 11) != null && Vote(TestId, hit("rate-liked"), 10) != null && Vote(Voter, null, 5) != null && hit("rate-liked").Votes.Count == 2, "rating: took 0, 11, his own base or one that is not there");
+            for (ulong i = 2; i < 6; i++) Vote(Voter + i, hit("rate-liked"), 9);
+            Vote(Voter, hit("rate-lucky"), 10);
+            check(find(new Browse { Best = true }) == "rate-liked rate-lucky rate-none", "rating: best first gives " + find(new Browse { Best = true }));
+            check(find(new Browse()).StartsWith("rate-none "), "rating: most loaded first gives " + find(new Browse()));
+            check(find(new Browse { Min = 9 }) == "rate-lucky" && find(new Browse { Min = 8, Best = true }) == "rate-liked rate-lucky", "rating: 9 or better gives " + find(new Browse { Min = 9 }));
+            check(find(new Browse { Tags = { "2x", "solo" }, Min = 5 }) == "rate-liked" && find(new Browse { Tags = { "2x", "10x" } }) == "" && find(new Browse { Tags = { "10x" }, Query = "lucky" }) == "rate-lucky", "rating: tags and rating together");
+            check(!SyncExport(poor).Values.Any(v => v.Contains(Voter.ToString())), "rating: a voter is in a file for GitHub");
+            Rename(poor, liked, "rate-renamed");
+            check(liked.Name == "rate-renamed" && hit("rate-renamed").Votes.Count == 6 && !_votes.ContainsKey(TestId + "|rate-liked"), "rating: lost by a new name");
+            var stored = ReadSafe<Dictionary<string, Dictionary<ulong, int>>>(VoteFile);
+            check(stored != null && stored.ContainsKey(TestId + "|rate-renamed") && stored[TestId + "|rate-renamed"].Count == 6, "rating: not in the file");
+            lucky.Public = false;
+            check(hit("rate-lucky") == null, "rating: a private base can be rated");
+            lucky.Public = true;
+            check(hit("rate-lucky").Votes.Count == 1, "rating: gone after publishing again");
+            Delete(poor, "rate-renamed");
+            Delete(poor, "rate-lucky");
+            check(!_votes.Keys.Any(k => k.StartsWith(TestId + "|")), "rating: votes of a deleted base stay");
+            _bases.Remove(TestId);
+            _ui.Remove(TestId);
+            SaveData();
             poor.Kill();
             Puts("browser: " + items.Count + " skins known (" + big + " workshop), " + kept + " free for all; " + _bases.Sum(x => x.Value.Count) + " saves, " + Published().Count + " published, DLC item " + (chair?.shortname ?? "none") + ", skin door " + (door?.shortname ?? "none") + ". " +
                 (problems.Count == 0 ? "PASS" : problems.Count + " problems\n  " + string.Join("\n  ", problems.ToArray())));
@@ -9421,7 +9588,7 @@ namespace Oxide.Plugins
                     return;
                 case "undo": UndoModule(player, s); break;
                 case "deleteyes":
-                    if (m != null) { list.Remove(m); InvalidateCaches(m.Save); WriteSafe(ModuleFile, _modules); }
+                    if (m != null) { list.Remove(m); DropVotes(player.userID + "|" + ModuleId(m)); InvalidateCaches(m.Save); WriteSafe(ModuleFile, _modules); }
                     s.Code = null;
                     break;
             }
@@ -10607,7 +10774,7 @@ namespace Oxide.Plugins
             {
                 var one = new BaseSave { Name = x.Split(' ')[0], Author = "Builder " + shared.Count, Desc = "Two entrances, shooting floor on top, honeycomb all around", Public = true, Tags = x.Split(' ')[1].Split(',').ToList() };
                 one.Phases.Add(new Phase { Name = "a", Blocks = 180 + 40 * shared.Count, Cost = new Dictionary<string, int> { { "stones", 42000 }, { "metal.fragments", 18500 }, { "metal.refined", 640 } } });
-                shared.Add(new Shared { Owner = 1, Base = one });
+                shared.Add(new Shared { Owner = 1, Base = one, Votes = Enumerable.Range(0, shared.Count * 3).ToDictionary(i => (ulong)i, i => 6 + i % 5) });
             }
             foreach (var kind in new[] { "loot", "bunker" })
             {
@@ -10616,12 +10783,14 @@ namespace Oxide.Plugins
                 one.Save.Phases.Add(new Phase { Name = "a", Blocks = 40, Deployables = 12, Cost = new Dictionary<string, int> { { "stones", 4200 }, { "metal.fragments", 1850 } } });
                 shared.Insert(1, new Shared { Owner = 1, Base = one.Save, Module = one });
             }
-            UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse { Tag = "bunker" }));
+            UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse { Tags = { "bunker" } }));
             snap("bases-browser-tag");
             UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse { Show = "modules" }));
             snap("bases-browser-modules");
-            UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse()));
+            UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse(), 2));
             snap("bases-browser");
+            UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawSharedPage(ui, shared.Last(), 2));
+            snap("bases-browser-rating");
             var own = shared.Where(x => x.Module != null).Select(x => x.Module).ToList();
             ShowModules(bot, own, new ModuleState { Code = own[0].Code });
             snap("modules-published");
@@ -12032,7 +12201,10 @@ namespace Oxide.Plugins
                 BaseSave main = MadeUp("main", 100, 6), rework = MadeUp("build3", 100, 6, 20f), slot = MadeUp("autosave", 100, 6, 50f);
                 slot.Quick = true;
                 _bases[TestId] = list = new List<BaseSave> { main, rework, slot };
+                _votes[TestId + "|main"] = new Dictionary<ulong, int> { { 1, 7 } };
                 MakeMain(bot, rework);
+                check(_votes.ContainsKey(TestId + "|main") && !_votes.ContainsKey(TestId + "|earlier-build"), "make main: the votes stay with the old version");
+                DropVotes(TestId + "|main");
                 check(rework.Name == "main" && main.Name == "earlier-build" && list.Count == 3, "make main: " + entries(list));
                 MakeMain(bot, slot);
                 check(slot.Name == "autosave" && list.Count == 4 && list[3].Name == "main" && rework.Name == "earlier-build-2" && HeadsOf(list).Values.Distinct().Count() == 1, "make main of an autosave: " + entries(list));
