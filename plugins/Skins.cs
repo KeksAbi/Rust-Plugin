@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Oxide.Core;
+using Oxide.Core.Plugins;
 using UnityEngine;
 
 namespace Oxide.Plugins
@@ -12,6 +13,8 @@ namespace Oxide.Plugins
     [Description("/skins or the button in the inventory: pick one of your own skins per item, everything you get wears it from then on")]
     public class Skins : RustPlugin
     {
+        [PluginReference] private Plugin Lobby;
+
         private const string DataFile = "Skins", ButtonUi = "skins.button";
 
         private class Skin
@@ -247,6 +250,53 @@ namespace Oxide.Plugins
             foreach (var item in Carried(player)) if (Base(item.info) == def) Wear(item, skin?.Redirect ?? def, skin?.Value ?? 0UL);
         }
 
+        // ---------- /suit: the whole team in jacket, trousers and moustache ----------
+
+        // The game has no suit of its own, only skins that look like one: worn by who owns one and has picked no other
+        private static readonly string[] Outfit = { "movembermoustache", "jacket", "pants" };
+        private static readonly System.Text.RegularExpressions.Regex Formal = new System.Text.RegularExpressions.Regex(@"tux|blazer|business|(?<!space |hazmat )\bsuit\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        private const int MainSlots = 24;       // the slots after these are hidden: craft stock and ammo
+
+        [ChatCommand("suit")]
+        private void CmdSuit(BasePlayer player, string command, string[] args)
+        {
+            var team = player.Team != null ? player.Team.members.Select(BasePlayer.FindByID).Where(p => p != null).ToList() : new List<BasePlayer> { player };
+            int dressed = 0;
+            foreach (var p in team)
+            {
+                if (p.IsDead() || Lobby?.Call("InFight", p) is true) continue;      // nobody loses his armor in a match
+                if (!Suit(p)) continue;
+                dressed++;
+                if (p != player) p.ChatMessage(UiKit.Plain(player.displayName) + " has put your team in suits. Your other clothes are in your inventory.");
+            }
+            SendReply(player, dressed == 0 ? "Not in a match or while dead." : dressed + " of " + team.Count + (team.Count == 1 ? " player" : " players") + " in a suit.");
+        }
+
+        private bool Suit(BasePlayer player)
+        {
+            var inv = player.inventory;
+            foreach (var item in inv.containerWear.itemList.ToList())
+            {
+                if (Outfit.Contains(Base(item.info).shortname) || item.info.shortname.Contains("backpack")) continue;       // a full backpack fits nowhere else
+                int slot = Enumerable.Range(0, MainSlots).Where(i => inv.containerMain.GetSlot(i) == null).DefaultIfEmpty(-1).First();
+                if (slot < 0 || !item.MoveToContainer(inv.containerMain, slot, false)) item.Drop(player.GetDropPosition(), player.GetDropVelocity());
+            }
+            bool all = true;
+            foreach (var name in Outfit)
+            {
+                var def = ItemManager.FindItemDefinition(name);
+                var item = inv.containerWear.itemList.FirstOrDefault(i => Base(i.info) == def);
+                if (item == null)
+                {
+                    item = def == null ? null : ItemManager.Create(def, 1);
+                    if (item == null || !item.MoveToContainer(inv.containerWear)) { item?.Remove(); all = false; continue; }
+                }
+                var skin = ChoiceOf(player, name) == 0 ? Owned(player, def).FirstOrDefault(s => Formal.IsMatch(s.Name ?? "")) : null;
+                if (skin != null) Wear(item, skin.Redirect ?? def, skin.Value);
+            }
+            return all;
+        }
+
         // ---------- menu ----------
 
         [ChatCommand("skins")]
@@ -391,6 +441,13 @@ namespace Oxide.Plugins
                 else Puts(name + " became " + fresh.info.shortname + " and kept everything");
                 if (fresh != null) { var back = Swap(fresh, def, 0UL); if (back == null || back.info != def) problems.Add(name + " does not change back"); }
             }
+            bot.inventory.Strip();
+            var hoodie = ItemManager.CreateByName("hoodie", 1);
+            hoodie.MoveToContainer(bot.inventory.containerWear);
+            bool suited = Suit(bot) && Suit(bot);        // the second time nothing changes
+            var worn = bot.inventory.containerWear.itemList.Select(i => i.info.shortname).OrderBy(x => x).ToList();
+            if (!suited || !worn.SequenceEqual(Outfit.OrderBy(x => x))) problems.Add("/suit: wears " + string.Join(" ", worn));
+            if (hoodie.parent != bot.inventory.containerMain) problems.Add("/suit loses the other clothes");
             bot.inventory.Strip();
             bot.Kill();
             _owned.Remove(997);
