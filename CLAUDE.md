@@ -1,6 +1,6 @@
 # Rust-Plugin
 
-Carbon plugins (C#) for two Rust servers. `README.md` describes every plugin, the server setup and the menus: read the section you need, not the whole file. `CLAUDE_PLS_READ.md` is a one-time handoff for setting up the lobby on another PC; ignore it for normal plugin work.
+Carbon plugins (C#) for two Rust servers. `README.md` describes every plugin, the server setup and the menus: read the section you need, not the whole file. `AI_PLEASE_READ_THIS.md` holds the rules for feature branches and merge handoffs (`tools/handoff.ps1`): read it before merging a `feature/` branch.
 
 ## Checks
 * After every plugin change: `powershell -File tools/compile-plugins.ps1 -Refs <folder>`. README, "Compile check", says what the folder needs.
