@@ -159,6 +159,7 @@ namespace Oxide.Plugins
 
         private void Apply(BasePlayer player, Item item)
         {
+            if (_suited.Contains(item.uid.Value)) { WearSuit(player, item); return; }
             var def = Base(item.info);
             int id = ChoiceOf(player, def.shortname);
             if (id == 0) return;
@@ -250,11 +251,14 @@ namespace Oxide.Plugins
             foreach (var item in Carried(player)) if (Base(item.info) == def) Wear(item, skin?.Redirect ?? def, skin?.Value ?? 0UL);
         }
 
-        // ---------- /suit: the whole team in jacket, trousers and moustache ----------
+        // ---------- /suit: the whole team in burlap shirt and trousers, santa hat and moustache ----------
 
-        // The game has no suit of its own, only skins that look like one: worn by who owns one and has picked no other
-        private static readonly string[] Outfit = { "movembermoustache", "jacket", "pants" };
-        private static readonly System.Text.RegularExpressions.Regex Formal = new System.Text.RegularExpressions.Regex(@"tux|blazer|business|(?<!space |hazmat )\bsuit\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        // no two of them share a body slot
+        private static readonly string[] Outfit = { "movembermoustache", "santahat", "burlap.shirt", "burlap.trousers" };
+        // workshop ids of the skins "Gentleman's Shirt" and "Gentleman's Pants": worn by who owns them, everybody else gets plain burlap
+        private static readonly Dictionary<string, ulong> Gentleman = new Dictionary<string, ulong> { { "burlap.shirt", 2255869247 }, { "burlap.trousers", 2255871111 } };
+        // clothes from /suit: the /skin choice stays off them. Forgotten on a reload, then the choice returns once the item is moved
+        private readonly HashSet<ulong> _suited = new HashSet<ulong>();
         private const int MainSlots = 24;       // the slots after these are hidden: craft stock and ammo
 
         [ChatCommand("suit")]
@@ -277,7 +281,7 @@ namespace Oxide.Plugins
             var inv = player.inventory;
             foreach (var item in inv.containerWear.itemList.ToList())
             {
-                if (Outfit.Contains(Base(item.info).shortname) || item.info.shortname.Contains("backpack")) continue;       // a full backpack fits nowhere else
+                if (Outfit.Contains(item.info.shortname) || item.info.shortname.Contains("backpack")) continue;       // a full backpack fits nowhere else
                 int slot = Enumerable.Range(0, MainSlots).Where(i => inv.containerMain.GetSlot(i) == null).DefaultIfEmpty(-1).First();
                 if (slot < 0 || !item.MoveToContainer(inv.containerMain, slot, false)) item.Drop(player.GetDropPosition(), player.GetDropVelocity());
             }
@@ -285,16 +289,22 @@ namespace Oxide.Plugins
             foreach (var name in Outfit)
             {
                 var def = ItemManager.FindItemDefinition(name);
-                var item = inv.containerWear.itemList.FirstOrDefault(i => Base(i.info) == def);
-                if (item == null)
-                {
-                    item = def == null ? null : ItemManager.Create(def, 1);
-                    if (item == null || !item.MoveToContainer(inv.containerWear)) { item?.Remove(); all = false; continue; }
-                }
-                var skin = ChoiceOf(player, name) == 0 ? Owned(player, def).FirstOrDefault(s => Formal.IsMatch(s.Name ?? "")) : null;
-                if (skin != null) Wear(item, skin.Redirect ?? def, skin.Value);
+                var item = inv.containerWear.itemList.FirstOrDefault(i => i.info == def) ?? (def == null ? null : ItemManager.Create(def, 1));
+                if (item == null) { all = false; continue; }
+                _suited.Add(item.uid.Value);        // before it moves: that is when the choice would go on
+                if (item.parent == null && !item.MoveToContainer(inv.containerWear)) { _suited.Remove(item.uid.Value); item.Remove(); all = false; continue; }
+                WearSuit(player, item);
             }
             return all;
+        }
+
+        private void WearSuit(BasePlayer player, Item item)
+        {
+            ulong id;
+            Gentleman.TryGetValue(item.info.shortname, out id);
+            bool owns = id != 0 && SkinsOf(item.info).Any(s => s.Value == id && Owns(player, s));
+            if (id != 0 && !owns && !player.blueprints.steamInventory.IsLoaded) _waiting.Add(player.userID);
+            Wear(item, item.info, owns ? id : 0UL);
         }
 
         // ---------- menu ----------
@@ -448,6 +458,27 @@ namespace Oxide.Plugins
             var worn = bot.inventory.containerWear.itemList.Select(i => i.info.shortname).OrderBy(x => x).ToList();
             if (!suited || !worn.SequenceEqual(Outfit.OrderBy(x => x))) problems.Add("/suit: wears " + string.Join(" ", worn));
             if (hoodie.parent != bot.inventory.containerMain) problems.Add("/suit loses the other clothes");
+            // who owns a Gentleman skin wears it, everybody else plain burlap, and a /skin choice never gets on top
+            foreach (var pair in Gentleman)
+            {
+                var skins = SkinsOf(ItemManager.FindItemDefinition(pair.Key));
+                var gentleman = skins.FirstOrDefault(s => s.Value == pair.Value);
+                var choice = skins.FirstOrDefault(s => s.Value != pair.Value && s.Redirect == null);
+                if (gentleman == null || choice == null) { problems.Add("/suit: no Gentleman skin or no other one for " + pair.Key); continue; }
+                Puts("/suit: " + pair.Key + " wears " + gentleman.Name + " (" + gentleman.Id + ")");
+                _choice[997] = new Dictionary<string, int> { { pair.Key, choice.Id } };
+                foreach (bool owns in new[] { true, false })
+                {
+                    _owned[997] = new Wardrobe { Items = bot.blueprints.steamInventory.Items, Until = Time.realtimeSinceStartup + 60f, Known = { [choice.Id] = true, [gentleman.Id] = owns } };
+                    bot.inventory.Strip();
+                    Suit(bot);
+                    Dress(bot);
+                    var item = bot.inventory.containerWear.itemList.FirstOrDefault(i => i.info.shortname == pair.Key);
+                    if (item == null || item.skin != (owns ? pair.Value : 0UL)) problems.Add("/suit: " + pair.Key + " has skin " + item?.skin + (owns ? " instead of Gentleman" : " instead of none"));
+                }
+            }
+            _choice.Remove(997);
+            _waiting.Remove(997);
             bot.inventory.Strip();
             bot.Kill();
             _owned.Remove(997);
