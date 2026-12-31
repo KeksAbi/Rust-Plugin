@@ -256,7 +256,8 @@ namespace Oxide.Plugins
 
         private static bool IsName(string name) => Regex.IsMatch(name ?? "", @"^[A-Za-z0-9_-]+\z");
         private static bool IsHash(string hash) => Regex.IsMatch(hash ?? "", @"^[0-9a-f]{40}\z");
-        private static bool IsOwn(string path) => Regex.IsMatch(path, @"^(bases|modules)/[A-Za-z0-9_-]+\.json\z");
+        // autosave...: what stands on an island right now, every server has its own
+        private static bool IsOwn(string path) => Regex.IsMatch(path, @"^(bases/(?!autosave[.-])|modules/)[A-Za-z0-9_-]+\.json\z");
         private static string DataPath(Side side, string file) => "server-data/" + (side.Map == "lobby_v3" ? "" : side.Map + "/") + file;
         private static string MapPath(Side side) => side.MapFile == null ? null : "maps/" + side.Map + ".map";
         private static bool IsMine(Side side, string path) => side.Personal && IsOwn(path) || side.Map != null && (path == MapPath(side) || DataFiles.Any(f => path == DataPath(side, f)));
