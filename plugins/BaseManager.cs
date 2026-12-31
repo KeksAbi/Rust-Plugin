@@ -1052,7 +1052,7 @@ namespace Oxide.Plugins
 
         private string Take(BasePlayer player, BaseSave b, bool replace)
         {
-            if (b == null || !ValidName(b.Name) || b.Ents == null || b.Events == null || b.Phases == null || b.Phases.Count == 0) return "This shared base cannot be read.";
+            if (!Readable(b)) return "This shared base cannot be read.";
             b = Portable(b);
             var own = FindBase(player, b.Name);
             if (own != null)
@@ -1068,6 +1068,58 @@ namespace Oxide.Plugins
             SaveData();
             return "Got '" + b.Name + "' (" + b.Phases.Count + " phases). /base load " + b.Name;
         }
+
+        // ---------- for Sync (/ver push, /ver update): what a player has saved, as files of the repository ----------
+
+        private Dictionary<string, string> SyncExport(BasePlayer player)
+        {
+            var files = new Dictionary<string, string>();
+            // not what the server saved by itself, and not what he took from others: that is theirs to publish
+            foreach (var b in BasesOf(player))
+                if (b.Phases.Count > 0 && !b.Auto && b.From == null && ValidName(b.Name)) files["bases/" + b.Name + ".json"] = JsonConvert.SerializeObject(Portable(b), Formatting.Indented);
+            foreach (var m in ModulesOf(player.userID))
+                if (m.Save.Phases.Count > 0 && m.Save.From == null && ValidName(m.Save.Name)) files["modules/" + m.Save.Name + ".json"] = JsonConvert.SerializeObject(new Module { Kind = m.Kind, Save = Portable(m.Save) }, Formatting.Indented);
+            return files;
+        }
+
+        // null = he has it now, else why not
+        private string SyncImport(BasePlayer player, string path, string json, bool replace)
+        {
+            bool module = path.StartsWith("modules/");
+            Module m = null;
+            BaseSave b = null;
+            try
+            {
+                if (module) { m = JsonConvert.DeserializeObject<Module>(json); b = m?.Save; }
+                else b = JsonConvert.DeserializeObject<BaseSave>(json);
+            }
+            catch (JsonException) { }
+            if (!Readable(b) || path != (module ? "modules/" : "bases/") + b.Name + ".json") return "cannot be read";
+            if (!module)
+            {
+                var own = FindBase(player, b.Name);
+                if (own != null && SessionOf(player)?.Base == own) return "is being recorded right now";
+                string text = Take(player, b, replace);
+                return text.StartsWith("Got ") || text.StartsWith("You already") ? null : "is different here";
+            }
+            var list = ModulesOf(player.userID);
+            var old = list.FirstOrDefault(x => x.Save.Name == b.Name);
+            if (!ModuleKinds.Any(k => k[0] == m.Kind)) m.Kind = "other";
+            if (old == null) { AddModule(player.userID, new Module { Kind = m.Kind, Save = Portable(b) }); return null; }
+            if (!replace) return old.Kind == m.Kind && JsonConvert.SerializeObject(Portable(old.Save)) == JsonConvert.SerializeObject(Portable(b)) ? null : "is different here";
+            InvalidateCaches(old.Save);
+            bool on = old.Save.Public;
+            string author = old.Save.Author;
+            old.Kind = m.Kind;
+            old.Save = Portable(b);
+            old.Save.Public = on;
+            old.Save.Author = author;
+            old.Save.Tags = KindTags(old);
+            WriteSafe(ModuleFile, _modules);
+            return null;
+        }
+
+        private static bool Readable(BaseSave b) => b != null && ValidName(b.Name) && b.Ents != null && b.Events != null && b.Phases != null && b.Phases.Count > 0;
 
         // what hangs on a saved base that is gone: its recording and its photos
         private void Forget(BasePlayer player, BaseSave b)
@@ -5157,8 +5209,9 @@ namespace Oxide.Plugins
             int modules = all.Count(x => x.Module != null), bases = all.Count - modules;
             if (s.Show != null) all = all.Where(x => x.Module != null == (s.Show == "modules")).ToList();
             var found = all.Where(x => Matches(x.Base, s.Query, s.Tag)).ToList();
-            ui.Header("Base browser", bases + (bases == 1 ? " base, " : " bases, ") + modules + (modules == 1 ? " module" : " modules") + (found.Count != all.Count ? ", " + found.Count + " found" : ""));
-            ui.Secondary(ui.Root, 300, 18, 134, 36, "My builds", "base.ui open", "chevron-left");
+            ui.Header(s.Show == "modules" ? "Module browser" : "Base browser", bases + (bases == 1 ? " base, " : " bases, ") + modules + (modules == 1 ? " module" : " modules") + (found.Count != all.Count ? ", " + found.Count + " found" : ""));
+            if (s.Show == "modules") ui.Secondary(ui.Root, 300, 18, 134, 36, "My modules", "base.ui tab " + ModulesPage, "chevron-left");
+            else ui.Secondary(ui.Root, 300, 18, 134, 36, "My builds", "base.ui open", "chevron-left");
             ui.Field(ui.Root, 612, 18, 320, 36, s.Query, "base.ui browse find", 40);
             ui.Text(ui.Root, 440, 18, 160, 36, "Search title or tag", 13, ui.T.Muted, TextAnchor.MiddleRight);
             ui.Secondary(ui.Root, 936, 18, 36, 36, null, "base.ui browse reset", "x", 13);
@@ -8379,7 +8432,7 @@ namespace Oxide.Plugins
                 ui.Text(t, 0, 0, w, 28, kind[1], 13, on ? UiKit.Hex("#111113") : ui.T.Muted, TextAnchor.MiddleCenter, UiKit.Strong);
                 at += w + 4f;
             }
-            ui.Secondary(bar, 556, 6, 146, 28, "BASE BROWSER", "base.ui browse show modules", "users", 13);
+            ui.Secondary(bar, 556, 6, 146, 28, "MODULE BROWSER", "base.ui browse show modules", "users", 13);
             ui.Text(bar, 706, 6, 134, 28, "ADD WITH A CODE", 13, ui.T.Muted, TextAnchor.MiddleRight, UiKit.Strong);
             ui.Field(bar, 850, 6, 170, 28, "", "base.ui module code", 8);
             ui.Secondary(bar, 1033, 6, 160, 28, "CREATE MODULE", "base.ui module create", "plus", 13);
@@ -8455,7 +8508,7 @@ namespace Oxide.Plugins
             ui.Primary(card, 12, y, w0 - 24, 38, "PLACE MODULE", "base.ui module place", ui.T.Accent, null, 17);
             ui.Secondary(card, 12, y + 44, w0 - 24, 28, "UNDO LAST PLACEMENT", s.Last != null ? "base.ui module undo" : null, "rotate-ccw", 12);
             if (sel.Save.From != null) ui.Text(card, 12, y + 78, w0 - 24, 28, "By " + UiKit.Plain(sel.Save.Author ?? "somebody"), 12, ui.T.Muted, TextAnchor.MiddleCenter);
-            else ui.Secondary(card, 12, y + 78, w0 - 24, 28, sel.Save.Public ? "PUBLISHED, TAKE IT BACK" : "PUBLISH IN THE BASE BROWSER", "base.ui module publish", "users", 12);
+            else ui.Secondary(card, 12, y + 78, w0 - 24, 28, sel.Save.Public ? "PUBLISHED, TAKE IT BACK" : "PUBLISH IN THE MODULE BROWSER", "base.ui module publish", "users", 12);
         }
 
         // no photos here: those belong to bases, by name
@@ -8484,7 +8537,7 @@ namespace Oxide.Plugins
                 case "publish":
                     if (m == null || m.Save.From != null) return;
                     Publish(player, m, !m.Save.Public);
-                    UiKit.Toast(player, m.Save.Public ? "Published, everybody finds it in the base browser" : "Only you have it now", "circle-check", UiKit.Success);
+                    UiKit.Toast(player, m.Save.Public ? "Published, everybody finds it in the module browser" : "Only you have it now", "circle-check", UiKit.Success);
                     break;
                 case "rename":
                 {
@@ -9270,7 +9323,19 @@ namespace Oxide.Plugins
                             var copy = TakeModule(bot, 1UL, m);
                             check(copy != m && copy.Code != m.Code && !copy.Save.Public && copy.Save.Author == bot.displayName && PartsOf(copy.Save) == PartsOf(m.Save), "browser: the copy is wrong");
                             check(TakeModule(bot, 1UL, m) == copy && m.Save.Loads == 1 && TakeModule(bot, bot.userID, m) == m, "browser: copied twice");
+                            check(!SyncExport(bot).ContainsKey("modules/" + copy.Save.Name + ".json"), "sync: gives away what is not his");
                             ModulesOf(997).Remove(copy);
+                            string path = "modules/" + m.Save.Name + ".json", sent;
+                            SyncExport(bot).TryGetValue(path, out sent);
+                            check(sent != null && !sent.Contains(bot.displayName), "sync: module missing or with its author");
+                            check(sent != null && SyncImport(bot, path, sent, false) == null && ModulesOf(997).Count == 1, "sync: the same module again");
+                            string other = sent?.Replace("\"Kind\": \"" + m.Kind + "\"", "\"Kind\": \"external\"");
+                            check(SyncImport(bot, path, other, false) != null && SyncImport(bot, path, other, true) == null && m.Kind == "external" && ModulesOf(997).Count == 1, "sync: replacing");
+                            check(SyncImport(bot, "modules/x.json", sent, true) != null && SyncImport(bot, path, "{", true) != null, "sync: took nonsense");
+                            string basePath = "bases/" + m.Save.Name + ".json", asBase = JsonConvert.SerializeObject(Portable(m.Save));
+                            check(SyncImport(bot, basePath, asBase, false) == null && SyncExport(bot).ContainsKey(basePath), "sync: base not taken");
+                            check(SyncImport(bot, basePath, asBase.Replace("\"Desc\":\"\"", "\"Desc\":\"x\""), false) != null, "sync: wrote over a base");
+                            if (_bases.Remove(997)) SaveData();
                             Publish(bot, m, false);
                             check(shown() == null, "browser: still shown");
                             GiveModule(bot, m, s);
@@ -9373,6 +9438,8 @@ namespace Oxide.Plugins
             }
             UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse { Tag = "bunker" }));
             snap("bases-browser-tag");
+            UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse { Show = "modules" }));
+            snap("bases-browser-modules");
             UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawBrowserPage(ui, shared, new Browse()));
             snap("bases-browser");
             var own = shared.Where(x => x.Module != null).Select(x => x.Module).ToList();
