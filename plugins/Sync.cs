@@ -112,7 +112,7 @@ namespace Oxide.Plugins
                 Id = id, Personal = player != null && BaseManager != null, Url = "https://github.com/" + Repo + ".git",
                 Clone = Path.Combine(data, "Sync_Git"), Backup = Path.Combine(data, "Sync_Backup"), Data = data,
                 Map = IsName(name) ? name : null, MapFile = IsName(name) && map.IsFile ? map.LocalPath : null,
-                Known = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, string[]>>("Sync_State") ?? new Dictionary<string, string[]>(),
+                Known = (Interface.Oxide.DataFileSystem.ExistsDatafile("Sync_State") ? Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, string[]>>("Sync_State") : null) ?? new Dictionary<string, string[]>(),
             };
             side.Tree = commit =>
             {
