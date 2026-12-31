@@ -1,3 +1,4 @@
 *.map binary
 bases/*.json -text
 server-data/*.json -text
+modules/*.json -text
