@@ -50,7 +50,8 @@ Everybody builds on a branch `feature/<name>`, cut from the newest `main` ([rule
 
 | Command | What it does |
 |---|---|
-| `/git` | What the server runs, and every open feature: author, made for which version, merge handoff, does it fit |
+| `/git` | Short: which plugins differ from GitHub, and the open features in groups: installed, fits, collides |
+| `/git all` | The same with every detail: versions, author, merge handoff, the files that collide |
 | `/git update` | Copies `main`. Asks first when `main` changed something under a feature that is installed and not part of `main` yet |
 | `/git update <name>` | Copies one feature. Made for a newer `main` than the server has, it brings that along |
 | `/git confirm` | After a warning: take both. Only when they changed different files |
