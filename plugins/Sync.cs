@@ -18,10 +18,10 @@ using Oxide.Core.Plugins;
 namespace Oxide.Plugins
 {
     [Info("Sync", "Alex", "1.0.0")]
-    [Description("/ver push brings own bases, modules and the map data to GitHub, /ver update brings them here (called by Ver.cs)")]
+    [Description("/ver push brings own bases, modules and the map data to GitHub, /ver update brings them here (called by Ver.cs); bases and modules also by themselves, /ver auto switches that")]
     public class Sync : RustPlugin
     {
-        [PluginReference] private Plugin BaseManager;
+        [PluginReference] private Plugin BaseManager, Ver;
 
         private const string Repo = "KeksAbi/Rust-Plugin", Main = "refs/heads/main";
         private static readonly string[] DataFiles = { "LobbyWorld_Arenas.json", "MapForge_Plots.json" };
@@ -45,6 +45,8 @@ namespace Oxide.Plugins
             public Dictionary<string, byte[]> Send = new Dictionary<string, byte[]>(), Take = new Dictionary<string, byte[]>();
             public Dictionary<string, string> Tree;
             public List<string> Clash = new List<string>(), Other = new List<string>(), Done = new List<string>(), Notes = new List<string>();     // Other: waits for the other direction
+            public Dictionary<string, string> State = new Dictionary<string, string>();     // of the clashes: both hashes
+            public bool Again;      // something could not be taken right now
         }
 
         private class Problem : Exception { public Problem(string text) : base(text) { } }      // its text is for the player
@@ -54,7 +56,11 @@ namespace Oxide.Plugins
         private static volatile bool _gone;
         private static volatile Process _process;
 
-        private void Init() => _gone = false;
+        private void Init()
+        {
+            _gone = false;
+            _on = Interface.Oxide.DataFileSystem.ExistsDatafile("Sync_Auto") ? Interface.Oxide.DataFileSystem.ReadObject<bool>("Sync_Auto") : AutoDefault;
+        }
 
         private void Unload()
         {
@@ -71,39 +77,147 @@ namespace Oxide.Plugins
 
         private object Go(ulong id, string commit, bool force, Action<string> say, Action<bool> done)
         {
-            if (_busy || commit != null && !IsHash(commit)) return null;
-            var side = Here(id);
-            var local = Local(side);
-            _busy = true;
-            _done = done;
+            if (commit != null && !IsHash(commit)) return null;
+            if (_busy)
+            {
+                if (!_quiet || _next != null) return null;
+                // only the automatic part is at work: right after it
+                _done = done;
+                _next = () => { if (Go(id, commit, force, say, done) == null) done(true); };
+                return true;
+            }
+            var side = _fake ?? Here(id);
             say(commit == null ? "Comparing with GitHub and sending ..." : "Comparing bases, modules and map data ...");
-            ServerMgr.Instance.StartCoroutine(Wait(Task.Run(() => commit == null ? Push(side, local, force) : Load(side, local, commit, force)), side, local, commit == null, force, say));
+            Start(side, commit, force, say, done);
             return true;
         }
 
-        private IEnumerator Wait(Task<Plan> task, Side side, Dictionary<string, byte[]> local, bool push, bool force, Action<string> say)
+        // done null = by itself
+        private void Start(Side side, string commit, bool force, Action<string> say, Action<bool> done)
+        {
+            var local = Local(side);
+            _busy = true;
+            _quiet = done == null;
+            _done = done;
+            ServerMgr.Instance.StartCoroutine(Wait(Task.Run(() => commit == null ? Push(side, local, force) : Load(side, local, commit, force)), side, local, commit, force, say));
+        }
+
+        private IEnumerator Wait(Task<Plan> task, Side side, Dictionary<string, byte[]> local, string commit, bool force, Action<string> say)
         {
             while (!task.IsCompleted) yield return null;
             if (_gone) yield break;
+            bool push = commit == null, quiet = _quiet;
+            string wrong = null;
             try
             {
                 var plan = task.GetAwaiter().GetResult();
                 if (!push) Apply(side, local, plan, force);
-                say(Words(plan, push, side));
+                string text = quiet ? News(plan, push, side) : Words(plan, push, side);
+                if (text != "") say(text);
+                if (quiet && !push && !plan.Again) _seen[side.Id] = commit;
             }
-            catch (Problem e) { say("<color=#ff5040>" + e.Message + "</color>"); }
-            catch (Exception e) { PrintWarning("sync: " + e); say("Bases, modules and map data: that did not work, see the log of the server."); }
-            Interface.Oxide.DataFileSystem.WriteObject("Sync_State", side.Known);
+            catch (Problem e) { wrong = "<color=#ff5040>" + e.Message + "</color>"; }
+            catch (Exception e) { PrintWarning("sync: " + e); wrong = "Bases, modules and map data: that did not work, see the log of the server."; }
+            // by itself: the same trouble is told once; looking for news comes again in 10 minutes and says nothing
+            string told;
+            if (wrong != null && (!quiet || push && !(_failed.TryGetValue(side.Id, out told) && told == wrong))) say(wrong);
+            if (push) _failed[side.Id] = wrong;
+            if (side != _fake) Interface.Oxide.DataFileSystem.WriteObject("Sync_State", side.Known);
             _busy = false;
-            var done = _done;
-            _done = null;
-            done(true);         // also when this here failed: the plugins must come all the same
+            if (!quiet)
+            {
+                var done = _done;
+                _done = null;
+                done(true);         // also when this here failed: the plugins must come all the same
+            }
+            var next = _next;
+            _next = null;
+            next?.Invoke();
+            while (!_busy && _look.Count > 0) { var look = _look.Dequeue(); Auto(look.Key, look.Value); }
         }
+
+        // ---- by itself: only bases and modules, only of players who may /ver update ----
+
+        private const bool AutoDefault = true;
+        private bool _on, _quiet;               // the switch; the running one was started by itself
+        private float _delay = 20f;
+        private Action _next;
+        private Side _fake;                     // only sync.test: instead of the real server and GitHub, for everything
+        private List<string> _heard;
+        private static bool _importing;
+        private readonly Dictionary<ulong, Timer> _waiting = new Dictionary<ulong, Timer>();
+        private readonly Queue<KeyValuePair<ulong, string>> _look = new Queue<KeyValuePair<ulong, string>>();
+        private readonly Dictionary<ulong, string> _seen = new Dictionary<ulong, string>(), _failed = new Dictionary<ulong, string>();      // player -> last commit he has; last trouble
+        private readonly HashSet<string> _named = new HashSet<string>();        // what he was told already
+
+        // from Ver.cs, /ver auto
+        private object SyncAuto()
+        {
+            _on = !_on;
+            Interface.Oxide.DataFileSystem.WriteObject("Sync_Auto", _on);
+            return _on ? "Automatic sync is on: your bases and modules go to GitHub when you save them, new ones from there come every 10 minutes." : "Automatic sync is off. /ver push and /ver update still work.";
+        }
+
+        // from BaseManager: he saved something
+        private void SyncChanged(BasePlayer player) { if (player != null) Changed(player.userID); }
+
+        private void Changed(ulong id)
+        {
+            if (!_on || _importing) return;
+            Timer old;
+            if (_waiting.TryGetValue(id, out old)) old.Destroy();
+            _waiting[id] = timer.Once(_delay, () =>
+            {
+                _waiting.Remove(id);
+                if (_busy) Changed(id); else Auto(id, null);
+            });
+        }
+
+        // from Ver.cs every 10 minutes: the newest commit
+        private void SyncSeen(string commit)
+        {
+            if (!_on || !IsHash(commit)) return;
+            _look.Clear();
+            foreach (var player in BasePlayer.activePlayerList) _look.Enqueue(new KeyValuePair<ulong, string>(player.userID, commit));
+            while (!_busy && _look.Count > 0) { var look = _look.Dequeue(); Auto(look.Key, look.Value); }
+        }
+
+        // commit null = to GitHub
+        private void Auto(ulong id, string commit)
+        {
+            string seen;
+            if (!_on || _busy || id == 0 || commit != null && _seen.TryGetValue(id, out seen) && seen == commit) return;
+            if (_fake == null && !true.Equals(Ver?.Call("SyncMay", id))) return;
+            var side = _fake ?? Here(id);
+            if (!side.Personal) return;
+            side.Map = side.MapFile = null;
+            Start(side, commit, false, text => Tell(id, text), null);
+        }
+
+        private void Tell(ulong id, string text)
+        {
+            if (_heard != null) { _heard.Add(text); return; }
+            var player = BasePlayer.FindByID(id);
+            if (player != null && player.IsConnected) SendReply(player, text);
+        }
+
+        // one short line, the same trouble only once
+        private string News(Plan plan, bool push, Side side)
+        {
+            var lines = new List<string>();
+            if (plan.Done.Count > 0) lines.Add("<color=#40ff40>" + (push ? "On GitHub" : "From GitHub") + "</color>: " + Names(plan.Done));
+            var clash = plan.Clash.Where(p => _named.Add(side.Id + "|" + p + "|" + plan.State[p])).ToList();
+            if (clash.Count > 0) lines.Add("<color=#ffb040>Different here and on GitHub, left alone</color>: " + Names(clash) + ". /ver push force = yours, /ver update force = the ones from GitHub");
+            lines.AddRange(plan.Notes.Where(n => _named.Add(side.Id + "|" + n)));
+            return string.Join("\n", lines.ToArray());
+        }
+
+        private static KeyValuePair<string, Dictionary<string, string>> _tree;     // the last answer: a commit never changes, and one question does for all players
 
         private Side Here(ulong id)
         {
             string data = Interface.Oxide.DataDirectory, url = ConVar.Server.levelurl ?? "";
-            var player = id == 0 ? null : BasePlayer.FindByID(id);
+            var player = id == 0 ? null : BasePlayer.FindByID(id) ?? BasePlayer.FindSleeping(id);     // he may leave right after saving
             Uri map;
             if (!Uri.TryCreate(url, UriKind.Absolute, out map)) map = null;
             string name = map == null ? "" : Path.GetFileNameWithoutExtension(map.LocalPath);
@@ -116,9 +230,13 @@ namespace Oxide.Plugins
             };
             side.Tree = commit =>
             {
+                var last = _tree;
+                if (last.Key == commit) return last.Value;
                 var tree = JObject.Parse(Encoding.UTF8.GetString(Download("https://api.github.com/repos/" + Repo + "/git/trees/" + commit + "?recursive=1")));
                 if ((bool)tree["truncated"]) throw new Problem("The list of files on GitHub is too long, nothing was changed.");
-                return tree["tree"].Where(f => (string)f["type"] == "blob").ToDictionary(f => (string)f["path"], f => (string)f["sha"]);
+                var files = tree["tree"].Where(f => (string)f["type"] == "blob").ToDictionary(f => (string)f["path"], f => (string)f["sha"]);
+                if (IsHash(commit)) _tree = new KeyValuePair<string, Dictionary<string, string>>(commit, files);
+                return files;
             };
             side.Fetch = (commit, path) => Download("https://raw.githubusercontent.com/" + Repo + "/" + commit + "/" + path);
             if (!side.Personal) return side;
@@ -231,7 +349,7 @@ namespace Oxide.Plugins
                 }
                 if (what == "clash" && force) what = push ? (data == null ? "" : "send") : there == null ? "" : "take";
                 if (what == "same") side.Known[Key(side, path)] = new[] { here, there };
-                else if (what == "clash") plan.Clash.Add(path);
+                else if (what == "clash") { plan.Clash.Add(path); plan.State[path] = here + "|" + there; }
                 else if (what == "send" && push) plan.Send[path] = data;
                 else if (what == "take" && !push) plan.Take[path] = body ?? fetch(path);
                 else if (what != "") plan.Other.Add(path);
@@ -287,13 +405,15 @@ namespace Oxide.Plugins
                     else
                     {
                         if (old != null) Save(side, path.Replace('/', '_'), old);
-                        no = side.Import(path, Encoding.UTF8.GetString(item.Value).TrimStart('\uFEFF'), old != null || force);
+                        _importing = true;      // no save of his: it must not go back to GitHub
+                        try { no = side.Import(path, Encoding.UTF8.GetString(item.Value).TrimStart('\uFEFF'), old != null || force); }
+                        finally { _importing = false; }
                     }
                     if (no == null) { side.Known[Key(side, path)] = new[] { content, plan.Tree[path] }; plan.Done.Add(path); }
                 }
                 catch (JsonException) { no = "cannot be read"; }
                 catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { no = "could not be replaced: " + e.Message; }
-                if (no != null) plan.Notes.Add(path + " " + no);
+                if (no != null) { plan.Notes.Add(path + " " + no); plan.Again = true; }
             }
             // what the plugin made of it counts, it may write it in another way
             if (!plan.Done.Any(IsOwn)) return;
@@ -490,8 +610,125 @@ namespace Oxide.Plugins
         {
             while (!task.IsCompleted) yield return null;
             if (_gone) yield break;
-            _busy = false;
             Puts("sync.test: " + (task.IsFaulted ? "FAIL " + task.Exception.GetBaseException() : task.Result));
+            ServerMgr.Instance.StartCoroutine(AutoTest());
+        }
+
+        // the automatic part with its timers; _fake stands for every player and for GitHub meanwhile
+        private IEnumerator AutoTest()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "rust-sync-test-" + Guid.NewGuid().ToString("N")), other;
+            var bad = new List<string>();
+            Action<bool, string> check = (ok, what) => { if (!ok) bad.Add(what + " [" + string.Join(" / ", _heard.ToArray()) + "]"); _heard.Clear(); };
+            Dictionary<string, string> mine = new Dictionary<string, string>(), his = new Dictionary<string, string>();
+            const string fort = "bases/fort.json";
+            bool on = _on;
+            Side hub = null, a = null, b = null;
+            var setup = Task.Run(() => { hub = TestHub(root, out other); a = TestSide(hub, root, "a", 1, mine); b = TestSide(hub, root, "b", 2, his); });
+            while (!setup.IsCompleted) yield return null;
+            Func<string, string> onHub = path => { string said; var data = Run(hub, "cat-file blob " + Main + ":" + path, null, 60, out said); return data == null ? null : Encoding.UTF8.GetString(data); };
+            var end = DateTime.UtcNow.AddSeconds(60);
+            Func<bool> works = () => (_busy || _waiting.Count > 0) && DateTime.UtcNow < end;
+            try
+            {
+                setup.GetAwaiter().GetResult();
+                _heard = new List<string>();
+                _fake = a;
+                _on = true;
+                _delay = 0.3f;
+                _busy = false;
+                File.WriteAllText(Path.Combine(a.Data, DataFiles[0]), "{\"Arenas\":[1]}");
+                mine[fort] = "{\"V\":1}";
+                Changed(1);
+                Changed(1);
+                check(_waiting.Count == 1, "two saves are not collected");
+                while (works()) yield return null;
+                check(_heard.Count == 1 && _heard[0].Contains("On GitHub") && onHub(fort) == mine[fort] && Text(hub, "ls-tree -r " + Main).Split('\n').Length == 3, "save goes up, without map data");
+                Changed(1);
+                while (works()) yield return null;
+                check(_heard.Count == 0, "not quiet without news");
+
+                _fake = b;
+                var import = b.Import;
+                b.Import = (path, json, replace) => { Changed(2); return import(path, json, replace); };
+                Auto(2, Line(hub, "rev-parse " + Main));
+                while (_busy && works()) yield return null;
+                check(_heard.Count == 1 && _heard[0].Contains("From GitHub") && his.ContainsKey(fort) && _waiting.Count == 0, "comes down, import causes no push");
+                Auto(2, Line(hub, "rev-parse " + Main));
+                check(!_busy, "looks at the same commit twice");
+
+                // typed while the automatic one works: right after it
+                _fake = a;
+                mine[fort] = "{\"V\":2}";
+                bool? done = null;
+                Auto(1, null);
+                bool taken = Go(1, null, false, text => { }, ok => done = ok) != null, second = Go(1, null, false, text => { }, ok => { }) != null;
+                while (works()) yield return null;
+                check(taken && !second && done == true && onHub(fort) == mine[fort], "command during the automatic one");
+
+                _fake = b;
+                his[fort] = "{\"V\":3}";
+                Changed(2);
+                while (works()) yield return null;
+                check(_heard.Count == 1 && _heard[0].Contains("left alone") && onHub(fort) == mine[fort], "conflict");
+                Changed(2);
+                while (works()) yield return null;
+                check(_heard.Count == 0, "conflict named twice");
+
+                string clone = b.Clone, url = b.Url;
+                b.Clone += "2";
+                b.Url += "-gone";
+                for (int i = 0; i < 2; i++) { Changed(2); while (works()) yield return null; }
+                check(_heard.Count == 1 && _heard[0].Contains("Nothing was sent"), "failure is told once");
+                b.Clone = clone;
+                b.Url = url;
+                his["bases/hut.json"] = "{\"V\":1}";
+                Changed(2);
+                while (works()) yield return null;
+                check(_heard.Count == 1 && onHub("bases/hut.json") != null, "next save after a failure");
+
+                _on = false;
+                Changed(1);
+                Auto(1, null);
+                check(_waiting.Count == 0 && !_busy, "switched off");
+                if (DateTime.UtcNow >= end) bad.Add("too slow");
+            }
+            finally
+            {
+                _on = on;
+                _delay = 20f;
+                _heard = null;
+                _fake = null;
+                foreach (ulong id in new ulong[] { 1, 2 }) { _seen.Remove(id); _failed.Remove(id); _named.RemoveWhere(n => n.StartsWith(id + "|")); }
+            }
+            _busy = false;
+            Wipe(root);
+            Puts("sync.test auto: " + (bad.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", bad.ToArray())));
+        }
+
+        // a GitHub: one commit with a file that is none of our business
+        private static Side TestHub(string root, out string other)
+        {
+            Directory.CreateDirectory(root);
+            var hub = new Side { Clone = Path.Combine(root, "hub.git") };
+            Git(hub, "init -q --bare");
+            foreach (var set in new[] { "uploadpack.allowFilter true", "uploadpack.allowAnySHA1InWant true" }) Git(hub, "config " + set);
+            other = Checked(Encoding.ASCII.GetString(Git(hub, "hash-object -w --stdin", new byte[] { 65, 66 })).Trim());
+            string seed = Checked(Encoding.ASCII.GetString(Git(hub, "mktree", Encoding.ASCII.GetBytes("100644 blob " + other + "\tkeep.txt\n"))).Trim());
+            Git(hub, "update-ref " + Main + " " + Line(hub, "commit-tree " + seed + " -m seed"));
+            return hub;
+        }
+
+        private static Side TestSide(Side hub, string root, string name, ulong id, Dictionary<string, string> bases)
+        {
+            string folder = Path.Combine(root, name);
+            Directory.CreateDirectory(folder);
+            var side = new Side { Id = id, Personal = true, Url = "file:///" + hub.Clone.Replace('\\', '/'), Clone = Path.Combine(folder, "clone"), Backup = Path.Combine(folder, "backup"), Data = folder, Map = "test_map", MapFile = Path.Combine(folder, "test_map.map") };
+            side.Export = () => new Dictionary<string, string>(bases);
+            side.Import = (path, json, replace) => { if (bases.ContainsKey(path) && !replace) return "is different here"; bases[path] = json.Replace("}", ",\"New\":0}"); return null; };
+            side.Tree = commit => Text(hub, "ls-tree -r -z " + commit).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).ToDictionary(l => l.Split('\t')[1], l => l.Split('\t')[0].Split(' ')[2]);
+            side.Fetch = (commit, path) => Git(hub, "cat-file blob " + commit + ":" + path);
+            return side;
         }
 
         private static string Test(Side real)
@@ -502,30 +739,13 @@ namespace Oxide.Plugins
             var watch = Stopwatch.StartNew();
             try
             {
-                // the GitHub: one commit with a file that is none of our business
-                Directory.CreateDirectory(root);
-                var hub = new Side { Clone = Path.Combine(root, "hub.git") };
-                Git(hub, "init -q --bare");
-                foreach (var set in new[] { "uploadpack.allowFilter true", "uploadpack.allowAnySHA1InWant true" }) Git(hub, "config " + set);
-                string other = Checked(Encoding.ASCII.GetString(Git(hub, "hash-object -w --stdin", new byte[] { 65, 66 })).Trim());
-                string seed = Checked(Encoding.ASCII.GetString(Git(hub, "mktree", Encoding.ASCII.GetBytes("100644 blob " + other + "\tkeep.txt\n"))).Trim());
-                Git(hub, "update-ref " + Main + " " + Line(hub, "commit-tree " + seed + " -m seed"));
+                string other;
+                var hub = TestHub(root, out other);
                 Func<string> head = () => Line(hub, "rev-parse " + Main);
                 Func<string, string> onHub = path => { string said; var data = Run(hub, "cat-file blob " + Main + ":" + path, null, 60, out said); return data == null ? null : Encoding.UTF8.GetString(data); };
 
-                Func<string, ulong, Dictionary<string, string>, Side> server = (name, id, bases) =>
-                {
-                    string folder = Path.Combine(root, name);
-                    Directory.CreateDirectory(folder);
-                    var side = new Side { Id = id, Personal = true, Url = "file:///" + hub.Clone.Replace('\\', '/'), Clone = Path.Combine(folder, "clone"), Backup = Path.Combine(folder, "backup"), Data = folder, Map = "test_map", MapFile = Path.Combine(folder, "test_map.map") };
-                    side.Export = () => new Dictionary<string, string>(bases);
-                    side.Import = (path, json, replace) => { if (bases.ContainsKey(path) && !replace) return "is different here"; bases[path] = json.Replace("}", ",\"New\":0}"); return null; };
-                    side.Tree = commit => Text(hub, "ls-tree -r -z " + commit).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).ToDictionary(l => l.Split('\t')[1], l => l.Split('\t')[0].Split(' ')[2]);
-                    side.Fetch = (commit, path) => Git(hub, "cat-file blob " + commit + ":" + path);
-                    return side;
-                };
                 Dictionary<string, string> mine = new Dictionary<string, string>(), his = new Dictionary<string, string>();
-                Side a = server("a", 1, mine), b = server("b", 2, his);
+                Side a = TestSide(hub, root, "a", 1, mine), b = TestSide(hub, root, "b", 2, his);
                 Func<Side, bool, Plan> push = (side, force) => Push(side, Local(side), force);
                 Func<Side, bool, Plan> update = (side, force) => { var local = Local(side); var plan = Load(side, local, head(), force); Apply(side, local, plan, force); return plan; };
                 const string fort = "bases/fort.json", gate = "modules/gate.json", tower = "bases/tower.json", arenas = "server-data/test_map/LobbyWorld_Arenas.json", map = "maps/test_map.map";

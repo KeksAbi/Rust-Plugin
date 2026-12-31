@@ -36,6 +36,7 @@ namespace Oxide.Plugins
             if (_busy || BasePlayer.activePlayerList.Count == 0) return;
             Ask(9f, text => { }, state =>
             {
+                Sync?.Call("SyncSeen", state.Commit);
                 if (_told == state.Commit) return;
                 bool first = _told == null;
                 _told = state.Commit;
@@ -108,8 +109,9 @@ namespace Oxide.Plugins
                 List(what, string.Join(" ", args.Skip(1).ToArray()).Trim(), say);
                 return;
             }
-            if (what != "" && what != "update" && what != "back" && what != "push") { say("/ver = compare with GitHub, /ver update = bring bases, modules, map data and plugins from there, /ver push = send your bases and modules and the map data there, /ver update force or /ver push force = also what both sides changed, /ver back = undo the last update, /ver list, /ver add <name>, /ver remove <name> = who may update"); return; }
+            if (what != "" && what != "update" && what != "back" && what != "push" && what != "auto") { say("/ver = compare with GitHub, /ver update = bring bases, modules, map data and plugins from there, /ver push = send your bases and modules and the map data there, /ver update force or /ver push force = also what both sides changed, /ver auto = bases and modules by themselves on or off, /ver back = undo the last update, /ver list, /ver add <name>, /ver remove <name> = who may update"); return; }
             if (what != "" && !head) { say("You are not on the list. The owner of the server can add you: /ver add <name>"); return; }
+            if (what == "auto") { say(Sync?.Call("SyncAuto") as string ?? "Sync.cs is missing on this server, /ver update brings it."); return; }
             if (what == "push" || what == "update" && !shared && (args.Length == 1 || args[1].ToLowerInvariant() == "force")) { Share(what == "push", args.Length > 1 && args[1].ToLowerInvariant() == "force", by, say); return; }
             if (_busy) { say("Already working on it, a moment ..."); return; }
             if (what == "back") { Back(say); return; }
@@ -127,6 +129,8 @@ namespace Oxide.Plugins
 
         // Bases, modules and map data: Sync.cs. An update brings them first, the plugins after that restart everything
         [PluginReference] private Oxide.Core.Plugins.Plugin Sync;
+
+        private object SyncMay(ulong id) => May(id);
 
         private void Share(bool push, bool force, ulong by, Action<string> say)
         {
@@ -251,6 +255,7 @@ namespace Oxide.Plugins
                 want(given, "update", "not on the list");
                 want(friend, "push", "not on the list");
                 want(given, "push force", "not on the list");
+                want(friend, "auto", "not on the list");
                 want(friend, "add " + friend, "Only the owner");
                 want(0, "add " + friend, "may use");
                 if (!May(friend)) bad.Add("friend may not after add");
