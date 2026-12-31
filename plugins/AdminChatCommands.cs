@@ -457,7 +457,7 @@ namespace Oxide.Plugins
                 new[] { "/admin [on | off]", "noclip, god mode and buffs off and on, commands always work" },
                 new[] { "/creative", "your building rights on or off, off = play legit" },
                 new[] { "Map marker", "teleports you there" },
-                new[] { "/rambo [real | hv | pyro | off]", "needs /admin on: every shot a rocket, endless explosives; also he, smoke, 40mm" },
+                new[] { "/rambo [real | hv | pyro | off]", "every shot a rocket, endless explosives; also he, smoke, 40mm" },
                 new[] { "/rambo c4 [frequency]", "every shot a C4, with a frequency an RF C4" },
                 new[] { "/summon bradley | chinook | patrol", "tanks and helicopters where you look; [number] [drive]" },
                 new[] { "/loadout save | load | delete name", "keep an inventory and put it on again" },
@@ -1244,19 +1244,25 @@ namespace Oxide.Plugins
                     if (IsServerAdmin(bot) != command) problems.Add(who + (command ? " may use no command" : " may use a command"));
                     foreach (var p in new[] { "Loadout", "Summon", "MlrsBattery" })
                         if (plugins.Find(p) != null && !(plugins.Find(p).Call("MayUse", bot) is bool ok && ok == command)) problems.Add(who + ": wrong answer of " + p);
-                    if (HasBuffs(bot) != power || IsBuffAllowed(bot) != power || _godPlayers.Contains(b) != power || _rambo.ContainsKey(b) != power) problems.Add(who + (power ? " has no powers" : " has powers"));
+                    if (HasBuffs(bot) != power || IsBuffAllowed(bot) != power || _godPlayers.Contains(bot.userID) != power || _rambo.ContainsKey(bot.userID) != power) problems.Add(who + (power ? " has no powers" : " has powers"));
                 };
                 SwitchAdmin(bot, true);
                 want("an admin", true, true);
+                Call("DropPowers", (ulong)bot.userID);       // as the Lobby calls it
+                if (_godPlayers.Contains(b) || _rambo.ContainsKey(b)) problems.Add("the switch of the Lobby leaves god mode or rambo on");
+                CmdRambo(bot, "rambo", none);
                 SwitchAdmin(bot, false);
                 if (_godPlayers.Contains(b) || _rambo.ContainsKey(b)) problems.Add("god mode or rambo stays on");
                 want("a switched-off admin", true, false);
                 ServerUsers.Remove(b);
                 want("a removed admin", false, false);
+                bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, true);      // the list counts, not a flag that is left over
+                if (IsServerAdmin(bot) || new[] { "Loadout", "Summon", "MlrsBattery" }.Any(p => plugins.Find(p)?.Call("MayUse", bot) is true)) problems.Add("a removed admin keeps commands");
+                bot.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, false);
                 bot.userID = b + 1;
                 want("a normal player", false, false);
             }
-            finally { ServerUsers.Remove(a); ServerUsers.Remove(b); DropPowers(b); if (bot != null && !bot.IsDestroyed) bot.Kill(); }
+            finally { ServerUsers.Remove(a); ServerUsers.Remove(b); DropPowers(b); DropPowers(b + 1); if (bot != null && !bot.IsDestroyed) bot.Kill(); }
             if (Listed(a) || Listed(b)) problems.Add("the test admins stay");
             Puts("admin.test: " + (problems.Count == 0 ? "PASS, " + ServerUsers.GetAll(ServerUsers.UserGroup.Owner).Count() + " admin(s)" : "FAIL " + string.Join("; ", problems.ToArray())));
         }
