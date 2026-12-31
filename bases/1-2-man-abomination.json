@@ -6,7 +6,7 @@
   "CropsGrown": false,
   "Timeline": true,
   "Quick": true,
-  "NextId": 1430,
+  "NextId": 1434,
   "HasAnchor": false,
   "AX": 0.0,
   "AY": 0.0,
@@ -5937,7 +5937,7 @@
       "RY": 231.646057,
       "RZ": 8.51983E-06,
       "Skin": 3200405110,
-      "Group": 0,
+      "Group": 4,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -7512,67 +7512,6 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 564,
-      "Prefab": "assets/prefabs/npc/autoturret/skins/industrial_autoturret/industrial_autoturret_deployed.prefab",
-      "X": -34.71455,
-      "Y": 15.73045,
-      "Z": -14.5618916,
-      "RX": 0.00197043573,
-      "RY": 230.46405,
-      "RZ": 2.41312446E-05,
-      "Skin": 0,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0,
-      "Items": [
-        {
-          "N": "rifle.bolt",
-          "A": 1,
-          "Ammo": 5,
-          "Cap": 3,
-          "S": 3828482620,
-          "C": 100.0,
-          "M": 100.0,
-          "AmmoType": "ammo.rifle.incendiary",
-          "In": []
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 1
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 2
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 3
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 4
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 5
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 6
-        }
-      ]
-    },
-    {
       "Id": 565,
       "Prefab": "assets/prefabs/building/wall.frame.fence/wall.frame.fence.prefab",
       "X": -36.5011063,
@@ -7906,7 +7845,7 @@
       "RY": 111.646049,
       "RZ": 1.37169054E-05,
       "Skin": 3200405110,
-      "Group": 0,
+      "Group": 2,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -19283,44 +19222,6 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 1015,
-      "Prefab": "assets/prefabs/deployable/mixingtable/mixingtable.deployed.prefab",
-      "X": -42.101963,
-      "Y": 12.7304516,
-      "Z": -15.1912327,
-      "RX": -0.000285392074,
-      "RY": 315.6717,
-      "RZ": -0.00200158427,
-      "Skin": 0,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0,
-      "Items": []
-    },
-    {
-      "Id": 1016,
-      "Prefab": "assets/prefabs/deployable/mixingtable/mixingtable.deployed.prefab",
-      "X": -37.09282,
-      "Y": 12.7304516,
-      "Z": -21.6557751,
-      "RX": -0.000285392074,
-      "RY": 135.671677,
-      "RZ": -0.00200158427,
-      "Skin": 0,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0,
-      "Items": []
-    },
-    {
       "Id": 1024,
       "Prefab": "assets/prefabs/building/wall.external.high.stone/wall.external.high.stone.prefab",
       "X": -27.2547512,
@@ -24925,7 +24826,7 @@
       "RY": 261.646118,
       "RZ": -1.82003441E-05,
       "Skin": 10221,
-      "Group": 0,
+      "Group": 5,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -26496,7 +26397,7 @@
       "RY": 90.02065,
       "RZ": -0.0002693431,
       "Skin": 0,
-      "Group": 0,
+      "Group": 4,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -27084,7 +26985,7 @@
       "RY": 277.09375,
       "RZ": -0.00051437557,
       "Skin": 0,
-      "Group": 0,
+      "Group": 3,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -27443,67 +27344,6 @@
       "Corners": null,
       "SoftX": 0.0,
       "SoftZ": 0.0
-    },
-    {
-      "Id": 1325,
-      "Prefab": "assets/prefabs/npc/autoturret/skins/industrial_autoturret/industrial_autoturret_deployed.prefab",
-      "X": -44.39583,
-      "Y": 15.73045,
-      "Z": -22.526165,
-      "RX": -3.88999069E-06,
-      "RY": 47.0064964,
-      "RZ": 1.73821809E-06,
-      "Skin": 0,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0,
-      "Items": [
-        {
-          "N": "rifle.bolt",
-          "A": 1,
-          "Ammo": 5,
-          "Cap": 3,
-          "S": 3828482620,
-          "C": 100.0,
-          "M": 100.0,
-          "AmmoType": "ammo.rifle.incendiary",
-          "In": []
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 1
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 2
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 3
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 4
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 5
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 6
-        }
-      ]
     },
     {
       "Id": 1326,
@@ -29144,316 +28984,6 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 1392,
-      "Prefab": "assets/prefabs/deployable/locker/locker.deployed.prefab",
-      "X": -45.4577332,
-      "Y": 12.7504463,
-      "Z": -23.0070038,
-      "RX": -4.260832E-05,
-      "RY": 51.6459846,
-      "RZ": 1.05035406E-05,
-      "Skin": 3835156704,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0,
-      "Items": [
-        {
-          "N": "jacket",
-          "A": 1,
-          "S": 10008
-        },
-        {
-          "N": "metal.facemask",
-          "A": 1,
-          "P": 1,
-          "S": 3043221764,
-          "C": 320.0,
-          "M": 320.0
-        },
-        {
-          "N": "roadsign.kilt",
-          "A": 1,
-          "P": 2,
-          "S": 2469019097,
-          "C": 150.0,
-          "M": 150.0
-        },
-        {
-          "N": "roadsign.gloves",
-          "A": 1,
-          "P": 3,
-          "S": 3066503009
-        },
-        {
-          "N": "pants",
-          "A": 1,
-          "P": 4,
-          "S": 10021
-        },
-        {
-          "N": "hoodie",
-          "A": 1,
-          "P": 5,
-          "S": 2416648557
-        },
-        {
-          "N": "largemedkit",
-          "A": 1,
-          "P": 10
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 11
-        },
-        {
-          "N": "rifle.l96",
-          "A": 1,
-          "P": 9,
-          "Ammo": 6,
-          "Cap": 3,
-          "S": 3852443929,
-          "C": 60.0,
-          "M": 60.0,
-          "AmmoType": "ammo.rifle",
-          "In": [
-            {
-              "N": "weapon.mod.small.scope",
-              "A": 1
-            },
-            {
-              "N": "weapon.mod.lasersight",
-              "A": 1,
-              "P": 1
-            }
-          ]
-        },
-        {
-          "N": "m16a2",
-          "A": 1,
-          "P": 8,
-          "Ammo": 31,
-          "Cap": 4,
-          "C": 200.0,
-          "M": 200.0,
-          "AmmoType": "ammo.rifle",
-          "In": [
-            {
-              "N": "weapon.mod.holosight",
-              "A": 1
-            },
-            {
-              "N": "weapon.mod.lasersight",
-              "A": 1,
-              "P": 1
-            }
-          ]
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 12
-        },
-        {
-          "N": "grenade.f1",
-          "A": 3,
-          "P": 13,
-          "S": 3420715583
-        },
-        {
-          "N": "roadsign.kilt",
-          "A": 1,
-          "P": 16,
-          "S": 2469019097,
-          "C": 150.0,
-          "M": 150.0
-        },
-        {
-          "N": "roadsign.gloves",
-          "A": 1,
-          "P": 17,
-          "S": 3066503009
-        },
-        {
-          "N": "pants",
-          "A": 1,
-          "P": 18,
-          "S": 10021
-        },
-        {
-          "N": "hoodie",
-          "A": 1,
-          "P": 19,
-          "S": 2416648557
-        },
-        {
-          "N": "jacket",
-          "A": 1,
-          "P": 14,
-          "S": 10008
-        },
-        {
-          "N": "metal.facemask",
-          "A": 1,
-          "P": 15,
-          "S": 3043221764,
-          "C": 320.0,
-          "M": 320.0
-        },
-        {
-          "N": "rifle.ak",
-          "A": 1,
-          "P": 22,
-          "Ammo": 31,
-          "Cap": 4,
-          "S": 3620395822,
-          "C": 150.0,
-          "M": 150.0,
-          "AmmoType": "ammo.rifle",
-          "In": [
-            {
-              "N": "weapon.mod.holosight",
-              "A": 1
-            },
-            {
-              "N": "weapon.mod.lasersight",
-              "A": 1,
-              "P": 1
-            },
-            {
-              "N": "weapon.mod.extendedmags",
-              "A": 1,
-              "P": 2
-            }
-          ]
-        },
-        {
-          "N": "grenade.f1",
-          "A": 3,
-          "P": 27,
-          "S": 3420715583
-        },
-        {
-          "N": "largemedkit",
-          "A": 1,
-          "P": 23
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 26
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 24
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 25
-        },
-        {
-          "N": "roadsign.kilt",
-          "A": 1,
-          "P": 30,
-          "S": 2469019097,
-          "C": 150.0,
-          "M": 150.0
-        },
-        {
-          "N": "roadsign.gloves",
-          "A": 1,
-          "P": 31,
-          "S": 3066503009
-        },
-        {
-          "N": "pants",
-          "A": 1,
-          "P": 32,
-          "S": 10021
-        },
-        {
-          "N": "hoodie",
-          "A": 1,
-          "P": 33,
-          "S": 2416648557
-        },
-        {
-          "N": "jacket",
-          "A": 1,
-          "P": 28,
-          "S": 10008
-        },
-        {
-          "N": "metal.facemask",
-          "A": 1,
-          "P": 29,
-          "S": 3043221764,
-          "C": 320.0,
-          "M": 320.0
-        },
-        {
-          "N": "grenade.f1",
-          "A": 3,
-          "P": 41,
-          "S": 3420715583
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 40
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 39
-        },
-        {
-          "N": "largemedkit",
-          "A": 1,
-          "P": 38
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 37
-        },
-        {
-          "N": "lmg.m249",
-          "A": 1,
-          "P": 36,
-          "Ammo": 101,
-          "Cap": 3,
-          "C": 500.0,
-          "M": 500.0,
-          "AmmoType": "ammo.rifle",
-          "In": [
-            {
-              "N": "weapon.mod.holosight",
-              "A": 1
-            },
-            {
-              "N": "weapon.mod.lasersight",
-              "A": 1,
-              "P": 1
-            },
-            {
-              "N": "weapon.mod.muzzleboost",
-              "A": 1,
-              "P": 2,
-              "C": 100.0,
-              "M": 100.0
-            }
-          ]
-        }
-      ]
-    },
-    {
       "Id": 1393,
       "Prefab": "assets/prefabs/deployable/locker/locker.deployed.prefab",
       "X": -33.73704,
@@ -29762,24 +29292,6 @@
           ]
         }
       ]
-    },
-    {
-      "Id": 1394,
-      "Prefab": "assets/prefabs/deployable/bed/bed_deployed.prefab",
-      "X": -44.32912,
-      "Y": 12.73045,
-      "Z": -22.1338634,
-      "RX": -2.83573136E-05,
-      "RY": 50.6376877,
-      "RZ": 5.444699E-06,
-      "Skin": 3851681697,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
     },
     {
       "Id": 1395,
@@ -39715,6 +39227,380 @@
           "P": 47
         }
       ]
+    },
+    {
+      "Id": 1430,
+      "Prefab": "assets/prefabs/building core/wall.low/wall.low.prefab",
+      "X": -32.019474,
+      "Y": 0.630441666,
+      "Z": -32.5116,
+      "RX": -6.917224E-06,
+      "RY": 201.646164,
+      "RZ": -4.37375347E-05,
+      "Skin": 10225,
+      "Group": 3,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.929479539,
+      "SoftZ": -0.368873566
+    },
+    {
+      "Id": 1431,
+      "Prefab": "assets/prefabs/building core/wall.low/wall.low.prefab",
+      "X": -27.62908,
+      "Y": 0.630441666,
+      "Z": -29.0374832,
+      "RX": 8.394346E-06,
+      "RY": 261.645935,
+      "RZ": -4.756164E-05,
+      "Skin": 10225,
+      "Group": 3,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.1452899,
+      "SoftZ": -0.9893891
+    },
+    {
+      "Id": 1432,
+      "Prefab": "assets/prefabs/deployable/locker/locker.deployed.prefab",
+      "X": -44.86926,
+      "Y": 12.7414494,
+      "Z": -22.6508884,
+      "RX": -3.25939327E-05,
+      "RY": 49.20371,
+      "RZ": 6.31663352E-06,
+      "Skin": 3835156704,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0,
+      "Items": [
+        {
+          "N": "jacket",
+          "A": 1,
+          "S": 10008
+        },
+        {
+          "N": "metal.facemask",
+          "A": 1,
+          "P": 1,
+          "S": 3043221764,
+          "C": 320.0,
+          "M": 320.0
+        },
+        {
+          "N": "roadsign.kilt",
+          "A": 1,
+          "P": 2,
+          "S": 2469019097,
+          "C": 150.0,
+          "M": 150.0
+        },
+        {
+          "N": "roadsign.gloves",
+          "A": 1,
+          "P": 3,
+          "S": 3066503009
+        },
+        {
+          "N": "pants",
+          "A": 1,
+          "P": 4,
+          "S": 10021
+        },
+        {
+          "N": "hoodie",
+          "A": 1,
+          "P": 5,
+          "S": 2416648557
+        },
+        {
+          "N": "largemedkit",
+          "A": 1,
+          "P": 10
+        },
+        {
+          "N": "syringe.medical",
+          "A": 2,
+          "P": 11
+        },
+        {
+          "N": "rifle.l96",
+          "A": 1,
+          "P": 9,
+          "Ammo": 6,
+          "Cap": 3,
+          "S": 3852443929,
+          "C": 60.0,
+          "M": 60.0,
+          "AmmoType": "ammo.rifle",
+          "In": [
+            {
+              "N": "weapon.mod.small.scope",
+              "A": 1
+            },
+            {
+              "N": "weapon.mod.lasersight",
+              "A": 1,
+              "P": 1
+            }
+          ]
+        },
+        {
+          "N": "m16a2",
+          "A": 1,
+          "P": 8,
+          "Ammo": 31,
+          "Cap": 4,
+          "C": 200.0,
+          "M": 200.0,
+          "AmmoType": "ammo.rifle",
+          "In": [
+            {
+              "N": "weapon.mod.holosight",
+              "A": 1
+            },
+            {
+              "N": "weapon.mod.lasersight",
+              "A": 1,
+              "P": 1
+            }
+          ]
+        },
+        {
+          "N": "ammo.rifle",
+          "A": 128,
+          "P": 12
+        },
+        {
+          "N": "grenade.f1",
+          "A": 3,
+          "P": 13,
+          "S": 3420715583
+        },
+        {
+          "N": "jacket",
+          "A": 1,
+          "P": 14,
+          "S": 10008
+        },
+        {
+          "N": "metal.facemask",
+          "A": 1,
+          "P": 15,
+          "S": 3043221764,
+          "C": 320.0,
+          "M": 320.0
+        },
+        {
+          "N": "roadsign.kilt",
+          "A": 1,
+          "P": 16,
+          "S": 2469019097,
+          "C": 150.0,
+          "M": 150.0
+        },
+        {
+          "N": "roadsign.gloves",
+          "A": 1,
+          "P": 17,
+          "S": 3066503009
+        },
+        {
+          "N": "pants",
+          "A": 1,
+          "P": 18,
+          "S": 10021
+        },
+        {
+          "N": "hoodie",
+          "A": 1,
+          "P": 19,
+          "S": 2416648557
+        },
+        {
+          "N": "largemedkit",
+          "A": 1,
+          "P": 24
+        },
+        {
+          "N": "syringe.medical",
+          "A": 2,
+          "P": 25
+        },
+        {
+          "N": "rifle.l96",
+          "A": 1,
+          "P": 23,
+          "Ammo": 6,
+          "Cap": 3,
+          "S": 3852443929,
+          "C": 60.0,
+          "M": 60.0,
+          "AmmoType": "ammo.rifle",
+          "In": [
+            {
+              "N": "weapon.mod.small.scope",
+              "A": 1
+            },
+            {
+              "N": "weapon.mod.lasersight",
+              "A": 1,
+              "P": 1
+            }
+          ]
+        },
+        {
+          "N": "m16a2",
+          "A": 1,
+          "P": 22,
+          "Ammo": 31,
+          "Cap": 4,
+          "C": 200.0,
+          "M": 200.0,
+          "AmmoType": "ammo.rifle",
+          "In": [
+            {
+              "N": "weapon.mod.holosight",
+              "A": 1
+            },
+            {
+              "N": "weapon.mod.lasersight",
+              "A": 1,
+              "P": 1
+            }
+          ]
+        },
+        {
+          "N": "ammo.rifle",
+          "A": 128,
+          "P": 26
+        },
+        {
+          "N": "grenade.f1",
+          "A": 3,
+          "P": 27,
+          "S": 3420715583
+        },
+        {
+          "N": "roadsign.kilt",
+          "A": 1,
+          "P": 30,
+          "S": 2469019097,
+          "C": 150.0,
+          "M": 150.0
+        },
+        {
+          "N": "roadsign.gloves",
+          "A": 1,
+          "P": 31,
+          "S": 3066503009
+        },
+        {
+          "N": "pants",
+          "A": 1,
+          "P": 32,
+          "S": 10021
+        },
+        {
+          "N": "hoodie",
+          "A": 1,
+          "P": 33,
+          "S": 2416648557
+        },
+        {
+          "N": "jacket",
+          "A": 1,
+          "P": 28,
+          "S": 10008
+        },
+        {
+          "N": "metal.facemask",
+          "A": 1,
+          "P": 29,
+          "S": 3043221764,
+          "C": 320.0,
+          "M": 320.0
+        },
+        {
+          "N": "rifle.ak",
+          "A": 1,
+          "P": 36,
+          "Ammo": 31,
+          "Cap": 4,
+          "S": 3620395822,
+          "C": 150.0,
+          "M": 150.0,
+          "AmmoType": "ammo.rifle",
+          "In": [
+            {
+              "N": "weapon.mod.holosight",
+              "A": 1
+            },
+            {
+              "N": "weapon.mod.lasersight",
+              "A": 1,
+              "P": 1
+            },
+            {
+              "N": "weapon.mod.extendedmags",
+              "A": 1,
+              "P": 2
+            }
+          ]
+        },
+        {
+          "N": "grenade.f1",
+          "A": 3,
+          "P": 41,
+          "S": 3420715583
+        },
+        {
+          "N": "largemedkit",
+          "A": 1,
+          "P": 37
+        },
+        {
+          "N": "ammo.rifle",
+          "A": 128,
+          "P": 40
+        },
+        {
+          "N": "syringe.medical",
+          "A": 2,
+          "P": 38
+        },
+        {
+          "N": "syringe.medical",
+          "A": 2,
+          "P": 39
+        }
+      ]
+    },
+    {
+      "Id": 1433,
+      "Prefab": "assets/prefabs/deployable/bed/bed_deployed.prefab",
+      "X": -43.93791,
+      "Y": 12.73045,
+      "Z": -21.8199139,
+      "RX": 1.52431483E-06,
+      "RY": 231.852814,
+      "RZ": -4.459871E-05,
+      "Skin": 3851681697,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
     }
   ],
   "Events": [
@@ -42520,13 +42406,6 @@
     },
     {
       "E": 560,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
-      "E": 564,
       "T": 0,
       "G": -1,
       "S": 0,
@@ -45480,20 +45359,6 @@
       "C": 0
     },
     {
-      "E": 1015,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
-      "E": 1016,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
       "E": 1024,
       "T": 0,
       "G": -1,
@@ -47496,13 +47361,6 @@
       "C": 0
     },
     {
-      "E": 1325,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
       "E": 1326,
       "T": 0,
       "G": -1,
@@ -47965,21 +47823,7 @@
       "C": 0
     },
     {
-      "E": 1392,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
       "E": 1393,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
-      "E": 1394,
       "T": 0,
       "G": -1,
       "S": 0,
@@ -48229,23 +48073,51 @@
       "G": -1,
       "S": 0,
       "C": 0
+    },
+    {
+      "E": 1430,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1431,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1432,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 1433,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
     }
   ],
   "Phases": [
     {
       "Name": "Quick save",
-      "End": 1216,
-      "Saved": "2026-12-31 05:39",
+      "End": 1214,
+      "Saved": "2026-12-31 13:53",
       "Wires": [],
       "Cost": {
-        "wood": 47783,
-        "metal.refined": 971,
-        "metal.fragments": 64330,
-        "stones": 114632,
+        "wood": 47833,
+        "metal.refined": 915,
+        "metal.fragments": 63930,
+        "stones": 114732,
         "gears": 78,
         "sheetmetal": 9,
-        "targeting.computer": 9,
-        "techparts": 31,
+        "targeting.computer": 7,
+        "techparts": 25,
         "cloth": 1295,
         "sewingkit": 22,
         "metalblade": 24,
@@ -48255,14 +48127,14 @@
         "leather": 320
       },
       "Upkeep": {
-        "stones": 20610,
-        "metal.fragments": 9116,
+        "stones": 20664,
+        "metal.fragments": 9070,
         "wood": 12,
         "metal.refined": 106
       },
       "Tcs": 5,
-      "Blocks": 774,
-      "Deployables": 419
+      "Blocks": 776,
+      "Deployables": 415
     }
   ],
   "Tags": [
