@@ -166,9 +166,9 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
 - Tab "Keybinds": a server hears F (light), X (swap seats), R, E and middle mouse, so these work without F1. One key does one thing; only on a build island or for admins with buffs,
   so the flashlight in fights is untouched. RCON `keys.test`
 - Tab "Modules": build a part on its own (bunker, loot room, external, no TC needed), Create module, left click on it, saved with contents. Place it with the tool in your hand: on a foundation or
-  floor, beside its edge (right click switches) or free on the ground; R turns, E takes another tile.
-  Look at the ground in front of a base (from up on it: just that way) and the middle foundation of the module becomes the next tile there. F holds the preview: buttons move it by
-  1, 5, 25 or 100 cm along the foundation and turn it, then Place. Parts that already stand are shared, foundations without ground become floors, and what would
+  floor, beside its edge (right click switches) or free on the ground; R turns, SHIFT + R takes another tile.
+  On the ground near a base it follows where you look and joins on edge to edge, R turns by 90 degrees there; more than about 6 m away from a fitting place it stands free and turns by 30.
+  E holds the preview: buttons move it from one fitting place to the next (or by 1, 5, 25 cm) and turn it, then Place. A box or door that has no room is left out, the rest is placed. Parts that already stand are shared, foundations without ground become floors, and what would
   not hold by the game's own stability is not placed. Publish puts it into the base browser, where everybody can add a copy, or give away its code (kept in `data/BaseManager_Modules.json`). RCON `module.test`
 - Tab "Environment": time and weather only you see, back to the server's own as soon as you leave the build room. RCON `sky.test`
 - Tab "Biomes": all build islands with pictures; a click takes you there. The pictures are drawn once from the map and kept in `data/Lobby_Pictures` (RCON `lobby.pictures` draws them again)

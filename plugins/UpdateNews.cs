@@ -19,7 +19,7 @@ namespace Oxide.Plugins
         {
             "Symmetry: name one bed and the others get the name too, teammates' beds beside them as well, N becomes S on the other side",
             "Plots: up to 3 at once, each with its own grade, skin and symmetry. /plots shows them, fly over or /home 2",
-            "Modules: look in front of your base and the module joins on there, F locks it so you can nudge it with buttons",
+            "Modules: they snap to your base where you look, R turns by 90 degrees, E locks it so you can move it tile by tile",
             "Bases: all saves of one building are one entry with versions, and a load says which part is missing and where",
             "Autofill: boxes you place or spray into an ammo, guns ... box are filled, lockers too; /easybox get ammo fills any box you hit",
             "Phases: start a new base while the old one still stands on your plot, the old one is left out by itself",

@@ -143,8 +143,6 @@ namespace Oxide.Plugins
                 UiKit.RefreshKeys(player);
                 return true;
             }
-            // a module in hand: F holds the preview in its place (BaseManager)
-            if (plain == F && player.GetActiveItem()?.name?.StartsWith("Module: ") == true && BaseManager?.Call("ModuleLock", player) is true) return true;
             var act = ActOf(id, key);
             // running and crouching must not switch keys off: SHIFT + F with nothing on it is F
             if (act == null && key != plain && plain != E) { key = plain; act = ActOf(id, plain); }

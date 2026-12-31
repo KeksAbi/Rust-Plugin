@@ -9120,9 +9120,9 @@ namespace Oxide.Plugins
             public bool ConfirmDelete, Capture;       // Capture: the next left click saves what he looks at
             public bool Beside;                       // next to the edge he looks at instead of on the tile
             public int Turn, Tile;
-            public bool Turned;                       // he has turned it himself: beside a tile the best side is no longer looked for
+            public float? Want;                       // he has turned it himself: only this direction, null = the one that fits best
             public bool Locked;                       // stays where At is, moved only by the buttons
-            public float Step = 0.05f;
+            public float Step;                        // 0 = from one place that fits to the next
             public Vector3 From;                      // where it was locked
             public string Key, Hud;                   // what the preview was made for, what the line on the screen says
             public float NextDraw;
@@ -9140,7 +9140,7 @@ namespace Oxide.Plugins
             public Dictionary<int, string> Swap = new Dictionary<int, string>();    // foundation without ground -> floor
             public HashSet<int> Bad = new HashSet<int>(), Keep = new HashSet<int>();       // Keep: green, also what hangs on another part
             public string Why, How;
-            public int Turn;
+            public int Out;                           // so many things in the way are left out
         }
 
         private static readonly string[][] ModuleKinds =
@@ -9228,7 +9228,7 @@ namespace Oxide.Plugins
                     new[] { "Build the part on its own", "On foundations, no tool cupboard needed." },
                     new[] { "Click Create module", "Look at the part and left click. Boxes keep what is in them." },
                     new[] { "Place it anywhere", "On a foundation or floor, beside one, or free on the ground." },
-                    new[] { "Turn it until it fits", "R turns, E takes another tile, F holds it to move it by hand." }
+                    new[] { "Turn it until it fits", "R turns, E holds it so you can move it tile by tile." }
                 };
                 for (int i = 0; i < steps.Length; i++)
                 {
@@ -9426,7 +9426,8 @@ namespace Oxide.Plugins
             if (!item.MoveToContainer(player.inventory.containerBelt)) player.GiveItem(item);
             s.Capture = false;
             s.Turn = s.Tile = 0;
-            s.Beside = s.Turned = false;
+            s.Beside = false;
+            s.Want = null;
             ModuleUnlock(player, s);
             s.Key = null;
             UiKit.Close(player);
@@ -9463,11 +9464,16 @@ namespace Oxide.Plugins
             s = ModuleStateOf(player);
             if (middle) { OpenModules(player); return true; }
             if (left) { PlaceModule(player, m, s); return true; }
-            if (s.Locked) return true;                // R, E and right click are for finding the place
-            if (right) { s.Beside = !s.Beside; s.Turn = 0; s.Turned = false; }
-            else if (turn) { s.Turn = (s.At?.Turn ?? s.Turn) + 1; s.Turned = true; }
-            else if (s.At != null && s.At.How != "FREE") { s.Tile++; s.Turned = false; }
-            else s.Turn--;
+            if (next) { ModuleLock(player); return true; }
+            if (s.Locked)
+            {
+                if (turn) TurnModule(player, m, s, 1);
+                return true;
+            }
+            if (right) { s.Beside = !s.Beside; s.Turn = 0; s.Want = null; }
+            else if (input.IsDown(BUTTON.SPRINT)) s.Tile++;
+            else if (s.At != null && s.At.How == "BESIDE") s.Want = s.At.Yaw + 90f;
+            else s.Turn++;
             s.Key = null;
             return true;
         }
@@ -9502,9 +9508,9 @@ namespace Oxide.Plugins
                     ModuleHud(player, s, "<b>" + m.Save.Name + "</b>   Look at a foundation, a floor or the ground");
                     continue;
                 }
-                var target = TargetTile(player, hit);
+                var target = TargetTile(hit);
                 string key = m.Code + "|" + (target != null ? target.net.ID.Value : 0) + "|" + Mathf.RoundToInt(hit.point.x * 3f) + "|" + Mathf.RoundToInt(hit.point.z * 3f) + "|" + Mathf.RoundToInt(hit.point.y * 3f) + "|" +
-                    (target == null ? Mathf.RoundToInt(Yaw(player) / 4f) : 0) + "|" + s.Turn + "|" + s.Turned + "|" + s.Tile + "|" + s.Beside;
+                    Mathf.RoundToInt(Yaw(player) / 4f) + "|" + s.Turn + "|" + s.Want + "|" + s.Tile + "|" + s.Beside;
                 bool moved = key != s.Key;
                 if (!moved && now < s.NextDraw) continue;
                 s.Key = key;
@@ -9512,20 +9518,19 @@ namespace Oxide.Plugins
                 // moving: short lines; standing still: once a second, others build too
                 s.NextDraw = now + (moved ? ModuleTick : 1f);
                 AsAdmin(player, () => DrawModule(player, m.Save, s.At, moved ? ModuleTick * 2f : 1.2f));
-                bool free = s.At.How == "FREE";
-                ModuleHud(player, s, "<b>" + m.Save.Name + "</b>   " + ModeText(s.At) + "\nLEFT CLICK place  ·  F lock and move  ·  R turn  ·  E " + (free ? "turn back" : "other tile") + "  ·  RIGHT CLICK " +
-                    (s.Beside ? "back" : hit.GetEntity() is BuildingBlock ? "beside" : "free") + "  ·  MIDDLE menu");
+                ModuleHud(player, s, "<b>" + m.Save.Name + "</b>   " + ModeText(s.At) + "\nLEFT CLICK place  ·  R turn  ·  E lock and move" + (s.At.How == "ON" ? "  ·  SHIFT + R other tile" : "") + "  ·  RIGHT CLICK " +
+                    (s.Beside ? "snap" : hit.GetEntity() is BuildingBlock ? "beside" : "free") + "  ·  MIDDLE menu");
             }
         }
 
-        private static string ModeText(Spot at) => "<color=#50e060>" + at.How + "</color>" + (at.Why != null ? "   <color=#ff5040>" + at.Why + "</color>" : "");
+        private static string ModeText(Spot at) => "<color=#50e060>" + at.How + "</color>" + (at.Why != null ? "   <color=#ff5040>" + at.Why + "</color>" : at.Out > 0 ? "   <color=#ffb040>without " + at.Out + (at.Out == 1 ? " thing" : " things") + " in the way</color>" : "");
 
         // ---------- the preview held in its place, and moved from there ----------
 
         private const string ModuleLockUi = "base.module.lock";
-        private static readonly float[] NudgeSteps = { 0.01f, 0.05f, 0.25f, 1f };
+        private static readonly float[] NudgeSteps = { 0f, 0.01f, 0.05f, 0.25f };
 
-        // F (BuildKeys) or the button: holds the preview or lets it go. false = he has no module in his hand
+        // E or the button: holds the preview or lets it go. false = he has no module in his hand
         private bool ModuleLock(BasePlayer player)
         {
             var m = HeldModule(player);
@@ -9550,18 +9555,75 @@ namespace Oxide.Plugins
         private void MoveModule(BasePlayer player, Module m, ModuleState s, Vector3 by, float turn)
         {
             var old = s.At;
-            var to = new Spot { O = old.O + by, Yaw = old.Yaw + turn, On = old.On != null && !old.On.IsDestroyed ? old.On : null, How = "LOCKED", Turn = old.Turn };
+            var to = new Spot { O = old.O + by, Yaw = old.Yaw + turn, On = old.On != null && !old.On.IsDestroyed ? old.On : null, How = "LOCKED" };
             if (turn != 0f)
             {
-                var mid = MiddleOf(m.Save);           // around its own middle
+                var mid = HeartOf(m.Save);           // around the foundation in its middle
                 to.O += YawQ(old.Yaw) * mid - YawQ(to.Yaw) * mid;
             }
+            ShowLocked(player, m, s, to);
+        }
+
+        // to the next place in this direction where it fits to the base, one square on if there is none
+        private void StepModule(BasePlayer player, Module m, ModuleState s, Vector3 way)
+        {
+            var from = s.At.O;
+            Spot best = null;
+            float least = 99f;
+            foreach (var x in Snaps(m.Save, TilesNear(from + YawQ(s.At.Yaw) * HeartOf(m.Save), RadiusOf(m.Save) + 9f), Vector3.zero, s.At.Yaw))
+            {
+                var by = x.O - from;
+                float along = by.x * way.x + by.z * way.z, side = Mathf.Abs(by.x * way.z - by.z * way.x);
+                if (Mathf.Abs(Mathf.DeltaAngle(x.Yaw, s.At.Yaw)) > 1f || along < 0.3f || along > 4.6f || side > along * 0.6f + 0.05f || along + 2f * side >= least) continue;
+                least = along + 2f * side;
+                best = x;
+            }
+            if (best == null) { MoveModule(player, m, s, way * 3f, 0f); return; }
+            best.O.y = from.y;                        // the height stays, Up and Down change it
+            best.How = "LOCKED";
+            ShowLocked(player, m, s, best);
+        }
+
+        // by a quarter, and back onto the base if it fits there. With nothing near by 30 degrees
+        private void TurnModule(BasePlayer player, Module m, ModuleState s, int n)
+        {
+            bool fine = s.Step > 0f;
+            var heart = s.At.O + YawQ(s.At.Yaw) * HeartOf(m.Save);
+            var near = TilesNear(heart, RadiusOf(m.Save) + 4f);
+            float want = s.At.Yaw + n * (fine ? 5f : near.Count > 0 ? 90f : 30f);
+            var snap = fine ? null : Snaps(m.Save, near, heart, want).FirstOrDefault(x => Mathf.Abs(Mathf.DeltaAngle(x.Yaw, want)) < 1f && Dist2D(x.O + YawQ(x.Yaw) * HeartOf(m.Save), heart) < 2.5f);
+            if (snap == null) { MoveModule(player, m, s, Vector3.zero, want - s.At.Yaw); return; }
+            snap.O.y = s.At.O.y;
+            snap.How = "LOCKED";
+            ShowLocked(player, m, s, snap);
+        }
+
+        private void ShowLocked(BasePlayer player, Module m, ModuleState s, Spot to)
+        {
             CheckSpot(player, m.Save, to);
             s.At = to;
             s.NextDraw = Time.realtimeSinceStartup + 0.3f;
             AsAdmin(player, () => DrawModule(player, m.Save, to, 0.4f));
             ModuleHud(player, s, null);
             UiKit.Panel(player, ModuleLockUi, "Overlay", 0.5f, 0f, 0f, 150f, 560f, 128f, true, ui => DrawNudge(ui, m.Save.Name, s), true);
+        }
+
+        // the middle of the foundation that lies most in the middle
+        private static Vector3 HeartOf(BaseSave b)
+        {
+            var feet = FeetOf(b);
+            if (feet.Count == 0) return Vector3.zero;
+            Quaternion rot;
+            var pos = EntWorld(Vector3.zero, 0f, feet[0], b.Ents.ToDictionary(e => e.Id), out rot);
+            return CentreOf(ShortOf(feet[0].Prefab), pos, rot);
+        }
+
+        private static float RadiusOf(BaseSave b)
+        {
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            var heart = HeartOf(b);
+            Quaternion rot;
+            return FeetOf(b).Select(e => Dist2D(EntWorld(Vector3.zero, 0f, e, byEnt, out rot), heart)).DefaultIfEmpty(0f).Max() + 1.5f;
         }
 
         private static Vector3 MiddleOf(BaseSave b)
@@ -9580,16 +9642,16 @@ namespace Oxide.Plugins
             ui.Text(ui.Root, 12, 6, 536, 22, "<b>" + name + "</b>   " + ModeText(s.At) + "   moved " + (moved.magnitude * 100f).ToString("0") + " cm", 13, ui.T.Text);
             var ways = new[] { "Forward", "Back", "Left", "Right", "Up", "Down" };
             for (int i = 0; i < ways.Length; i++) ui.Secondary(ui.Root, 12 + i * 68, 34, 64, 36, ways[i], "module.nudge " + ways[i].ToLowerInvariant());
-            ui.Secondary(ui.Root, 424, 34, 60, 36, "Turn -", "module.nudge turn -1");
-            ui.Secondary(ui.Root, 488, 34, 60, 36, "Turn +", "module.nudge turn 1");
+            ui.Secondary(ui.Root, 424, 34, 60, 36, "Turn left", "module.nudge turn -1");
+            ui.Secondary(ui.Root, 488, 34, 60, 36, "Turn (R)", "module.nudge turn 1");
             for (int i = 0; i < NudgeSteps.Length; i++)
             {
-                string text = Mathf.RoundToInt(NudgeSteps[i] * 100f) + " cm", command = "module.nudge step " + i;
+                string text = NudgeSteps[i] == 0f ? "1 tile" : Mathf.RoundToInt(NudgeSteps[i] * 100f) + " cm", command = "module.nudge step " + i;
                 if (s.Step == NudgeSteps[i]) ui.Primary(ui.Root, 12 + i * 68, 80, 64, 36, text, command, UiKit.Build, null, 13);
                 else ui.Secondary(ui.Root, 12 + i * 68, 80, 64, 36, text, command);
             }
             ui.Secondary(ui.Root, 284, 80, 64, 36, "Reset", "module.nudge reset");
-            ui.Secondary(ui.Root, 352, 80, 92, 36, "Unlock (F)", "module.nudge unlock");
+            ui.Secondary(ui.Root, 352, 80, 92, 36, "Unlock (E)", "module.nudge unlock");
             ui.Primary(ui.Root, 448, 80, 100, 36, "Place", "module.nudge place", UiKit.Build);
         }
 
@@ -9604,6 +9666,7 @@ namespace Oxide.Plugins
             if (!s.Locked) return;
             string what = arg.GetString(0);
             int n = arg.GetInt(1);
+            bool tile = s.Step == 0f && what != "up" && what != "down";
             float grid = s.At.On != null && !s.At.On.IsDestroyed ? s.At.On.transform.eulerAngles.y : s.At.Yaw;
             var ahead = YawQ(grid + Mathf.Round(Mathf.DeltaAngle(grid, Yaw(player)) / 90f) * 90f);
             var by = Vector3.zero;
@@ -9615,14 +9678,15 @@ namespace Oxide.Plugins
                 case "right": by = ahead * Vector3.right; break;
                 case "up": by = Vector3.up; break;
                 case "down": by = Vector3.down; break;
-                case "turn": MoveModule(player, m, s, Vector3.zero, Mathf.Clamp(n, -1, 1) * (s.Step < 0.05f ? 1f : s.Step < 0.25f ? 5f : s.Step < 1f ? 15f : 90f)); return;
+                case "turn": TurnModule(player, m, s, n < 0 ? -1 : 1); return;
                 case "step": s.Step = NudgeSteps[Mathf.Clamp(n, 0, NudgeSteps.Length - 1)]; break;
-                case "reset": by = (s.From - s.At.O) / s.Step; break;
+                case "reset": MoveModule(player, m, s, s.From - s.At.O, 0f); return;
                 case "unlock": ModuleUnlock(player, s); return;
                 case "place": PlaceModule(player, m, s); return;
                 default: return;
             }
-            MoveModule(player, m, s, by * s.Step, 0f);
+            if (tile && by != Vector3.zero) StepModule(player, m, s, by);
+            else MoveModule(player, m, s, by * (s.Step == 0f ? 3f : s.Step), 0f);       // a storey is 3 m
         }
 
         private static void ModuleHud(BasePlayer player, ModuleState s, string text)
@@ -9641,16 +9705,13 @@ namespace Oxide.Plugins
         private static string ShortOf(string prefab) => System.IO.Path.GetFileNameWithoutExtension(prefab);
 
         // the foundation or floor he means: the one he looks at, below the wall he looks at, or beside the ground he looks at
-        private BuildingBlock TargetTile(BasePlayer player, RaycastHit hit)
+        private BuildingBlock TargetTile(RaycastHit hit)
         {
             var block = hit.GetEntity() as BuildingBlock;
             if (block != null && IsTile(block.ShortPrefabName)) return block;
             var near = new List<BuildingBlock>();
-            // the ground in front of a base: the middle of the next tile is 3 m away, its far edge 4.5 m. From up on the base he only has to look that way
-            RaycastHit under;
-            bool above = block == null && Physics.Raycast(player.transform.position + Vector3.up * 0.5f, Vector3.down, out under, 4f, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore) && under.GetEntity() is BuildingBlock;
-            float least = block != null ? 2.6f : above ? 12f : 4.8f;
-            Vis.Entities(hit.point, Mathf.Max(5f, least + 1f), near, _constructionMask);
+            float least = block != null ? 2.6f : 3.2f;
+            Vis.Entities(hit.point, 5f, near, _constructionMask);
             BuildingBlock best = null;
             foreach (var b in near)
             {
@@ -9667,18 +9728,99 @@ namespace Oxide.Plugins
         private Spot SpotFor(BasePlayer player, BaseSave b, ModuleState s, RaycastHit hit, BuildingBlock target)
         {
             bool ground = !(hit.GetEntity() is BuildingBlock);
-            if (ground && s.Beside) target = null;
-            bool beside = target != null && (ground || s.Beside);
-            Spot first = null;
-            // beside: the side with the most room, the module reaching away from the base
-            foreach (int turn in beside && !s.Turned ? SidesOf(b, s.Tile) : new List<int> { s.Turn })
+            Spot spot = null;
+            if (ground ? !s.Beside : s.Beside && target != null)
             {
-                var spot = FindSpot(b, target, hit.point, Yaw(player), beside, turn, s.Tile);
-                CheckSpot(player, b, spot);
-                if (spot.Why == null) return spot;
-                if (first == null) first = spot;
+                // to the edges of the base, as close as it gets to where he looks
+                var aim = hit.point;
+                List<BuildingBlock> tiles;
+                if (ground) tiles = TilesNear(aim, RadiusOf(b) + SnapReach + 3f).Where(x => Mathf.Abs(x.transform.position.y - aim.y) < 3f).ToList();
+                else { aim = NextTo(target, aim); tiles = TilesNear(aim, 9f).Where(x => Mathf.Abs(x.transform.position.y - target.transform.position.y) < 0.5f).ToList(); }
+                spot = BestSnap(player, b, tiles, aim, s.Want, ground ? SnapReach : 99f);
+            }
+            if (spot != null) return spot;
+            spot = FindSpot(b, ground || s.Beside ? null : target, hit.point, Yaw(player), s.Turn, s.Tile);
+            CheckSpot(player, b, spot);
+            return spot;
+        }
+
+        // ---------- snapping: an outer edge of the module against a free edge of the base ----------
+
+        private const float SnapReach = 6f;           // so far from where he looks the module may jump to the base, beyond that it stands free
+
+        private List<BuildingBlock> TilesNear(Vector3 at, float radius)
+        {
+            var near = new List<BuildingBlock>();
+            Vis.Entities(at, radius, near, _constructionMask);
+            return near.Where(x => x != null && !x.IsDestroyed && IsTile(x.ShortPrefabName)).Distinct().ToList();
+        }
+
+        // the middle of the place beside this tile, at the edge he looks at
+        private static Vector3 NextTo(BuildingBlock tile, Vector3 aim)
+        {
+            var edge = EdgesOf(tile.ShortPrefabName, tile.transform.position, tile.transform.rotation).OrderBy(x => Dist2D(x.Mid, aim)).First();
+            return edge.Mid + edge.Out * 1.5f;
+        }
+
+        private Spot BestSnap(BasePlayer player, BaseSave b, List<BuildingBlock> tiles, Vector3 aim, float? want, float reach)
+        {
+            var heart = HeartOf(b);
+            Spot first = null;
+            foreach (var x in Snaps(b, tiles, aim, want).TakeWhile(x => Dist2D(x.O + YawQ(x.Yaw) * heart, aim) <= reach + 4f).Where(x => Dist2D(x.O + YawQ(x.Yaw) * heart, aim) <= reach).Take(6))
+            {
+                CheckSpot(player, b, x);
+                if (x.Why == null) return x;
+                if (first == null) first = x;
             }
             return first;
+        }
+
+        // Every way to join the module to these tiles, the best first: the foundation in its middle close to aim, reaching away
+        // from the base. want = only this direction, or the nearest to it that there is
+        private static List<Spot> Snaps(BaseSave b, List<BuildingBlock> tiles, Vector3 aim, float? want)
+        {
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            Quaternion rot;
+            var centres = new List<Vector3>();
+            var mine = new List<Edge>();
+            float? grid = null;                       // how the squares of the module lie
+            foreach (var e in FeetOf(b))
+            {
+                var pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot);
+                if (grid == null && ShortOf(e.Prefab) == "foundation") grid = rot.eulerAngles.y;
+                centres.Add(CentreOf(ShortOf(e.Prefab), pos, rot));
+                mine.AddRange(EdgesOf(ShortOf(e.Prefab), pos, rot));
+            }
+            var list = new List<KeyValuePair<float, Spot>>();
+            if (centres.Count == 0) return new List<Spot>();
+            mine = mine.Where(x => mine.Count(y => (x.Mid - y.Mid).sqrMagnitude < 0.04f) == 1).ToList();
+            var parts = b.Ents.Where(e => e.Parent < 0).Select(e => EntWorld(Vector3.zero, 0f, e, byEnt, out rot)).ToList();
+            var middle = parts.Aggregate(Vector3.zero, (a, p) => a + p) / parts.Count;
+            var there = tiles.Select(x => CentreOf(x.ShortPrefabName, x.transform.position, x.transform.rotation)).ToList();
+            var edges = tiles.SelectMany(x => EdgesOf(x.ShortPrefabName, x.transform.position, x.transform.rotation).Select(y => new KeyValuePair<BuildingBlock, Edge>(x, y))).ToList();
+            foreach (var x in edges)
+            {
+                var edge = x.Value;
+                if (edges.Count(y => (y.Value.Mid - edge.Mid).sqrMagnitude < 0.04f) > 1) continue;
+                foreach (var own in mine)
+                {
+                    float yaw = Heading(-edge.Out) - Heading(own.Out);
+                    float off = want == null ? 0f : Mathf.Abs(Mathf.DeltaAngle(yaw, want.Value));
+                    if (off > 46f) continue;
+                    // squares lie straight to the squares of the base, over a triangle they would come out slanting
+                    if (want == null && grid != null && !x.Key.ShortPrefabName.Contains("triangle") && Mathf.Abs(Mathf.DeltaAngle(0f, 4f * (yaw + grid.Value - x.Key.transform.eulerAngles.y))) > 8f) off = 1f;
+                    var turn = YawQ(yaw);
+                    var o = edge.Mid - turn * own.Mid;
+                    float cost = Dist2D(o + turn * centres[0], aim) + (off < 1f ? 0f : 5f + off * 0.1f) - 0.1f * Vector3.Dot(turn * (middle - own.Mid), edge.Out);
+                    list.Add(new KeyValuePair<float, Spot>(cost, new Spot { O = new Vector3(o.x, x.Key.transform.position.y - (own.Mid.y), o.z), Yaw = yaw, On = x.Key, How = "BESIDE" }));
+                }
+            }
+            // a tile of the module half inside one of the base does not fit; exactly on it is a shared one
+            return list.OrderBy(p => p.Key).Select(p => p.Value).Where(s => !centres.Any(c =>
+            {
+                var at = s.O + YawQ(s.Yaw) * c;
+                return there.Any(t => Mathf.Abs(t.y - at.y) < 1f && Dist2D(t, at) > 0.2f && Dist2D(t, at) < 1.4f);
+            })).ToList();
         }
 
         private static List<Vector3> CornersAt(string shortName, Vector3 pos, Quaternion rot)
@@ -9721,33 +9863,19 @@ namespace Oxide.Plugins
                 .OrderBy(e => { var pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot); return Mathf.Round(Dist2D(CentreOf(ShortOf(e.Prefab), pos, rot), mid) * 10f); }).ToList();
         }
 
-        // the sides of this foundation, first the one from which the rest of the module reaches away
-        private static List<int> SidesOf(BaseSave b, int tile)
-        {
-            var feet = FeetOf(b);
-            if (feet.Count == 0) return new List<int> { 0 };
-            var byEnt = b.Ents.ToDictionary(e => e.Id);
-            Quaternion rot;
-            var foot = feet[Wrap(tile, feet.Count)];
-            var at = EntWorld(Vector3.zero, 0f, foot, byEnt, out rot);
-            var sides = EdgesOf(ShortOf(foot.Prefab), at, rot).ToList();
-            var parts = b.Ents.Where(e => e.Parent < 0).Select(e => EntWorld(Vector3.zero, 0f, e, byEnt, out rot)).ToList();
-            return Enumerable.Range(0, sides.Count).OrderBy(i => parts.Count(p => Vector3.Dot(p - sides[i].Mid, sides[i].Out) > 0.2f)).ThenBy(i => parts.Sum(p => Vector3.Dot(p - sides[i].Mid, sides[i].Out))).ToList();
-        }
-
-        private static Spot FindSpot(BaseSave b, BuildingBlock target, Vector3 aim, float view, bool beside, int turn, int tile)
+        private static Spot FindSpot(BaseSave b, BuildingBlock target, Vector3 aim, float view, int turn, int tile)
         {
             var byEnt = b.Ents.ToDictionary(e => e.Id);
             Quaternion rot;
             var feet = b.Ents.Where(e => e.Parent < 0 && ShortOf(e.Prefab).StartsWith("foundation") && IsTile(ShortOf(e.Prefab))).ToList();
-            var spot = new Spot { On = target, Turn = turn };
+            var spot = new Spot { On = target };
             if (target != null)
             {
                 string shape = target.ShortPrefabName;
                 Vector3 at = target.transform.position;
                 bool tri = shape.Contains("triangle");
                 var same = feet.Where(e => ShortOf(e.Prefab).Contains("triangle") == tri).ToList();
-                if (!beside && same.Count > 0)
+                if (same.Count > 0)
                 {
                     // one tile of the module comes to lie on the target, turned by a quarter or a third
                     var e = same[Wrap(tile, same.Count)];
@@ -9761,28 +9889,10 @@ namespace Oxide.Plugins
                     spot.How = "ON";
                     return spot;
                 }
-                if (feet.Count > 0)
-                {
-                    // the foundation in the middle of the module becomes the next tile, at the edge he looks at
-                    var near = new List<BuildingBlock>();
-                    Vis.Entities(at, 5f, near, LayerMask.GetMask("Construction"));
-                    var tiles = near.Where(x => x != null && !x.IsDestroyed && x != target && IsTile(x.ShortPrefabName) && Mathf.Abs(x.transform.position.y - at.y) < 0.5f).Select(x => CentreOf(x.ShortPrefabName, x.transform.position, x.transform.rotation)).ToList();
-                    var edge = EdgesOf(shape, at, target.transform.rotation).OrderBy(x => tiles.Any(t => Dist2D(t, x.Mid + x.Out * 1.2f) < 0.9f) ? 1 : 0).ThenBy(x => Dist2D(x.Mid, aim)).First();
-                    feet = FeetOf(b);
-                    var foot = feet[Wrap(tile, feet.Count)];
-                    var pos = EntWorld(Vector3.zero, 0f, foot, byEnt, out rot);
-                    var sides = EdgesOf(ShortOf(foot.Prefab), pos, rot).ToList();
-                    var mine = sides[Wrap(turn, sides.Count)];
-                    spot.Yaw = Heading(-edge.Out) - Heading(mine.Out);
-                    spot.O = edge.Mid - YawQ(spot.Yaw) * mine.Mid;
-                    spot.O.y = at.y - pos.y;
-                    spot.How = "BESIDE";
-                    return spot;
-                }
             }
             spot.On = null;
             spot.How = "FREE";
-            spot.Yaw = Mathf.Round(view / 5f) * 5f + turn * 45f;
+            spot.Yaw = Mathf.Round(view / 5f) * 5f + turn * 30f;
             var middle = Vector3.zero;
             foreach (var e in feet) middle += CentreOf(ShortOf(e.Prefab), EntWorld(Vector3.zero, 0f, e, byEnt, out rot), rot) / feet.Count;
             spot.O = aim - YawQ(spot.Yaw) * middle;
@@ -9817,6 +9927,7 @@ namespace Oxide.Plugins
             if (outside != null) spot.Why = outside;
             bool hasTc = spot.On != null && spot.On.GetBuilding()?.GetDominatingBuildingPrivilege() != null;
             var filled = new List<KeyValuePair<Vector3, bool>>();       // shared walls and frames, and whether they are the same part as in the module
+            var shared = new HashSet<BaseEntity>();       // stands there as in the module: what touches it in the module may touch it here
             foreach (var e in roots)
             {
                 string name = ShortOf(e.Prefab);
@@ -9832,6 +9943,7 @@ namespace Oxide.Plugins
                 if (there != null)
                 {
                     spot.Skip.Add(e.Id);
+                    if (floor || there.ShortPrefabName == name) shared.Add(there);
                     if (wall || name.Contains("frame")) filled.Add(new KeyValuePair<Vector3, bool>(mid, there.ShortPrefabName == name));
                     continue;
                 }
@@ -9852,20 +9964,22 @@ namespace Oxide.Plugins
                 if (!spot.Swap.TryGetValue(e.Id, out prefab)) prefab = e.Prefab;
                 string name = ShortOf(prefab);
                 Vector3 at = pose[e.Id].Key;
-                bool hit = InTheWay(prefab, at, pose[e.Id].Value);
+                bool hit = InTheWay(prefab, at, pose[e.Id].Value, shared);
                 if (!prefab.Contains("/building core/") && (name.Contains("door") || name.Contains("window") || name.Contains("shutter") || name.Contains("frame") || name.Contains("hatch") || name.Contains("grill")))
                 {
                     // the part for a doorway that is already there: only into the same kind of doorway, and only an empty one
                     var hole = filled.Where(f => Dist2D(f.Key, at) < 1f && Mathf.Abs(f.Key.y - at.y) < 1.6f).ToList();
                     if (hole.Count > 0) { if (hit || !hole.Any(f => f.Value)) spot.Skip.Add(e.Id); continue; }
                 }
-                if (hit) bad(e, "Something is in the way");
+                if (!hit) continue;
+                if (prefab.Contains("/building core/")) bad(e, "Something is in the way");
+                else { spot.Skip.Add(e.Id); spot.Out++; }        // the rest of the module still goes there
             }
             if (spot.Why == null && roots.All(e => spot.Skip.Contains(e.Id))) spot.Why = "All of it stands here already";
         }
 
         // a box a bit smaller than the part: what only touches is not in the way
-        private bool InTheWay(string prefab, Vector3 pos, Quaternion rot)
+        private bool InTheWay(string prefab, Vector3 pos, Quaternion rot, HashSet<BaseEntity> shared)
         {
             var ent = GameManager.server.FindPrefab(prefab)?.GetComponent<BaseEntity>();
             if (ent == null) return false;
@@ -9882,7 +9996,7 @@ namespace Oxide.Plugins
             foreach (var c in Physics.OverlapBox(pos + rot * middle, size, rot, LayerMask.GetMask("Construction", "Deployed"), QueryTriggerInteraction.Ignore))
             {
                 var e = c.ToBaseEntity();
-                if (e != null && !e.IsDestroyed) return true;
+                if (e != null && !e.IsDestroyed && !shared.Contains(e)) return true;
             }
             return false;
         }
@@ -9929,7 +10043,7 @@ namespace Oxide.Plugins
             RaycastHit hit;
             Spot spot;
             if (s.Locked) { MoveModule(player, m, s, Vector3.zero, 0f); spot = s.At; }       // looks again: something may stand there by now
-            else if (Physics.Raycast(player.eyes.HeadRay(), out hit, ModuleReach, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore)) spot = SpotFor(player, m.Save, s, hit, TargetTile(player, hit));
+            else if (Physics.Raycast(player.eyes.HeadRay(), out hit, ModuleReach, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore)) spot = SpotFor(player, m.Save, s, hit, TargetTile(hit));
             else { UiKit.Toast(player, "Look at a foundation, a floor or the ground"); return; }
             string error = spot.Why;
             long mark = error == null && UndoPoint(player, "before the module '" + m.Save.Name + "'") ? UndoMark(player) : 0;
@@ -10129,7 +10243,8 @@ namespace Oxide.Plugins
             Func<Module, BuildingBlock, Vector3, bool, int, List<BaseEntity>> place = (m, on, aim, beside, turn) =>
             {
                 Physics.SyncTransforms();
-                var spot = FindSpot(m.Save, on, aim, 0f, beside, turn, 0);
+                var spot = beside ? BestSnap(bot, m.Save, TilesNear(aim, 9f).Where(x => Mathf.Abs(x.transform.position.y - on.transform.position.y) < 0.5f).ToList(), NextTo(on, aim), null, 99f) : FindSpot(m.Save, on, aim, 0f, turn, 0);
+                if (spot == null) { reason = "no place"; return null; }
                 CheckSpot(bot, m.Save, spot);
                 string why = spot.Why;
                 var made = why == null ? BuildModule(bot, m.Save, spot, out why) : null;
@@ -10270,20 +10385,32 @@ namespace Oxide.Plugins
                             look(new Vector3(0f, 904f, 66f), home.transform.position);
                             check(press(BUTTON.RELOAD) && s.Turn == 1, "R does not turn");
                             check(press(BUTTON.FIRE_SECONDARY) && s.Beside && press(BUTTON.FIRE_SECONDARY) && !s.Beside, "right click does not switch");
-                            s.Turn = 0; s.Turned = false;
-                            // in front of the foundation: the module becomes the next tile there, not one on top
-                            var next = FindSpot(m.Save, home, home.transform.position + new Vector3(0.2f, 0f, 4f), 0f, true, SidesOf(m.Save, 0)[0], 0);
-                            var centre = next.O + YawQ(next.Yaw) * MiddleOf(m.Save);
-                            check(next.How == "BESIDE" && Dist2D(centre, home.transform.position + Vector3.forward * 3f) < 0.05f, "in front: " + (centre - home.transform.position));
-                            // held and moved: along the foundation he looks along, placed exactly there
-                            s.At = FindSpot(m.Save, home, home.transform.position, 0f, false, 0, 0);
-                            var from = s.At.O;
-                            check(ModuleLock(bot) && s.Locked, "F does not lock");
-                            MoveModule(bot, m, s, Vector3.up * 0.05f, 0f);
-                            MoveModule(bot, m, s, Vector3.zero, 90f);
-                            var kept2 = s.At.O + YawQ(s.At.Yaw) * MiddleOf(m.Save);
-                            check(Dist2D(kept2, home.transform.position) < 0.05f && Mathf.Abs(s.At.O.y - from.y - 0.05f) < 0.001f, "moved to " + (kept2 - home.transform.position));
-                            check(ModuleLock(bot) && !s.Locked, "F does not unlock");
+                            s.Turn = 0;
+                            // the ground 5 m in front of the foundation: the module becomes the next tile there, square to it
+                            var ahead = home.transform.position + Vector3.forward * 5f;
+                            var next = BestSnap(bot, m.Save, new List<BuildingBlock> { home }, ahead, null, SnapReach);
+                            Func<Spot, Vector3> heart = x => x.O + YawQ(x.Yaw) * HeartOf(m.Save);
+                            check(next != null && next.Out == 0 && Dist2D(heart(next), home.transform.position + Vector3.forward * 3f) < 0.05f, "in front: " + (next == null ? "nothing" : (heart(next) - home.transform.position) + " " + next.Why + " out " + next.Out));
+                            check(BestSnap(bot, m.Save, new List<BuildingBlock> { home }, ahead + Vector3.forward * 9f, null, SnapReach) == null, "snaps from far away");
+                            if (next != null)
+                            {
+                                float yaw = next.Yaw;
+                                next = BestSnap(bot, m.Save, new List<BuildingBlock> { home }, ahead, yaw + 90f, SnapReach);
+                                check(next != null && Mathf.Abs(Mathf.DeltaAngle(next.Yaw, yaw + 90f)) < 0.5f && Dist2D(heart(next), home.transform.position + Vector3.forward * 3f) < 0.05f, "turned in front");
+                                // held, then from place to place: right, back beside the foundation, a turn stays on the spot
+                                s.At = next;
+                                check(ModuleLock(bot) && s.Locked, "E does not lock");
+                                StepModule(bot, m, s, Vector3.right);
+                                check(Dist2D(heart(s.At), home.transform.position + new Vector3(3f, 0f, 3f)) < 0.05f, "right: " + (heart(s.At) - home.transform.position));
+                                StepModule(bot, m, s, Vector3.back);
+                                check(Dist2D(heart(s.At), home.transform.position + Vector3.right * 3f) < 0.05f, "back: " + (heart(s.At) - home.transform.position));
+                                TurnModule(bot, m, s, 1);
+                                check(Dist2D(heart(s.At), home.transform.position + Vector3.right * 3f) < 0.05f && Mathf.Abs(Mathf.DeltaAngle(s.At.Yaw, yaw + 180f)) < 0.5f, "turned to " + (heart(s.At) - home.transform.position));
+                                float high = s.At.O.y;
+                                MoveModule(bot, m, s, Vector3.up * 0.05f, 0f);
+                                check(Mathf.Abs(s.At.O.y - high - 0.05f) < 0.001f, "up");
+                                check(ModuleLock(bot) && !s.Locked, "E does not unlock");
+                            }
                             check(press(BUTTON.FIRE_PRIMARY) && s.Last != null && s.Last.OfType<BuildingBlock>().Count() == 5, "left click does not place");
                             if (s.Last != null)
                             {
@@ -10294,7 +10421,7 @@ namespace Oxide.Plugins
                         }
                     }
                     // stability itself: a room whose foundation became a floor with nothing around it
-                    var lost = FindSpot(square.Save, null, new Vector3(90f, 930f, 30f), 0f, false, 0, 0);
+                    var lost = FindSpot(square.Save, null, new Vector3(90f, 930f, 30f), 0f, 0, 0);
                     foreach (var e in square.Save.Ents.Where(e => ShortOf(e.Prefab) == "foundation")) lost.Swap[e.Id] = core + "floor/floor.prefab";
                     string fell;
                     var hanging = BuildModule(bot, square.Save, lost, out fell);
