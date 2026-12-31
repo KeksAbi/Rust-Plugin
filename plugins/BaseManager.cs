@@ -3830,7 +3830,7 @@ namespace Oxide.Plugins
             if (player == null) return;
             var plot = Lobby?.Call("PlotInfo", player) as object[];
             if (plot == null) { SendReply(player, "/raise works on a build island."); return; }
-            if (!(bool)plot[3]) { SendReply(player, "Only the owner of this island can do that."); return; }
+            if (!(bool)plot[3]) { SendReply(player, "Only the owner of this island and his team can do that."); return; }
             var p = IslandAt((Vector3)plot[1], (float)plot[2]);
             var parts = IslandParts(p, Raisable);
             float up, down;

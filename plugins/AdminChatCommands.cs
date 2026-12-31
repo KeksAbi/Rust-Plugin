@@ -382,8 +382,8 @@ namespace Oxide.Plugins
                 new[] { "Hammer + Ctrl + E", "on a foundation or floor: walls around it and a floor on top" },
                 new[] { "/undo, /redo", "what you placed or removed, then older states of the island" },
                 new[] { "/bgrade hammer", "off and on: hold left click = paint your grade and skin, Ctrl + right click = one down" },
-                new[] { "/bgrade all 1-4 | skin [force]", "your parts within 100 m, force = better ones too" },
-                new[] { "/bgradeall grade", "your entire plot, up or down: twig, wood, stone, metal, hqm" },
+                new[] { "/bgrade all 1-4 | skin [force]", "the parts within 100 m, force = better ones too" },
+                new[] { "/bgradeall grade", "the entire plot you are on, up or down: twig, wood, stone, metal, hqm" },
                 new[] { "/color", "all container pieces of this building in one color" },
                 new[] { "/merge", "sort the parts within 40 m into buildings by what touches" },
                 new[] { "/doors [close]", "open or close every door of your island" },
@@ -647,13 +647,13 @@ namespace Oxide.Plugins
             return parts;
         }
 
-        // a guest may build on the island, but not clear it or bring back its states
+        // the owner of the island and his team, by the rule of the Lobby
         private bool RunsIsland(BasePlayer player) => !((Lobby?.Call("PlotInfo", player) as object[])?[3] is false);
 
         private bool MayClear(BasePlayer player)
         {
             if (RunsIsland(player)) return true;
-            SendReply(player, "Only the owner of this island can clear it.");
+            SendReply(player, "Only the owner of this island and his team can clear it.");
             return false;
         }
 
@@ -2983,16 +2983,23 @@ namespace Oxide.Plugins
         private class PlotSettings { public string On; public Dictionary<string, BuildState> Of = new Dictionary<string, BuildState>(); }       // On = the plot whose settings are in _build
         private Dictionary<ulong, PlotSettings> _plots = new Dictionary<ulong, PlotSettings>();
 
-        // Lobby: he builds on this island from now on. A new one starts with the settings he had last, but without symmetry
-        private void PlotEntered(BasePlayer player, string key)
+        // His settings on the plot of a teammate have the owner in their name: later the island may belong to somebody else
+        private static string SettingsKey(string plot, ulong player, ulong owner) => owner == 0 || owner == player ? plot : plot + "@" + owner;
+
+        // Lobby: he builds on this island from now on. A new one starts with the settings he had last, but without symmetry;
+        // the plot of a teammate with a copy of what its owner has there, symmetry included
+        private void PlotEntered(BasePlayer player, string plot, ulong owner = 0)
         {
-            PlotSettings mine;
+            PlotSettings mine, his;
+            BuildState host = null;
+            string key = SettingsKey(plot, player.userID, owner);
+            if (key != plot && _plots.TryGetValue(owner, out his)) his.Of.TryGetValue(plot, out host);
             if (!_plots.TryGetValue(player.userID, out mine)) _plots[player.userID] = mine = new PlotSettings();
             if (mine.On == key && mine.Of.ContainsKey(key)) return;
             var last = StateOf(player);
             last.Pick = null;
             BuildState next;
-            if (!mine.Of.TryGetValue(key, out next)) mine.Of[key] = next = mine.On == null ? last : FreshCopy(last);     // the very first plot: settings from before plots had their own
+            if (!mine.Of.TryGetValue(key, out next)) mine.Of[key] = next = host != null ? HostCopy(host, last) : mine.On == null ? last : FreshCopy(last);     // the very first plot: settings from before plots had their own
             mine.On = key;
             _build[player.userID] = next;
             SaveBuildStates();
@@ -3001,9 +3008,23 @@ namespace Oxide.Plugins
             GradeBar(player, player.GetActiveItem());
         }
 
+        private static BuildState CopyOf(BuildState from) => Newtonsoft.Json.JsonConvert.DeserializeObject<BuildState>(Newtonsoft.Json.JsonConvert.SerializeObject(from));
+
+        // everything about building as the owner has it; his lock code, HUD and keys stay his, the guest keeps his own
+        private static BuildState HostCopy(BuildState host, BuildState own)
+        {
+            var s = CopyOf(host);
+            s.LockCode = own.LockCode;
+            s.GradeKeys = own.GradeKeys;
+            s.BarOff = own.BarOff;
+            s.MiddleOff = own.MiddleOff;
+            s.KeepTools = own.KeepTools;
+            return s;
+        }
+
         private static BuildState FreshCopy(BuildState from)
         {
-            var s = Newtonsoft.Json.JsonConvert.DeserializeObject<BuildState>(Newtonsoft.Json.JsonConvert.SerializeObject(from));
+            var s = CopyOf(from);
             s.HasCenter = s.Enabled = false;
             s.CenterX = s.CenterY = s.CenterZ = s.Axis = 0f;
             s.CenterInfo = "";
@@ -3018,6 +3039,7 @@ namespace Oxide.Plugins
         {
             PlotSettings mine;
             if (_plots.TryGetValue(id, out mine)) mine.Of.Remove(key);
+            foreach (var guest in _plots.Values) guest.Of.Remove(key + "@" + id);
         }
 
         // after a reload: the settings of the plot this part stands on, else those he has now
@@ -3026,6 +3048,7 @@ namespace Oxide.Plugins
             PlotSettings mine;
             BuildState s;
             string key = _plots.TryGetValue(owner, out mine) && mine.Of.Count > 1 ? PlotTools?.Call("IslandOf", e) as string : null;
+            if (key != null) key = mine.Of.Keys.Where(k => k == key || k.StartsWith(key + "@")).OrderBy(k => k == mine.On ? 0 : 1).FirstOrDefault();
             return key != null && mine.Of.TryGetValue(key, out s) || _build.TryGetValue(owner, out s) ? s : null;
         }
 
@@ -3040,6 +3063,11 @@ namespace Oxide.Plugins
             bot.userID = 9301UL;
             bot.UserIDString = "9301";
             bot.Spawn();
+            var guest = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", new Vector3(3f, 720f, 0f)) as BasePlayer;
+            guest.enableSaving = false;
+            guest.userID = 9302UL;
+            guest.UserIDString = "9302";
+            guest.Spawn();
             try
             {
                 var a = StateOf(bot);
@@ -3060,12 +3088,28 @@ namespace Oxide.Plugins
                 if (a.GradeType != 2 || _plots[9301].Of["one"] != a) problems.Add("the settings are not the same object after loading");
                 PlotEntered(bot, "two");
                 if (StateOf(bot).GradeType != 3) problems.Add("the second plot forgets its settings after loading");
+                // a teammate comes along: first a copy of what the owner has there, symmetry too, then his own
+                var own = StateOf(guest);
+                own.GradeType = 1; own.LockCode = "9999";
+                PlotEntered(guest, "home", 9302);
+                PlotEntered(guest, "one", 9301);
+                var copy = StateOf(guest);
+                if (copy == a || copy.GradeType != 2 || copy.ActiveOrder != 4 || copy.CenterX != 5f || copy.AutoParts.Count != 1) problems.Add("a guest does not start with the settings of the owner");
+                if (copy.LockCode != "9999") problems.Add("a guest gets the lock code of the owner");
+                copy.GradeType = 4; copy.Enabled = false; copy.AutoParts.Clear();
+                if (a.GradeType != 2 || a.ActiveOrder != 4 || a.AutoParts.Count != 1) problems.Add("a guest changes the settings of the owner");
+                PlotEntered(guest, "home", 9302);
+                if (StateOf(guest) != own || own.GradeType != 1 || own.HasCenter) problems.Add("back home a guest does not have his own settings");
+                PlotEntered(guest, "one", 9301);
+                if (StateOf(guest) != copy || copy.GradeType != 4 || copy.ActiveOrder != 0) problems.Add("the second visit does not bring back what the guest had there");
+                PlotEntered(guest, "home", 9302);
                 ForgetPlot(9301, "one");
+                if (_plots[9302].Of.Count != 1) problems.Add("a guest keeps settings for a base that is gone");
                 PlotEntered(bot, "one");
                 if (StateOf(bot).GradeType != 3 || StateOf(bot).HasCenter) problems.Add("a plot with another base keeps old settings");
             }
             catch (System.Exception e) { problems.Add("stopped: " + e); }
-            finally { _build.Remove(9301); _plots.Remove(9301); _where.Remove(9301); SaveBuildStates(); bot.Kill(); }
+            finally { foreach (var id in new[] { 9301UL, 9302UL }) { _build.Remove(id); _plots.Remove(id); _where.Remove(id); } SaveBuildStates(); bot.Kill(); guest.Kill(); }
             Puts("plotsettings.test: " + (problems.Count == 0 ? "PASS" : "FAIL\n" + string.Join("\n", problems)));
         }
 
@@ -3170,7 +3214,7 @@ namespace Oxide.Plugins
         {
             if (player == null || !player.IsConnected || !HasBuffs(player)) return null;
             var plot = Lobby?.Call("PlotInfo", player) as object[];
-            return plot != null && plot.Length >= 7 && (ulong)plot[6] == player.userID ? plot : null;
+            return plot != null && plot[3] is true ? plot : null;
         }
 
         [ChatCommand("bgradeall")]
@@ -3201,7 +3245,7 @@ namespace Oxide.Plugins
         private void ApplyPlotGrade(BasePlayer player, BuildingGrade.Enum target)
         {
             var plot = OwnedBuildPlot(player);
-            if (plot == null) { SendReply(player, "Only on your own build plot."); return; }
+            if (plot == null) { SendReply(player, "Only on a build plot of you or your team."); return; }
             var state = StateOf(player);
             ulong skin = 0;
             if (target != BuildingGrade.Enum.Twigs) state.Skins.TryGetValue((int)target, out skin);
@@ -3436,7 +3480,7 @@ namespace Oxide.Plugins
 
         private const float GradeAllRadius = 100f;    // metres
 
-        // /bgrade all <1-4 | grade | skin> [force]: own building parts around the player in this look. Without force only what is
+        // /bgrade all <1-4 | grade | skin> [force]: the parts of the build island around the player, elsewhere his own, in this look. Without force only what is
         // lower, or the same grade in another skin
         private void GradeAll(BasePlayer player, List<string> words)
         {
@@ -3453,10 +3497,11 @@ namespace Oxide.Plugins
             }
             var blocks = new List<BuildingBlock>();
             int higher = 0;
+            var here = OnIsland(player);        // on a build island whoever built it
             foreach (var networkable in BaseNetworkable.serverEntities)
             {
                 var block = networkable as BuildingBlock;
-                if (block == null || block.IsDestroyed || block.OwnerID != player.userID || (block.transform.position - player.transform.position).sqrMagnitude > GradeAllRadius * GradeAllRadius) continue;
+                if (block == null || block.IsDestroyed || (here != null ? !here(block) : block.OwnerID != player.userID) || (block.transform.position - player.transform.position).sqrMagnitude > GradeAllRadius * GradeAllRadius) continue;
                 if (block.grade == option.Grade && block.skinID == option.Skin || block.blockDefinition == null || block.blockDefinition.GetGrade(option.Grade, option.Skin) == null) continue;
                 if (Theirs(player, block)) continue;
                 if (!force && block.grade > option.Grade) { higher++; continue; }
@@ -5716,8 +5761,9 @@ namespace Oxide.Plugins
             if (pick == null)      // arms that do not touch the core are buildings of their own, but part of the same symmetry
             {
                 var own = new List<BuildingBlock>();
+                var here = OnIsland(player);        // on a build island whoever built it
                 Vis.Entities(anchor.transform.position, MergeRadius, own, LayerMask.GetMask("Construction"));
-                foreach (var block in own) if (block != null && !block.IsDestroyed && block.OwnerID == player.userID && IsFoundation(block) && !foundations.Contains(block)) foundations.Add(block);
+                foreach (var block in own) if (block != null && !block.IsDestroyed && (here != null ? here(block) : block.OwnerID == player.userID) && IsFoundation(block) && !foundations.Contains(block)) foundations.Add(block);
             }
             if (foundations.Count == 0) foundations.Add(anchor);
             var centers = new List<Vector3>(foundations.Count);

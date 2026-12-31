@@ -184,7 +184,7 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
   foundations would no longer reach the ground, or the ground would come through. A backup is made first (console `base.raisetest`)
 - Upgrade with hammer, on until you switch it off (Build tools, Building grade, or `/bgrade hammer`; "Show on HUD" beside it hides the grade bar): hold left mouse with your hammer and sweep over a building: every part gets exactly the grade and skin you picked, up or down (30 m); CTRL + right click = one grade down; symmetric twins too. RCON `paint.test`. Skin: the one
   picked in the menu for that grade, else the one most parts of that grade in the building have
-- `/bgrade all <1-4|grade|skin> [force]`: your own parts within 100 m become this grade or skin (`2`, `brutalist`, `scrap king`).
+- `/bgrade all <1-4|grade|skin> [force]`: the parts of the build island within 100 m (elsewhere only your own) become this grade or skin (`2`, `brutalist`, `scrap king`).
   Without `force` better grades stay, with it everything changes
 - Build menu (`/menu`; on a build island always middle mouse, elsewhere middle mouse with hammer/building plan, can be switched off): auto-upgrade grade and skin,
   symmetry (mirrored: SINGLE over one axis or the other, QUAD over both; turned: 2, 3, 4, 6-WAY; the centre can be one foundation, two triangles, 2x1, 2x2, a hexagon ...: Set center, hit the symmetric foundations with the hammer, Finish pattern, then pick the pattern; hammer + Ctrl+E honeycombs the symmetric cells too; deployables and doors are copied too, a copy the game would refuse by hand (in another part or too close to one) is left out with a line in the chat, a tool cupboard only into buildings that have none; a bed that gets a name gives it to its copies and to the beds of teammates within 4 m of them, with the direction in it turned: N on one side is S on the other, SW is NE; copies belong to the building they touch, so arms that do not touch stay separate), symmetric delete
@@ -206,18 +206,19 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
   `/clear buildings [radius]` takes every building (blocks plus attached doors, TCs, boxes) within the radius in
   foundations (default 80 = 240 m). `/clear buildings <kind> [radius]` only one kind: `walls` (with doorways, windows, half and
   low walls), `floors`, `foundations`, `doors` or `deployables` (everything that is neither a building block nor a door)
-- `/bgradeall <1-4|grade|skin>` or "Apply to entire plot": every part on your plot, whoever built it, becomes this grade or skin
+- `/bgradeall <1-4|grade|skin>` or "Apply to entire plot": every part on the plot you are on, whoever built it, becomes this grade or skin
 - Every ingredient of every recipe lies in hidden slots of a builder's inventory, so the craft menu shows everything as craftable; several pieces at once are all done right away (console `craftstock.test`)
 - Build tools → all doors, hatches and windows of the game to pick from for the automatic ones, also triangle hatches and an embrasure in front of a window;
   doors can be put in open and hatches with a lock (console `autofit.test`)
 - Electricity per kind (lamps, turrets, ...), furnaces burn without wood, the gun and ammo for all turrets on the plot at once
-- Build islands (console `lobby.plottest`): each belongs to one player. Nobody else gets in, there is an invisible wall around it; your team may come in if you switch
-  "Private plot" off. Leaving saves everything that stands there and empties the island, the next island brings it back (flat islands; what stands
+- Build islands (console `lobby.plottest`): each belongs to one player. Only his Rust team gets in (fly over, or pick the plot in the menu, also while he is on
+  another one), for everybody else there is an invisible wall; "Private plot" keeps the team out too. Whoever leaves the team while he is there goes back to his own plot or the lobby. Leaving saves everything that stands there and empties the island, the next island brings it back (flat islands; what stands
   on a godrock island comes back only there). `/home` = back to your plot. Up to 3 plots at once: pick another island or `/plots new`, `/plots` lists them, `/home 2` or flying over goes to one,
   `/plots free 2` saves and gives back one. Each has its own save and its own build settings (grade, skin, symmetry, automatic parts ...); a new one starts with the settings of the
-  last, without symmetry (console `plotsettings.test`). After an update from an older version whoever built most on an island is its owner
+  last, without symmetry. On the plot of a teammate you start with a copy of his settings there, symmetry included (not his lock code and HUD switches); what you change
+  is yours alone and comes back on every visit (console `plotsettings.test`). After an update from an older version whoever built most on an island is its owner
 - You may build past the edge of your island: those parts count to it (`/undo`, `/clear`, save, leaving). Only not on somebody else's island and not within 60 m of an arena or
-  a running raid. Admins beyond 130 m past the edge build on the map itself. A raid stays limited to the raid plot. Guests of your team can build and `/undo` their own steps, only the owner uses `/clear`, `/raise` and the states of the island
+  a running raid. Admins beyond 130 m past the edge build on the map itself. A raid stays limited to the raid plot. `/clear`, `/raise`, `/height`, `/bgradeall`, `/undo` and the tab Plot work on the island you are on, also on that of a teammate; only "Private plot" and "Auto save" are up to its owner. An admin with "Admin: on" gets onto every plot
 - Tab "Plot": private plot, stability off (nothing falls), TC range, isolate (you see no other island), hide yours, a copy every 5 minutes, save, load, recenter,
   height (`/height`, `/hoehe`), clear; and your own switches: noclip, god mode, cost panel, no overlays, always plan and hammer, empty the inventory
 - Cost panel (tab Plot or Settings, instead of the build HUD): cost of blocks, twig and deployables, upkeep, and a raid counter for every explosive you use, on wish in sulfur and charcoal

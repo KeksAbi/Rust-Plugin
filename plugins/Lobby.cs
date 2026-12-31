@@ -551,7 +551,7 @@ namespace Oxide.Plugins
             _kits = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, List<KitItem>>>("Lobby_Kits") ?? _kits;
             _belts = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, Belt>>("Lobby_Belts") ?? _belts;
             _owners = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, ulong>>("Lobby_Plots") ?? _owners;
-            _open = Interface.Oxide.DataFileSystem.ReadObject<HashSet<ulong>>("Lobby_OpenPlots") ?? _open;
+            _private = Interface.Oxide.DataFileSystem.ReadObject<HashSet<ulong>>("Lobby_PrivatePlots") ?? _private;
             _found = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, bool>>("Lobby_FoundPlots") ?? _found;
             _guests = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, HashSet<ulong>>>("Lobby_PlotGuests") ?? _guests;
             _raids = Interface.Oxide.DataFileSystem.ReadObject<HashSet<string>>("Lobby_RaidPlots") ?? _raids;
@@ -1128,20 +1128,23 @@ namespace Oxide.Plugins
             var wanted = arenaKey != null ? _arenas.FirstOrDefault(a => a.Key == arenaKey) : null;
             if (room.Players.Count == 0 && (modeKey ?? room.ModeKey) == "build" && !(wanted != null && wanted.Lazy) && !CanStore(player)) return false;
             bool builds = (room.Players.Count == 0 ? modeKey ?? room.ModeKey : room.ModeKey) == "build";
-            if (builds && room.Players.Count == 0 && wanted != null && TooMany(player, wanted)) return false;
+            // the plot of a teammate who is not there himself: the room is still his
+            ulong host = player.userID, holder;
+            if (builds && room.Players.Count == 0 && wanted != null && _owners.TryGetValue(wanted.Key, out holder) && holder != host && MayEnter(player, wanted.Key)) host = holder;
+            if (builds && room.Players.Count == 0 && wanted != null && host == player.userID && TooMany(player, wanted)) return false;
             if (current != null) LeaveRoom(player, false, false, builds);       // from island to island: what he has stays his
 
             if (room.Players.Count == 0)
             {
-                room.Owner = player.userID;
+                room.Owner = host;
                 room.ModeKey = modeKey ?? room.ModeKey;
                 var mode = room.Mode;
                 room.Max = mode.Max;
                 room.Limit = mode.Limit;
                 if (mode.Key == "build" || mode.Key == "raid") AdoptPlots();
-                var arena = wanted != null && Fits(mode, wanted) && ClaimOf(wanted) == null && MayTake(wanted, mode.Key == "build" ? player.userID : 0ul) ? wanted : FirstFree(mode, room);
+                var arena = wanted != null && Fits(mode, wanted) && ClaimOf(wanted) == null && MayTake(wanted, mode.Key == "build" ? host : 0ul) ? wanted : host == player.userID ? FirstFree(mode, room) : null;
                 if (arena == null) Refuse(player, "No matching arena is free right now.");
-                if (arena == null || mode.Key == "build" && !arena.Lazy && !GiveBack(player, arena.Key, true))
+                if (arena == null || mode.Key == "build" && !arena.Lazy && host == player.userID && !GiveBack(player, arena.Key, true))
                 {
                     if (builds && arena == null) GiveBack(player, null);
                     if (current != null) ToLobby(player);
@@ -1164,12 +1167,7 @@ namespace Oxide.Plugins
             ClearLobbyKit(player);
             string plot = PlotOf(room);
             if (plot != null && room.Owner == player.userID) TakePlot(player, plot);      // before BuildEntered
-            else if (plot != null)
-            {
-                HashSet<ulong> guests;
-                if (!_guests.TryGetValue(plot, out guests)) _guests[plot] = guests = new HashSet<ulong>();
-                if (guests.Add(player.userID)) SavePlots();
-            }
+            else if (plot != null) AddGuests(plot, player.userID);
             Broadcast(room, UiKit.Plain(player.displayName) + " joined room " + room.Id, "circle-check", UiKit.Success);
             if (Raids(room)) RaidSim?.Call("RaidJoined", room.Id, player);
             PutIntoArena(player, room);
@@ -1188,16 +1186,12 @@ namespace Oxide.Plugins
             Room room;
             if (!_roomOf.TryGetValue(player.userID, out room)) return;
             if (room.ModeKey == "build" && !kept) KeepIsland(player);      // before the island is emptied
-            if (room.Owner == player.userID && PlotOf(room) != null && !_unloading)
+            if (room.Owner == player.userID && PlotOf(room) != null && !stays && !_unloading)       // stays: his team may go on building there without him
             {
-                var guests = room.Players.Where(x => x != player.userID).Select(Find).Where(x => x != null).ToList();
+                var guests = GuestsIn(room);
                 foreach (var guest in guests) KeepIsland(guest);
-                if (!stays) GiveBack(player, null);         // the guests are still in: what they built beyond the edge goes with it
-                foreach (var guest in guests)
-                {
-                    LeaveRoom(guest, true, true);
-                    Refuse(guest, "The owner has left this plot.");
-                }
+                GiveBack(player, null);         // the guests are still in: what they built beyond the edge goes with it
+                foreach (var guest in guests) Expel(guest, OwnerLeft, true);
             }
             else if (room.ModeKey == "build" && !stays && !_unloading) GiveBack(player, null);      // from a cave or a teammate's plot
             _roomOf.Remove(player.userID);
@@ -1219,7 +1213,7 @@ namespace Oxide.Plugins
             }
             if (room.Players.Count == 0) { ClearWalls(room); room.Owner = 0; room.ArenaKey = null; ResetScores(room); }
             else if (room.Match != null) CheckRound(room, player, null);
-            else if (room.Owner == player.userID)
+            else if (room.Owner == player.userID && PlotOf(room) == null)       // a plot stays with its owner
             {
                 room.Owner = room.Players[0];
                 var heir = BasePlayer.FindByID(room.Owner);
@@ -1372,7 +1366,7 @@ namespace Oxide.Plugins
             else if (Builds(room)) GiveBuild(player, room);
             if (room.ModeKey == "build")
             {
-                AdminChatCommands?.Call("PlotEntered", player, room.ArenaKey);       // every plot has build settings of its own
+                AdminChatCommands?.Call("PlotEntered", player, room.ArenaKey, room.Owner);       // every plot has build settings of its own
                 BaseManager?.Call("BuildEntered", player);
             }
         }
@@ -1428,7 +1422,7 @@ namespace Oxide.Plugins
         private HashSet<ulong> BuildMates(ulong id)
         {
             Room room;
-            return _roomOf.TryGetValue(id, out room) && room.ModeKey == "build" ? new HashSet<ulong>(room.Players) : null;
+            return _roomOf.TryGetValue(id, out room) && room.ModeKey == "build" ? new HashSet<ulong>(room.Players) { room.Owner } : null;       // the owner may be on another plot
         }
 
         // empty, and without hidden slots that would swallow what the player picks up later
@@ -2308,7 +2302,7 @@ namespace Oxide.Plugins
 
         // ---------- build islands: each belongs to one player, an invisible wall keeps everybody else out ----------
 
-        private const string OwnerOnly = "Only the owner gets onto this plot.";
+        private const string OwnerOnly = "Only the owner and his team get onto this plot.", OwnerLeft = "The owner has left this plot.";
         private const float WallGap = 11f;          // the wall stands where the island ends in the water
 
         // Island -> whose build stands there. Leaving saves the build and empties the island, the next island gets it back.
@@ -2320,7 +2314,7 @@ namespace Oxide.Plugins
         private HashSet<string> _raids = new HashSet<string>();              // a raid runs there or is being cleared away; saved, a crash leaves its bases behind
         private readonly Dictionary<string, float> _rests = new Dictionary<string, float>();       // a raid has just ended there: until when it is cleared away
         private readonly HashSet<uint> _deployed = new HashSet<uint>();      // prefabs that players put up
-        private HashSet<ulong> _open = new HashSet<ulong>();                 // owners who let their team in
+        private HashSet<ulong> _private = new HashSet<ulong>();              // owners who keep even their team out
         private readonly Dictionary<ulong, float> _wallTold = new Dictionary<ulong, float>();
         private readonly Dictionary<ulong, KeyValuePair<float, Vector3>> _landing = new Dictionary<ulong, KeyValuePair<float, Vector3>>();     // teleported a moment ago: until when, where to
 
@@ -2337,6 +2331,33 @@ namespace Oxide.Plugins
         {
             var arena = room.ModeKey == "build" ? ArenaOf(room) : null;
             return arena == null || arena.Lazy ? null : arena.Key;
+        }
+
+        private void AddGuests(string plot, params ulong[] ids)
+        {
+            HashSet<ulong> guests;
+            if (!_guests.TryGetValue(plot, out guests)) _guests[plot] = guests = new HashSet<ulong>();
+            int was = guests.Count;
+            guests.UnionWith(ids);
+            if (guests.Count != was) SavePlots();
+        }
+
+        private List<BasePlayer> GuestsIn(Room room) => room.Players.Where(x => x != room.Owner).Select(Find).Where(x => x != null).ToList();
+
+        // A guest who may not stay goes to a plot of his own, else to the lobby. kept = his bag and recording are saved already
+        private void Expel(BasePlayer guest, string why, bool kept = false)
+        {
+            bool been;
+            string home = PlotsOf(guest.userID).FirstOrDefault(k => !_found.TryGetValue(k, out been) || been);
+            LeaveRoom(guest, home == null, kept, home != null);
+            // a tick later: somebody may be about to join an empty room, and NewRoom would hand out that one a second time
+            if (home != null) NextTick(() =>
+            {
+                if (guest == null || guest.IsDestroyed || Find(guest.userID) != guest || _roomOf.ContainsKey(guest.userID)) return;
+                if (PlotsOf(guest.userID).Contains(home)) JoinBuild(guest, home);
+                if (!_roomOf.ContainsKey(guest.userID)) ToLobby(guest);
+            });
+            Refuse(guest, why);
         }
 
         private void Free(string key)
@@ -2365,6 +2386,11 @@ namespace Oxide.Plugins
         private bool GiveBackOne(BasePlayer player, string old, bool found, bool been)
         {
             var was = _plots.FirstOrDefault(a => a.Key == old);
+            // teammates who build there without him; those in the same room with him are up to the caller
+            Room on, his;
+            on = was == null ? null : ClaimOf(was);
+            var guests = on == null || _roomOf.TryGetValue(player.userID, out his) && his == on ? new List<BasePlayer>() : GuestsIn(on);
+            foreach (var guest in guests) KeepIsland(guest);
             if (was != null && !(PlotTools?.Call("PlotLeft", player, old, was.Center, PlotHalf, found, been) is true))
             {
                 Refuse(player, "Your build on " + was.Name + " could not be saved, so it stays there for you.");
@@ -2372,6 +2398,7 @@ namespace Oxide.Plugins
             }
             Free(old);
             SavePlots();
+            foreach (var guest in guests) Expel(guest, OwnerLeft, true);
             return true;
         }
 
@@ -2418,25 +2445,39 @@ namespace Oxide.Plugins
                 "\n<color=#ffd966>/home 2</color>  go there, or just fly over  ·  <color=#ffd966>/plots new</color>  one more  ·  <color=#ffd966>/plots free 2</color>  save it and give it back\nEvery plot has its own grade, skin, symmetry and other build settings.");
         }
 
-        // he flew over to another plot of his: from now on that one is the one he builds on, with its settings
+        // he flew over to another plot of his or of a teammate: from now on that one is the one he builds on, with his settings for it
         private void Cross(BasePlayer player)
         {
             Room room;
             ulong holder;
-            if (!_roomOf.TryGetValue(player.userID, out room) || room.ModeKey != "build" || room.Owner != player.userID || room.Players.Count != 1 || _landing.ContainsKey(player.userID) && Time.realtimeSinceStartup < _landing[player.userID].Key) return;
+            if (!_roomOf.TryGetValue(player.userID, out room) || room.ModeKey != "build" || _landing.ContainsKey(player.userID) && Time.realtimeSinceStartup < _landing[player.userID].Key) return;
             var p = player.transform.position;
             Arena to = null;
             foreach (var a in _plots) if (InSquare(a, p, PlotHalf)) { to = a; break; }
-            if (to == null || to.Key == room.ArenaKey || !_owners.TryGetValue(to.Key, out holder) || holder != player.userID || ClaimOf(to) != null) return;
+            if (to == null || to.Key == room.ArenaKey || !_owners.TryGetValue(to.Key, out holder) || holder != player.userID && !TeamMay(player, holder)) return;
+            var next = ClaimOf(to);
+            if (next != null && (PlotOf(next) == null || next.Players.Count >= next.Max)) return;
             BaseManager?.Call("BuildLeft", player);
-            room.ArenaKey = to.Key;
-            room.Spots.Clear();
-            if (_found.ContainsKey(to.Key)) _found[to.Key] = true;
-            SavePlots();
-            AdminChatCommands?.Call("PlotEntered", player, to.Key);
+            room.Players.Remove(player.userID);         // whoever else builds there stays
+            if (room.Players.Count == 0) { room.Owner = 0; room.ArenaKey = null; }
+            if (next == null)
+            {
+                next = NewRoom();
+                next.ModeKey = "build";
+                next.Max = next.Mode.Max;
+                next.Limit = next.Mode.Limit;
+                next.Owner = holder;
+                next.ArenaKey = to.Key;
+            }
+            next.Players.Add(player.userID);
+            _roomOf[player.userID] = next;
+            if (holder != player.userID) AddGuests(to.Key, player.userID);
+            else if (_found.ContainsKey(to.Key)) { _found[to.Key] = true; SavePlots(); }
+            AdminChatCommands?.Call("PlotEntered", player, to.Key, holder);
             BaseManager?.Call("BuildEntered", player);
-            Reply(player, "Now building on " + to.Name + ", with the settings of this plot.", "check", UiKit.Success);
-            ShowHud(player);
+            Reply(player, "Now building on " + to.Name + (holder == player.userID ? "" : ", the plot of " + UiKit.Plain(NameOf(holder))) + ", with your settings for this plot.", "check", UiKit.Success);
+            RefreshHuds(room);
+            RefreshHuds(next);
             RefreshPages();
         }
 
@@ -2457,7 +2498,7 @@ namespace Oxide.Plugins
             }
             if (_found.ContainsKey(key)) _found[key] = true;
             Room room;
-            if (_roomOf.TryGetValue(player.userID, out room) && room.Players.Count > 1) _guests[key] = new HashSet<ulong>(room.Players);      // they came along from the last one
+            if (_roomOf.TryGetValue(player.userID, out room) && room.Players.Count > 1) AddGuests(key, room.Players.ToArray());      // they came along from the last one
             SavePlots();
         }
 
@@ -2621,21 +2662,30 @@ namespace Oxide.Plugins
             ulong owner;
             if (plot == null || player.IsAdmin) return true;
             if (!_owners.TryGetValue(plot, out owner)) return false;
-            return owner == player.userID || _open.Contains(owner) && player.Team != null && player.Team.members.Contains(owner);
+            return owner == player.userID || TeamMay(player, owner);
         }
+
+        // the team of the owner may in and build along, unless he has switched "Private plot" on
+        private bool TeamMay(BasePlayer player, ulong owner) => !_private.Contains(owner) && player.Team != null && player.Team.members.Contains(owner) && player.Team.members.Contains(player.userID);
 
         // Ten times a second: who has come through the wall of a foreign island stands in front of it again. A real wall is not
         // possible, the client only collides with what it can see.
         private void Wall(BasePlayer player)
         {
             if (player == null || player.IsDead() || player.IsSleeping()) return;
+            Room room;
+            // out of the team, or the plot became private, while he builds there
+            if (_roomOf.TryGetValue(player.userID, out room) && PlotOf(room) != null && room.Owner != player.userID && !MayEnter(player, PlotOf(room)))
+            {
+                Expel(player, _private.Contains(room.Owner) ? "This plot is private now." : "You are not in the team of this plot any more.");
+                return;
+            }
             Cross(player);
             if (player.IsAdmin) return;
             var p = player.transform.position;
             Arena a = null;
             foreach (var x in _plots) if (InSquare(x, p, PlotHalf + WallGap) || AtStation(x, p)) { a = x; break; }
             if (a == null) return;
-            Room room;
             if (_roomOf.TryGetValue(player.userID, out room) && room.ArenaKey == a.Key) return;
             // The client still reports its old place for a moment after a teleport, and that may be the island he has just given
             // back. Pushing him out there would undo the teleport, so he goes on to where he was sent.
@@ -2664,7 +2714,7 @@ namespace Oxide.Plugins
             Room room;
             if (player == null || !_roomOf.TryGetValue(player.userID, out room) || room.ModeKey != "build") return null;
             var arena = ArenaOf(room);
-            return arena == null || arena.Lazy ? null : new object[] { arena.Key, arena.Center, PlotHalf, room.Owner == player.userID || player.IsAdmin, !_open.Contains(room.Owner), room.Players.ToList(), room.Owner, _found.ContainsKey(arena.Key) };
+            return arena == null || arena.Lazy ? null : new object[] { arena.Key, arena.Center, PlotHalf, room.Owner == player.userID || MayEnter(player, arena.Key), _private.Contains(room.Owner), room.Players.ToList(), room.Owner, _found.ContainsKey(arena.Key) };
         }
 
         // for PlotTools: key -> middle of every island, w = 1 while a raid runs there, -1 = without a boat station
@@ -2679,22 +2729,11 @@ namespace Oxide.Plugins
         private bool SetPlotPrivate(BasePlayer player, bool on)
         {
             var plot = PlotInfo(player);
-            if (plot == null || !(bool)plot[3]) return false;
-            string key = (string)plot[0];
-            ulong owner = _roomOf[player.userID].Owner;
-            if (!on) _open.Add(owner);
-            else
-            {
-                _open.Remove(owner);
-                foreach (var id in _roomOf[player.userID].Players.ToList())
-                {
-                    var p = Find(id);
-                    if (p == null || MayEnter(p, key)) continue;
-                    LeaveRoom(p, true);
-                    Refuse(p, "This plot is private now.");
-                }
-            }
-            Interface.Oxide.DataFileSystem.WriteObject("Lobby_OpenPlots", _open);
+            if (plot == null) return false;
+            ulong owner = (ulong)plot[6];
+            if (owner != player.userID && !player.IsAdmin) return false;
+            if (on) _private.Add(owner); else _private.Remove(owner);       // Wall sends the guests away
+            Interface.Oxide.DataFileSystem.WriteObject("Lobby_PrivatePlots", _private);
             RefreshPages();
             return true;
         }
@@ -2757,7 +2796,7 @@ namespace Oxide.Plugins
                     if (host.IsAdmin) problems.Add("a builder counts as admin");
                     var belt = host.inventory.containerBelt;
                     if (belt.GetSlot(0)?.info.shortname != "building.planner" || belt.GetSlot(1)?.info.shortname != "hammer" || host.inventory.containerMain.itemList.Any(i => i.position < MainSlots)) problems.Add("the first inventory is not just plan and hammer");
-                    if (!pushed(stranger, snow) || !pushed(mate, snow)) problems.Add("somebody gets through the wall");
+                    if (!pushed(stranger, snow)) problems.Add("somebody gets through the wall");
                     stranger.Teleport(snow.Center + new Vector3(PlotHalf + 30f, 2f, 5f));
                     Wall(stranger);
                     if (AtStation(snow, stranger.transform.position)) problems.Add("somebody gets to the boat station");
@@ -2766,10 +2805,24 @@ namespace Oxide.Plugins
                     if (!InSquare(snow, host.transform.position, PlotHalf)) problems.Add("the owner bounces off his own wall");
                     var empty = _plots.First(a => BiomeOf(a) == places[1] && !_owners.ContainsKey(a.Key));
                     if (!pushed(host, empty)) problems.Add("somebody gets onto an empty plot without picking it");
+                    if (pushed(mate, snow)) problems.Add("the team does not get onto the plot");
+                    if (SetPlotPrivate(stranger, true) || !SetPlotPrivate(host, true) || !pushed(mate, snow)) problems.Add("a private plot lets the team in");
                     if (JoinRoom(stranger, _roomOf[host.userID]) || JoinRoom(mate, _roomOf[host.userID])) problems.Add("somebody joins a closed plot from the list");
                     if (!SetPlotPrivate(host, false) || !pushed(stranger, snow) || pushed(mate, snow)) problems.Add("open for the team does not mean the team only");
                     if (!JoinRoom(mate, _roomOf[host.userID])) problems.Add("the team cannot build along");
-                    if ((bool)PlotInfo(mate)[3]) problems.Add("a guest may change the plot");
+                    if (!(bool)PlotInfo(mate)[3] || SetPlotPrivate(mate, true)) problems.Add("the team cannot change the plot, or closes it for its owner");
+                    // out of the team while he stands there: he goes, and does not get back in
+                    team.RemovePlayer(mate.userID);
+                    if ((bool)PlotInfo(mate)[3]) problems.Add("who has left the team may still change the plot");
+                    Wall(mate);
+                    if (at(mate) != null || may(mate, snow.Center) || !pushed(mate, snow) || JoinRoom(mate, _roomOf[host.userID])) problems.Add("who has left the team stays on the plot");
+                    team.AddPlayer(mate);
+                    if (!JoinRoom(mate, _roomOf[host.userID])) problems.Add("back in the team he does not get in");
+                    SetPlotPrivate(host, true);
+                    Wall(mate);
+                    if (at(mate) != null) problems.Add("the guest stays on a plot that became private");
+                    SetPlotPrivate(host, false);
+                    if (!JoinRoom(mate, _roomOf[host.userID])) problems.Add("the open plot does not let him in again");
 
                     found(host, snow.Center + new Vector3(12f, 0.5f, 7f));
                     // beyond the edge: his, but not on the plots of others, in the lobby or an arena, and never in a raid
@@ -2826,7 +2879,7 @@ namespace Oxide.Plugins
                     host.Teleport(_lobbySpawn.Pos);
                     CmdHome(host, "home", null);
                     if (at(host) != desert || !InSquare(desert, host.transform.position, 5f)) problems.Add("/home does not lead to the plot");
-                    if (at(mate) != null) problems.Add("the guest stays behind on a plot without owner");
+                    if (at(mate) != snow || _roomOf[mate.userID].Owner != host.userID) problems.Add("the guest does not stay while the owner is on another plot of his");
                     if (!_owners.ContainsKey(snow.Key) || _owners[snow.Key] != host.userID) problems.Add("the first plot is given back while he builds on the second");
                     if (parts(desert) != 0) problems.Add("the second plot does not start empty: " + parts(desert));
                     found(host, desert.Center + new Vector3(-9f, 0.5f, 7f));
@@ -2834,9 +2887,17 @@ namespace Oxide.Plugins
                     _landing.Remove(host.userID);
                     host.Teleport(snow.Center + Vector3.up * 3f);
                     Wall(host);
-                    if (at(host) != snow) problems.Add("flying to the other plot does not switch to it");
+                    if (at(host) != snow || _roomOf[host.userID] != _roomOf[mate.userID]) problems.Add("flying to the other plot does not switch to it");
                     CmdHome(host, "home", new[] { (PlotsOf(host.userID).IndexOf(desert.Key) + 1).ToString() });
                     if (at(host) != desert) problems.Add("/home with a number does not lead there");
+                    // a teammate picks a plot on which nobody is right now, then flies over to the other one
+                    LeaveRoom(mate, false);
+                    JoinBuild(mate, snow.Key);
+                    if (at(mate) != snow || _roomOf[mate.userID].Owner != host.userID || _owners[snow.Key] != host.userID) problems.Add("the team does not get onto the plot while its owner is on another");
+                    _landing.Remove(mate.userID);
+                    mate.Teleport(desert.Center + Vector3.up * 3f);
+                    Wall(mate);
+                    if (at(mate) != desert || _roomOf[mate.userID] != _roomOf[host.userID] || !may(mate, desert.Center)) problems.Add("flying to the plot of a teammate does not switch to it");
                 },
                 () =>
                 {
@@ -2845,6 +2906,7 @@ namespace Oxide.Plugins
                     if (carries("scrap", 5) != 77) problems.Add("the bag did not come along");
                     LeaveRoom(host, false);
                     if (_owners.ContainsValue(host.userID)) problems.Add("a plot stays taken after leaving");
+                    if (at(mate) != null) problems.Add("the guest stays behind on a plot without owner");
                     host.inventory.Strip();
                 },
                 () =>
@@ -2925,7 +2987,7 @@ namespace Oxide.Plugins
                 foreach (var key in _owners.Where(x => bots.Any(b => b.userID == x.Value)).Select(x => x.Key).ToList()) Free(key);
                 SavePlots();
                 if (desert != null) _raids.Remove(desert.Key);
-                if (_open.Remove(host.userID)) Interface.Oxide.DataFileSystem.WriteObject("Lobby_OpenPlots", _open);
+                if (_private.Remove(host.userID)) Interface.Oxide.DataFileSystem.WriteObject("Lobby_PrivatePlots", _private);
                 team.Disband();
                 forget();
                 foreach (var b in bots) { RelationshipManager.ServerInstance.playerToTeam.Remove(b.userID); _bots.Remove(b.userID); _stats.Remove(b.userID); if (!b.IsDestroyed) b.Kill(); }
@@ -3688,11 +3750,11 @@ namespace Oxide.Plugins
             Room room;
             if (claim != null)
             {
-                if (!_roomOf.TryGetValue(player.userID, out room) || room != claim) JoinNumber(player, claim.Id);
+                if (!_roomOf.TryGetValue(player.userID, out room) || room != claim) { if (PlotOf(claim) != null) JoinRoom(player, claim); else JoinNumber(player, claim.Id); }       // a plot goes by its owner and his team, not by a code
                 else { UiKit.Close(player); PutIntoArena(player, room); }        // back to the start of his own plot
                 return;
             }
-            if (!MayTake(arena, player.userID)) { Refuse(player, _owners.ContainsKey(arena.Key) ? arena.Name + " belongs to " + NameOf(_owners[arena.Key]) + "." : arena.Name + " is being cleared, try again in a moment."); return; }
+            if (!MayTake(arena, player.userID) && !(_owners.ContainsKey(arena.Key) && MayEnter(player, arena.Key))) { Refuse(player, _owners.ContainsKey(arena.Key) ? arena.Name + " belongs to " + NameOf(_owners[arena.Key]) + "." : arena.Name + " is being cleared, try again in a moment."); return; }
             JoinRoom(player, NewRoom(), arena.Key, "build");
         }
 
@@ -4006,18 +4068,18 @@ namespace Oxide.Plugins
 
         private string ClaimText(Room claim) => claim == null ? "Free" : Raids(claim) ? "Raid room " + claim.Id : Short(NameOf(claim.Owner), 14) + " · " + claim.Players.Count + " building";
 
-        // an island of somebody else on which nobody can join him
+        // an island of somebody else who is not in his team
         private bool Taken(BasePlayer player, Arena a)
         {
             ulong holder;
-            return _owners.TryGetValue(a.Key, out holder) && holder != player.userID && (ClaimOf(a) == null || !MayEnter(player, a.Key));
+            return _owners.TryGetValue(a.Key, out holder) && holder != player.userID && !MayEnter(player, a.Key);
         }
 
         private string PlaceText(BasePlayer player, Arena a)
         {
             ulong holder;
             if (!_owners.TryGetValue(a.Key, out holder)) return ClaimText(ClaimOf(a));
-            return holder == player.userID ? "Your plot" : Taken(player, a) ? "Taken by " + Short(NameOf(holder), 16) : ClaimText(ClaimOf(a));
+            return holder == player.userID ? "Your plot" : Taken(player, a) ? "Taken by " + Short(NameOf(holder), 16) : ClaimOf(a) == null ? "Plot of " + Short(NameOf(holder), 16) : ClaimText(ClaimOf(a));
         }
 
         private void DrawBiomes(UiKit.Ui ui, BasePlayer player)
