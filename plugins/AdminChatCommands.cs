@@ -365,6 +365,8 @@ namespace Oxide.Plugins
                 new[] { "/leave", "back to the lobby" },
                 new[] { "/top", "leaderboard" },
                 new[] { "/skins", "pick the skins you own" },
+                new[] { "/suit", "your whole team in burlap, santa hat and moustache" },
+                new[] { "/tfound", "minigame on your plots: hand in foundations, draw two by chance" },
                 new[] { "/help [group]", "this window" },
             } },
             new HelpGroup { Key = "training", Icon = "target", Title = "Aim training", Where = "in the lobby", Rows = new[]
@@ -475,7 +477,7 @@ namespace Oxide.Plugins
             {
                 new[] { "/time hh:mm", "time of day" },
                 new[] { "/save", "save the server now" },
-                new[] { "/ver", "compare the plugins with GitHub and update them" },
+                new[] { "/git", "compare the plugins with GitHub and update them" },
                 new[] { "/admin list, /adminlist", "all admins" },
                 new[] { "/admin give | remove name", "owners only: name, link or ID" },
                 new[] { "/giveadmin name", "the same as /admin give" },
