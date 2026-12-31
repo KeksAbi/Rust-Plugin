@@ -2,4 +2,3 @@
 bases/*.json -text
 server-data/*.json -text
 modules/*.json -text
-server-data/**/*.json -text
