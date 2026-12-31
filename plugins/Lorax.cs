@@ -72,7 +72,8 @@ namespace Oxide.Plugins
         private void CmdLorax(BasePlayer player, string command, string[] args)
         {
             if (player == null) return;
-            if (!player.IsAdmin) { SendReply(player, "Admins only."); return; }
+            // on the server's list, also with /admin switched off
+            if (!(ServerUsers.Is(player.userID, ServerUsers.UserGroup.Owner) || ServerUsers.Is(player.userID, ServerUsers.UserGroup.Moderator))) { SendReply(player, "Admins only."); return; }
             string what = args.Length > 0 ? args[0].ToLowerInvariant() : "";
 
             if (what == "" || what == "status") { SendReply(player, StatusText()); return; }

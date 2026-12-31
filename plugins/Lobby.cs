@@ -868,6 +868,7 @@ namespace Oxide.Plugins
             player.net.connection.authLevel = on ? level : 0u;
             player.SetPlayerFlag(BasePlayer.PlayerFlags.IsAdmin, on);
             player.SendNetworkUpdateImmediate();
+            if (!on) AdminChatCommands?.Call("DropPowers", (ulong)player.userID);
             if (!_roomOf.ContainsKey(player.userID)) SetBuffs(player, on ? (object)null : false);
         }
 
@@ -1405,6 +1406,9 @@ namespace Oxide.Plugins
             return player != null && _roomOf.TryGetValue(player.userID, out room) && room.ModeKey == "build";
         }
 
+        // a match or a raid: Loadout, Summon and MlrsBattery hand nothing to an admin who is switched off there
+        private bool InFight(BasePlayer player) => player != null && _roomOf.ContainsKey(player.userID) && !InBuildRoom(player);
+
         // BaseManager: the plot of his build island (half its width in w), and who builds there with him
         private object BuildPlot(BasePlayer player)
         {
@@ -1691,7 +1695,7 @@ namespace Oxide.Plugins
             switch (action)
             {
                 case "save":
-                    if (editing && _kitOf.TryGetValue(player.userID, out kit) && Sorted(kit) != KitText(player)) { Refuse(player, player.IsAdmin ? "The content is different. Use \"Save for everyone\"." : "Something is missing or split. Press reset and try again."); return; }
+                    if (editing && _kitOf.TryGetValue(player.userID, out kit) && Sorted(kit) != KitText(player)) { Refuse(player, AdminLevel(player.userID) > 0 ? "The content is different. Use \"Save for everyone\"." : "Something is missing or split. Press reset and try again."); return; }
                     KeepLayout(player);
                     SaveStats();
                     Reply(player, "Loadout saved, you get it like this from now on.", "check", UiKit.Success);
@@ -1704,11 +1708,11 @@ namespace Oxide.Plugins
                     Reply(player, "Loadout reset.", "repeat");
                     return;
                 case "all":
-                    if (!editing || !player.IsAdmin) return;
+                    if (!editing || AdminLevel(player.userID) == 0) return;
                     _kits[edit.WeaponKey] = KitFrom(player, edit);
                     break;
                 case "normal":
-                    if (!editing || !player.IsAdmin) return;
+                    if (!editing || AdminLevel(player.userID) == 0) return;
                     _kits.Remove(edit.WeaponKey);
                     GiveKit(player, edit);
                     break;
@@ -1734,7 +1738,7 @@ namespace Oxide.Plugins
             Room edit;
             bool editing = _loadout.TryGetValue(player.userID, out edit), start = room?.Match != null && room.Paused && !room.Over;
             if (room == null && !editing) { UiKit.Hide(player, ToolsUi); return; }
-            bool admin = editing && player.IsAdmin;
+            bool admin = editing && AdminLevel(player.userID) > 0;
             float w = editing ? 396 : start ? 352 : 124, h = editing ? (admin ? 118 : 80) : 44;
             UiKit.Panel(player, ToolsUi, "Overlay", 0f, 0f, 18, 18, w, h, false, ui =>
             {
@@ -1760,7 +1764,7 @@ namespace Oxide.Plugins
 
         private void DrawLoadouts(UiKit.Ui ui, BasePlayer player)
         {
-            ui.Header("Loadouts", player.IsAdmin ? "Pick a kit and arrange it. As admin you also change what is in it, for everyone: drag items in from F1." : "Pick a kit, put everything where you want it and save. You get it like this in every match.", "lobby.ui tab match");
+            ui.Header("Loadouts", AdminLevel(player.userID) > 0 ? "Pick a kit and arrange it. As admin you also change what is in it, for everyone: drag items in from F1 (/admin on)." : "Pick a kit, put everything where you want it and save. You get it like this in every match.", "lobby.ui tab match");
             var keys = Playlists.SelectMany(p => p.Pool).Distinct().ToList();
             const float w = 177, h = 112, gap = 14.75f;
             string list = ui.Scroll(28, 80, 960, 432, (keys.Count + 4) / 5 * (h + gap) - gap);
@@ -2693,6 +2697,9 @@ namespace Oxide.Plugins
                     if (may(host, _lobbySpawn.Pos) || may(host, _arenas.First(a => !a.Build).Center)) problems.Add("somebody builds in the lobby or an arena");
                     var raid = new Room { ModeKey = "raid", ArenaKey = snow.Key, Phase = "raid", Owner = stranger.userID };
                     _roomOf[stranger.userID] = raid;
+                    ServerUsers.Set(stranger.userID, ServerUsers.UserGroup.Owner, stranger.displayName, "plottest");
+                    try { foreach (var p in new[] { "Loadout", "Summon", "MlrsBattery" }) if (plugins.Find(p)?.Call("MayUse", stranger) is true) problems.Add(p + " helps a switched-off admin in a raid"); }
+                    finally { ServerUsers.Remove(stranger.userID); }
                     if (!may(stranger, snow.Center) || may(stranger, snow.Center + beyond)) problems.Add("a raid is not limited to its plot");
                     _roomOf.Remove(stranger.userID);
                     far = found(host, snow.Center + beyond);

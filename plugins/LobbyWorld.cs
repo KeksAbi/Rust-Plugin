@@ -369,7 +369,8 @@ namespace Oxide.Plugins
         [ConsoleCommand("lobbyworld.build")]
         private void CmdBuild(ConsoleSystem.Arg arg)
         {
-            if (arg.Connection != null && (arg.Player() == null || !arg.Player().IsAdmin)) return;
+            // on the server's list, also with /admin switched off
+            if (arg.Connection != null && !(ServerUsers.Is(arg.Connection.userid, ServerUsers.UserGroup.Owner) || ServerUsers.Is(arg.Connection.userid, ServerUsers.UserGroup.Moderator))) return;
             var plots = Interface.Oxide.DataFileSystem.ReadObject<MapForgePlots>("MapForge_Plots");
             if (plots == null || plots.Plots == null || plots.Plots.Count == 0) { Puts("No MapForge plots: run forge.build and load that map first."); return; }
 

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
+using Oxide.Core.Plugins;
 using UnityEngine;
 
 namespace Oxide.Plugins
@@ -9,6 +10,8 @@ namespace Oxide.Plugins
     [Description("/summon bradley|chinook|patrol [amount] [drive]: tanks and helicopters where you look, hostile or driven by yourself")]
     public class Summon : RustPlugin
     {
+        [PluginReference] private Plugin Lobby;
+
         private const int MaxLive = 10;             // ponytail: per player, all kinds together; every hostile one searches targets all the time
         private const float LookRange = 500f;
         private const float BoardRange = 100f;      // the patrol helicopter waits in the air
@@ -58,10 +61,16 @@ namespace Oxide.Plugins
 
         // ---------- command ----------
 
+        // an admin of the server by its list, also with /admin switched off
+        private static bool Listed(BasePlayer player) => ServerUsers.Is(player.userID, ServerUsers.UserGroup.Owner) || ServerUsers.Is(player.userID, ServerUsers.UserGroup.Moderator);
+
+        // this gives power: with /admin switched off not in a match or raid
+        private bool MayUse(BasePlayer player) => Listed(player) && (player.IsAdmin || Lobby?.Call("InFight", player) is false);
+
         [ChatCommand("summon")]
         private void CmdSummon(BasePlayer player, string command, string[] args)
         {
-            if (!player.IsAdmin) { SendReply(player, "Admins only."); return; }
+            if (!MayUse(player)) { SendReply(player, Listed(player) ? "Not in a match while /admin is off." : "Admins only."); return; }
             string kind = args.Length > 0 ? args[0].ToLowerInvariant() : "";
             var mine = _rides.Where(r => r.Owner == player.userID).ToList();
             if (kind == "clear" && args.Length == 1)
@@ -190,7 +199,7 @@ namespace Oxide.Plugins
             if (_rides.Count == 0 || input == null || !input.WasJustPressed(BUTTON.USE)) return;
             var mine = RideOf(player.GetMounted());
             if (mine != null && mine.Seat != null) { Leave(mine); return; }
-            if (player.isMounted || !player.IsAdmin) return;
+            if (player.isMounted || !MayUse(player)) return;
             var ray = player.eyes.HeadRay();
             RaycastHit hit;
             float best = Physics.Raycast(ray, out hit, BoardRange, GroundMask, QueryTriggerInteraction.Ignore) ? hit.distance : BoardRange;

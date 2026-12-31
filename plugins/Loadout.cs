@@ -12,7 +12,7 @@ namespace Oxide.Plugins
     public class Loadout : RustPlugin
     {
         private const string DataFile = "Loadout";
-        [PluginReference] private Plugin AdminChatCommands;
+        [PluginReference] private Plugin AdminChatCommands, Lobby;
         private static readonly string[] Reserved = { "save", "load", "loadtoggle", "clear", "delete", "list" };
 
         private class ItemData
@@ -159,11 +159,17 @@ namespace Oxide.Plugins
 
         // ---------- command ----------
 
+        // an admin of the server by its list, also with /admin switched off
+        private static bool Listed(BasePlayer player) => ServerUsers.Is(player.userID, ServerUsers.UserGroup.Owner) || ServerUsers.Is(player.userID, ServerUsers.UserGroup.Moderator);
+
+        // this gives power: with /admin switched off not in a match or raid
+        private bool MayUse(BasePlayer player) => Listed(player) && (player.IsAdmin || Lobby?.Call("InFight", player) is false);
+
         [ChatCommand("loadout")]
         private void CmdLoadout(BasePlayer player, string command, string[] args)
         {
             if (player == null) return;
-            if (!player.IsAdmin) { SendReply(player, "<color=#ff5555>Admins only.</color>"); return; }
+            if (!Listed(player)) { SendReply(player, "<color=#ff5555>Admins only.</color>"); return; }
 
             string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "list";
             string name = args.Length > 1 ? args[1].ToLowerInvariant() : null;
@@ -196,6 +202,7 @@ namespace Oxide.Plugins
                         SendReply(player, _locked.Remove(player.userID) ? "Loadout lock off." : "Usage: /loadout loadtoggle <name>");
                         return;
                     }
+                    if (!player.IsAdmin) { SendReply(player, "<color=#ff5555>The lock needs /admin on.</color>"); return; }
                     if (SetOf(player.userID, name) == null) { SendReply(player, "<color=#ff5555>No loadout \"" + name + "\".</color>"); return; }
                     _locked[player.userID] = name;
                     Load(player, name);
@@ -203,9 +210,11 @@ namespace Oxide.Plugins
                     return;
                 case "load":
                     if (name == null) { Usage(player); return; }
+                    if (!MayUse(player)) { SendReply(player, "Not in a match while /admin is off."); return; }
                     Load(player, name);
                     return;
                 default:
+                    if (!MayUse(player)) { SendReply(player, "Not in a match while /admin is off."); return; }
                     Load(player, sub);   // /loadout <name>
                     return;
             }
