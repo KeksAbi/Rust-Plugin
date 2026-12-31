@@ -1,0 +1,118 @@
+{
+  "Name": "build6",
+  "Desc": "",
+  "Finished": false,
+  "PowerOn": false,
+  "CropsGrown": false,
+  "Timeline": true,
+  "Quick": false,
+  "NextId": 2,
+  "HasAnchor": false,
+  "AX": 0.0,
+  "AY": 0.0,
+  "AZ": 0.0,
+  "AYaw": 0.0,
+  "HasArea": false,
+  "AreaX0": 0.0,
+  "AreaY0": 0.0,
+  "AreaZ0": 0.0,
+  "AreaX1": 0.0,
+  "AreaY1": 0.0,
+  "AreaZ1": 0.0,
+  "Ents": [
+    {
+      "Id": 0,
+      "Prefab": "assets/prefabs/building core/foundation.triangle/foundation.triangle.prefab",
+      "X": 0.0,
+      "Y": 0.0,
+      "Z": 0.0,
+      "RX": 0.0,
+      "RY": -1.95742723E-06,
+      "RZ": 0.0,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": [
+        1.500002,
+        1.80602074E-05,
+        -1.500002,
+        -1.80602074E-05,
+        -4.8160553E-05,
+        2.5999074
+      ],
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1,
+      "Prefab": "assets/prefabs/building core/foundation.triangle/foundation.triangle.prefab",
+      "X": 0.0,
+      "Y": 0.0,
+      "Z": 0.0,
+      "RX": 5.00895476E-06,
+      "RY": 180.0,
+      "RZ": -5.008958E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": [
+        1.50000179,
+        1.796754E-05,
+        -1.50000179,
+        -1.796754E-05,
+        -4.810095E-05,
+        2.599907
+      ],
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    }
+  ],
+  "Events": [
+    {
+      "E": 0,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    }
+  ],
+  "Phases": [
+    {
+      "Name": "",
+      "End": 2,
+      "Saved": "2026-12-31 02:34",
+      "Open": true,
+      "Wires": [],
+      "Cost": {
+        "wood": 50,
+        "stones": 300
+      },
+      "Upkeep": {},
+      "Tcs": 0,
+      "Blocks": 2,
+      "Deployables": 0
+    }
+  ],
+  "Tags": [],
+  "Public": false,
+  "Author": null,
+  "From": null,
+  "Loads": 0,
+  "On": "build_schnee",
+  "RX": -1.56469727,
+  "RY": 1.694602,
+  "RZ": 1.71923828,
+  "RYaw": 170.018646,
+  "Empty": false
+}
