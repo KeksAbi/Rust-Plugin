@@ -6,7 +6,7 @@
   "CropsGrown": false,
   "Timeline": true,
   "Quick": true,
-  "NextId": 709,
+  "NextId": 755,
   "HasAnchor": false,
   "AX": 0.0,
   "AY": 0.0,
@@ -12719,24 +12719,6 @@
     {
       "Id": 596,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
-      "X": 31.2849445,
-      "Y": 3.00002,
-      "Z": 18.6968918,
-      "RX": -7.51742846E-06,
-      "RY": 0.000111181114,
-      "RZ": -6.528603E-06,
-      "Skin": 10225,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": -1.0,
-      "SoftZ": 1.93382562E-06
-    },
-    {
-      "Id": 597,
-      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 26.9856167,
       "Y": 3.00002,
       "Z": 8.25021,
@@ -12753,7 +12735,7 @@
       "SoftZ": 0.8660266
     },
     {
-      "Id": 598,
+      "Id": 597,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 34.0840759,
       "Y": 3.00002,
@@ -12771,25 +12753,7 @@
       "SoftZ": 0.866026044
     },
     {
-      "Id": 599,
-      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
-      "X": 22.88738,
-      "Y": 3.00002,
-      "Z": 15.3486691,
-      "RX": -7.999735E-06,
-      "RY": 240.000092,
-      "RZ": -5.54662529E-06,
-      "Skin": 10225,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.499998569,
-      "SoftZ": -0.8660263
-    },
-    {
-      "Id": 600,
+      "Id": 598,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 29.98584,
       "Y": 3.00002,
@@ -12807,7 +12771,7 @@
       "SoftZ": -0.8660266
     },
     {
-      "Id": 601,
+      "Id": 599,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 29.7846756,
       "Y": 3.00002,
@@ -12825,7 +12789,7 @@
       "SoftZ": 1.00000012
     },
     {
-      "Id": 602,
+      "Id": 600,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 32.0349464,
       "Y": 3.00002,
@@ -12843,7 +12807,7 @@
       "SoftZ": 0.5000005
     },
     {
-      "Id": 603,
+      "Id": 601,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 24.9365082,
       "Y": 3.00002,
@@ -12861,7 +12825,7 @@
       "SoftZ": -0.500000656
     },
     {
-      "Id": 604,
+      "Id": 602,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 27.186779,
       "Y": 3.00002,
@@ -12879,7 +12843,7 @@
       "SoftZ": -1.0
     },
     {
-      "Id": 605,
+      "Id": 603,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 26.98569,
       "Y": 4.50002,
@@ -12897,7 +12861,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 606,
+      "Id": 604,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 25.686512,
       "Y": 6.00002,
@@ -12915,7 +12879,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 607,
+      "Id": 605,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 32.0348,
       "Y": 3.00002,
@@ -12933,7 +12897,7 @@
       "SoftZ": -0.4999985
     },
     {
-      "Id": 608,
+      "Id": 606,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 24.38748,
       "Y": 3.00002,
@@ -12951,7 +12915,7 @@
       "SoftZ": 0.8660242
     },
     {
-      "Id": 609,
+      "Id": 607,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 24.3874073,
       "Y": 3.00002,
@@ -12969,7 +12933,7 @@
       "SoftZ": -0.86602664
     },
     {
-      "Id": 610,
+      "Id": 608,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 25.686512,
       "Y": 6.00002,
@@ -12987,7 +12951,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 611,
+      "Id": 609,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 28.2847214,
       "Y": 3.00002,
@@ -13005,7 +12969,7 @@
       "SoftZ": 3.00830879E-06
     },
     {
-      "Id": 612,
+      "Id": 610,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 26.98569,
       "Y": 3.00002,
@@ -13023,7 +12987,7 @@
       "SoftZ": 0.866024256
     },
     {
-      "Id": 613,
+      "Id": 611,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 26.9856167,
       "Y": 6.00002,
@@ -13041,7 +13005,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 614,
+      "Id": 612,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 31.2847042,
       "Y": 3.00002,
@@ -13059,7 +13023,7 @@
       "SoftZ": -1.0
     },
     {
-      "Id": 615,
+      "Id": 613,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 29.0348072,
       "Y": 4.50002,
@@ -13077,7 +13041,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 616,
+      "Id": 614,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 30.5348358,
       "Y": 4.50002,
@@ -13095,7 +13059,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 617,
+      "Id": 615,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 30.6890678,
       "Y": 3.10001945,
@@ -13114,7 +13078,7 @@
       "Items": []
     },
     {
-      "Id": 618,
+      "Id": 616,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 30.3489418,
       "Y": 3.10001945,
@@ -13133,7 +13097,7 @@
       "Items": []
     },
     {
-      "Id": 619,
+      "Id": 617,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 30.82165,
       "Y": 4.60001945,
@@ -13152,7 +13116,7 @@
       "Items": []
     },
     {
-      "Id": 620,
+      "Id": 618,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 30.287405,
       "Y": 4.60001945,
@@ -13171,7 +13135,7 @@
       "Items": []
     },
     {
-      "Id": 621,
+      "Id": 619,
       "Prefab": "assets/prefabs/building core/wall.window/wall.window.prefab",
       "X": 29.0348072,
       "Y": 3.00002,
@@ -13189,7 +13153,7 @@
       "SoftZ": 0.5000022
     },
     {
-      "Id": 622,
+      "Id": 620,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 29.0348072,
       "Y": 6.00002,
@@ -13207,7 +13171,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 623,
+      "Id": 621,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 30.5348358,
       "Y": 6.00002,
@@ -13225,7 +13189,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 624,
+      "Id": 622,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 24.9365711,
       "Y": 3.00002,
@@ -13243,7 +13207,7 @@
       "SoftZ": 0.4999975
     },
     {
-      "Id": 625,
+      "Id": 623,
       "Prefab": "assets/prefabs/deployable/furnace/furnace.prefab",
       "X": 24.7499962,
       "Y": 0.0992145538,
@@ -13262,7 +13226,7 @@
       "Items": []
     },
     {
-      "Id": 626,
+      "Id": 624,
       "Prefab": "assets/prefabs/deployable/furnace/furnace.prefab",
       "X": 24.7896442,
       "Y": 0.0992145538,
@@ -13281,7 +13245,7 @@
       "Items": []
     },
     {
-      "Id": 627,
+      "Id": 625,
       "Prefab": "assets/prefabs/deployable/furnace/furnace.prefab",
       "X": 24.9040947,
       "Y": 0.0992145538,
@@ -13300,7 +13264,7 @@
       "Items": []
     },
     {
-      "Id": 628,
+      "Id": 626,
       "Prefab": "assets/prefabs/deployable/tier 2 workbench/workbench2.deployed.prefab",
       "X": 26.03383,
       "Y": 0.0992145538,
@@ -13371,7 +13335,7 @@
       ]
     },
     {
-      "Id": 629,
+      "Id": 627,
       "Prefab": "assets/prefabs/deployable/sleeping bag/sleepingbag_leather_deployed.prefab",
       "X": 25.907238,
       "Y": 0.0992145538,
@@ -13389,7 +13353,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 630,
+      "Id": 628,
       "Prefab": "assets/prefabs/deployable/sleeping bag/sleepingbag_leather_deployed.prefab",
       "X": 26.79228,
       "Y": 0.0992145538,
@@ -13407,7 +13371,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 631,
+      "Id": 629,
       "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
       "X": 27.1866245,
       "Y": 2.002716E-05,
@@ -13425,7 +13389,7 @@
       "SoftZ": -1.60540253E-06
     },
     {
-      "Id": 632,
+      "Id": 630,
       "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
       "X": 28.4857273,
       "Y": 2.002716E-05,
@@ -13443,7 +13407,7 @@
       "SoftZ": -0.8660262
     },
     {
-      "Id": 633,
+      "Id": 631,
       "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
       "X": 28.4858856,
       "Y": 2.002716E-05,
@@ -13461,7 +13425,7 @@
       "SoftZ": -0.8660244
     },
     {
-      "Id": 634,
+      "Id": 632,
       "Prefab": "assets/prefabs/deployable/oil refinery/refinery_small_deployed.prefab",
       "X": 31.1041031,
       "Y": -1.49845791,
@@ -13485,7 +13449,7 @@
       ]
     },
     {
-      "Id": 635,
+      "Id": 633,
       "Prefab": "assets/prefabs/building core/foundation/foundation.prefab",
       "X": 29.235899,
       "Y": 2.002716E-05,
@@ -13512,7 +13476,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 636,
+      "Id": 634,
       "Prefab": "assets/prefabs/building core/foundation.triangle/foundation.triangle.prefab",
       "X": 29.9859123,
       "Y": 2.002716E-05,
@@ -13537,7 +13501,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 637,
+      "Id": 635,
       "Prefab": "assets/prefabs/deployable/tool cupboard/cupboard.tool.deployed.prefab",
       "X": 29.00086,
       "Y": 0.100707054,
@@ -13556,7 +13520,7 @@
       "Items": []
     },
     {
-      "Id": 638,
+      "Id": 636,
       "Prefab": "assets/prefabs/building core/floor.frame/floor.frame.prefab",
       "X": 50.8243179,
       "Y": 3.00000858,
@@ -13574,7 +13538,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 639,
+      "Id": 637,
       "Prefab": "assets/prefabs/building core/floor.frame/floor.frame.prefab",
       "X": 6.146158,
       "Y": 3.00001431,
@@ -13592,7 +13556,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 640,
+      "Id": 638,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 31.2847881,
       "Y": 1.50002,
@@ -13610,7 +13574,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 641,
+      "Id": 639,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 30.5347729,
       "Y": 1.50002,
@@ -13628,7 +13592,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 642,
+      "Id": 640,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 30.2672558,
       "Y": 0.09966278,
@@ -13647,7 +13611,7 @@
       "Items": []
     },
     {
-      "Id": 643,
+      "Id": 641,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 28.7884254,
       "Y": 0.09966278,
@@ -13666,7 +13630,7 @@
       "Items": []
     },
     {
-      "Id": 644,
+      "Id": 642,
       "Prefab": "assets/prefabs/misc/decor_dlc/storagebarrel/storage_barrel_b.prefab",
       "X": 29.5515347,
       "Y": 0.0819778442,
@@ -13685,7 +13649,7 @@
       "Items": []
     },
     {
-      "Id": 645,
+      "Id": 643,
       "Prefab": "assets/prefabs/misc/decor_dlc/storagebarrel/storage_barrel_c.prefab",
       "X": 28.4524212,
       "Y": 0.0992145538,
@@ -13704,7 +13668,7 @@
       "Items": []
     },
     {
-      "Id": 646,
+      "Id": 644,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 30.2672558,
       "Y": 1.600687,
@@ -13723,7 +13687,7 @@
       "Items": []
     },
     {
-      "Id": 647,
+      "Id": 645,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 28.7728214,
       "Y": 1.60002041,
@@ -13742,7 +13706,7 @@
       "Items": []
     },
     {
-      "Id": 648,
+      "Id": 646,
       "Prefab": "assets/prefabs/deployable/woodenbox/woodbox_deployed.prefab",
       "X": 29.5238132,
       "Y": 1.60001945,
@@ -13761,7 +13725,7 @@
       "Items": []
     },
     {
-      "Id": 649,
+      "Id": 647,
       "Prefab": "assets/prefabs/building core/floor/floor.prefab",
       "X": 31.28486,
       "Y": 1.50002,
@@ -13779,7 +13743,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 650,
+      "Id": 648,
       "Prefab": "assets/prefabs/building core/ramp/ramp.prefab",
       "X": 29.784832,
       "Y": 1.60002041,
@@ -13797,7 +13761,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 651,
+      "Id": 649,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 31.32982,
       "Y": 2.012331,
@@ -13816,7 +13780,7 @@
       "Items": []
     },
     {
-      "Id": 652,
+      "Id": 650,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 31.4859657,
       "Y": 2.052371,
@@ -13835,7 +13799,7 @@
       "Items": []
     },
     {
-      "Id": 653,
+      "Id": 651,
       "Prefab": "assets/prefabs/deployable/wall_single_shallow_shelves/skins/wall_shallow_industrial_shelf/wall_shallow_industrial_shelves.deployed.prefab",
       "X": 30.9940853,
       "Y": 0.5199461,
@@ -13853,7 +13817,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 654,
+      "Id": 652,
       "Prefab": "assets/prefabs/deployable/wall_single_shallow_shelves/skins/wall_shallow_industrial_shelf/wall_shallow_industrial_shelves.deployed.prefab",
       "X": 30.8619881,
       "Y": 0.4457512,
@@ -13871,7 +13835,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 655,
+      "Id": 653,
       "Prefab": "assets/prefabs/deployable/woodenbox/woodbox_deployed.prefab",
       "X": 31.6166286,
       "Y": 0.7077131,
@@ -13890,7 +13854,7 @@
       "Items": []
     },
     {
-      "Id": 656,
+      "Id": 654,
       "Prefab": "assets/prefabs/deployable/woodenbox/woodbox_deployed.prefab",
       "X": 30.5845261,
       "Y": 0.7315645,
@@ -13909,7 +13873,7 @@
       "Items": []
     },
     {
-      "Id": 657,
+      "Id": 655,
       "Prefab": "assets/prefabs/deployable/woodenbox/woodbox_deployed.prefab",
       "X": 31.52912,
       "Y": 0.793544769,
@@ -13928,7 +13892,7 @@
       "Items": []
     },
     {
-      "Id": 658,
+      "Id": 656,
       "Prefab": "assets/prefabs/deployable/woodenbox/woodbox_deployed.prefab",
       "X": 30.5616875,
       "Y": 0.803935051,
@@ -13947,7 +13911,7 @@
       "Items": []
     },
     {
-      "Id": 659,
+      "Id": 657,
       "Prefab": "assets/prefabs/deployable/playerioents/lights/cozypack/fluorescentlights/electric.fluorescentlight.deployed.prefab",
       "X": 29.9623222,
       "Y": 2.85924816,
@@ -13965,7 +13929,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 660,
+      "Id": 658,
       "Prefab": "assets/prefabs/deployable/playerioents/lights/cozypack/fluorescentlights/electric.fluorescentlight.deployed.prefab",
       "X": 26.9560223,
       "Y": 2.96002,
@@ -13983,7 +13947,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 661,
+      "Id": 659,
       "Prefab": "assets/prefabs/building/wall.frame.garagedoor/wall.frame.garagedoor.prefab",
       "X": 27.1866245,
       "Y": 2.002716E-05,
@@ -13991,6 +13955,42 @@
       "RX": -5.539084E-06,
       "RY": 180.0001,
       "RZ": -7.913371E-06,
+      "Skin": 3823606560,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 660,
+      "Prefab": "assets/prefabs/locks/keypad/lock.code.prefab",
+      "X": 0.0,
+      "Y": 0.0,
+      "Z": 0.0,
+      "RX": 0.0,
+      "RY": 0.0,
+      "RZ": 0.0,
+      "Skin": 0,
+      "Group": -1,
+      "Parent": 659,
+      "Bone": "lock",
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 661,
+      "Prefab": "assets/prefabs/building/wall.frame.garagedoor/wall.frame.garagedoor.prefab",
+      "X": 28.4858856,
+      "Y": 2.002716E-05,
+      "Z": 15.3486691,
+      "RX": 6.418663E-06,
+      "RY": 300.000122,
+      "RZ": -2.33501487E-06,
       "Skin": 3823606560,
       "Group": 0,
       "Parent": -1,
@@ -14020,42 +14020,6 @@
     },
     {
       "Id": 663,
-      "Prefab": "assets/prefabs/building/wall.frame.garagedoor/wall.frame.garagedoor.prefab",
-      "X": 28.4858856,
-      "Y": 2.002716E-05,
-      "Z": 15.3486691,
-      "RX": 6.418663E-06,
-      "RY": 300.000122,
-      "RZ": -2.33501487E-06,
-      "Skin": 3823606560,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 664,
-      "Prefab": "assets/prefabs/locks/keypad/lock.code.prefab",
-      "X": 0.0,
-      "Y": 0.0,
-      "Z": 0.0,
-      "RX": 0.0,
-      "RY": 0.0,
-      "RZ": 0.0,
-      "Skin": 0,
-      "Group": -1,
-      "Parent": 663,
-      "Bone": "lock",
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 665,
       "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
       "X": 29.784832,
       "Y": 2.002716E-05,
@@ -14073,7 +14037,7 @@
       "SoftZ": 2.44306557E-06
     },
     {
-      "Id": 666,
+      "Id": 664,
       "Prefab": "assets/prefabs/deployable/playerioents/lights/cozypack/fluorescentlights/electric.fluorescentlight.deployed.prefab",
       "X": 30.00472,
       "Y": 2.960019,
@@ -14091,7 +14055,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 667,
+      "Id": 665,
       "Prefab": "assets/prefabs/building/wall.frame.garagedoor/wall.frame.garagedoor.prefab",
       "X": 29.784832,
       "Y": 2.002716E-05,
@@ -14099,6 +14063,42 @@
       "RX": -1.58239106E-06,
       "RY": 0.000141449142,
       "RZ": -1.06829157E-05,
+      "Skin": 3823606560,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 666,
+      "Prefab": "assets/prefabs/locks/keypad/lock.code.prefab",
+      "X": 0.0,
+      "Y": 0.0,
+      "Z": 0.0,
+      "RX": 0.0,
+      "RY": 0.0,
+      "RZ": 0.0,
+      "Skin": 0,
+      "Group": -1,
+      "Parent": 665,
+      "Bone": "lock",
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 667,
+      "Prefab": "assets/prefabs/building/wall.frame.garagedoor/wall.frame.garagedoor.prefab",
+      "X": 28.4857273,
+      "Y": 2.002716E-05,
+      "Z": 13.8485575,
+      "RX": -4.868969E-06,
+      "RY": 240.0001,
+      "RZ": -1.41189794E-05,
       "Skin": 3823606560,
       "Group": 0,
       "Parent": -1,
@@ -14128,42 +14128,6 @@
     },
     {
       "Id": 669,
-      "Prefab": "assets/prefabs/building/wall.frame.garagedoor/wall.frame.garagedoor.prefab",
-      "X": 28.4857273,
-      "Y": 2.002716E-05,
-      "Z": 13.8485575,
-      "RX": -4.868969E-06,
-      "RY": 240.0001,
-      "RZ": -1.41189794E-05,
-      "Skin": 3823606560,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 670,
-      "Prefab": "assets/prefabs/locks/keypad/lock.code.prefab",
-      "X": 0.0,
-      "Y": 0.0,
-      "Z": 0.0,
-      "RX": 0.0,
-      "RY": 0.0,
-      "RZ": 0.0,
-      "Skin": 0,
-      "Group": -1,
-      "Parent": 669,
-      "Bone": "lock",
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 671,
       "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
       "X": 28.48557,
       "Y": 2.002716E-05,
@@ -14181,7 +14145,7 @@
       "SoftZ": -0.8660243
     },
     {
-      "Id": 672,
+      "Id": 670,
       "Prefab": "assets/prefabs/building/wall.frame.garagedoor/wall.frame.garagedoor.prefab",
       "X": 28.48557,
       "Y": 2.002716E-05,
@@ -14199,7 +14163,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 673,
+      "Id": 671,
       "Prefab": "assets/prefabs/locks/keypad/lock.code.prefab",
       "X": 0.0,
       "Y": 0.0,
@@ -14209,7 +14173,7 @@
       "RZ": 0.0,
       "Skin": 0,
       "Group": -1,
-      "Parent": 672,
+      "Parent": 670,
       "Bone": "lock",
       "Top": 0.0,
       "Corners": null,
@@ -14217,7 +14181,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 674,
+      "Id": 672,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 25.6869812,
       "Y": 3.00002,
@@ -14235,7 +14199,7 @@
       "SoftZ": -1.0
     },
     {
-      "Id": 675,
+      "Id": 673,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 24.9365711,
       "Y": 6.00002,
@@ -14253,7 +14217,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 676,
+      "Id": 674,
       "Prefab": "assets/prefabs/building core/floor/floor.prefab",
       "X": 27.7357044,
       "Y": 6.00002,
@@ -14271,7 +14235,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 677,
+      "Id": 675,
       "Prefab": "assets/prefabs/deployable/playerioents/batteries/large/large.rechargable.battery.deployed.prefab",
       "X": 25.6926632,
       "Y": 3.10001945,
@@ -14289,7 +14253,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 678,
+      "Id": 676,
       "Prefab": "assets/prefabs/building core/wall.window/wall.window.prefab",
       "X": 26.4366,
       "Y": 3.00002,
@@ -14307,7 +14271,7 @@
       "SoftZ": -0.5000025
     },
     {
-      "Id": 679,
+      "Id": 677,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 32.78466,
       "Y": 3.00002,
@@ -14325,7 +14289,7 @@
       "SoftZ": 1.019755E-06
     },
     {
-      "Id": 680,
+      "Id": 678,
       "Prefab": "assets/prefabs/building core/wall/wall.prefab",
       "X": 30.5348568,
       "Y": 3.00002,
@@ -14343,7 +14307,7 @@
       "SoftZ": -0.5000025
     },
     {
-      "Id": 681,
+      "Id": 679,
       "Prefab": "assets/prefabs/deployable/playerioents/batteries/large/large.rechargable.battery.deployed.prefab",
       "X": 31.24809,
       "Y": 3.10001945,
@@ -14361,7 +14325,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 682,
+      "Id": 680,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 30.5348568,
       "Y": 6.00002,
@@ -14379,7 +14343,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 683,
+      "Id": 681,
       "Prefab": "assets/prefabs/deployable/floor_half_shelves/skins/halfheight_industrial_shelves/halfheight_salvaged_industrial_shelves.deployed.prefab",
       "X": 31.2706966,
       "Y": 3.10002041,
@@ -14397,7 +14361,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 684,
+      "Id": 682,
       "Prefab": "assets/prefabs/deployable/playerioents/electricfurnace/electricfurnace.deployed.prefab",
       "X": 32.315506,
       "Y": 3.15902042,
@@ -14416,7 +14380,7 @@
       "Items": []
     },
     {
-      "Id": 685,
+      "Id": 683,
       "Prefab": "assets/prefabs/deployable/playerioents/electricfurnace/electricfurnace.deployed.prefab",
       "X": 31.5893764,
       "Y": 3.15901947,
@@ -14435,7 +14399,7 @@
       "Items": []
     },
     {
-      "Id": 686,
+      "Id": 684,
       "Prefab": "assets/prefabs/deployable/playerioents/electricfurnace/electricfurnace.deployed.prefab",
       "X": 30.86377,
       "Y": 3.15902042,
@@ -14454,7 +14418,7 @@
       "Items": []
     },
     {
-      "Id": 687,
+      "Id": 685,
       "Prefab": "assets/prefabs/deployable/playerioents/electricfurnace/electricfurnace.deployed.prefab",
       "X": 30.1357937,
       "Y": 3.15902042,
@@ -14473,7 +14437,7 @@
       "Items": []
     },
     {
-      "Id": 688,
+      "Id": 686,
       "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
       "X": 29.7846031,
       "Y": 3.00002,
@@ -14491,7 +14455,7 @@
       "SoftZ": 5.945203E-07
     },
     {
-      "Id": 689,
+      "Id": 687,
       "Prefab": "assets/prefabs/deployable/playerioents/electricfurnace/electricfurnace.deployed.prefab",
       "X": 32.2986946,
       "Y": 4.5250206,
@@ -14510,7 +14474,7 @@
       "Items": []
     },
     {
-      "Id": 690,
+      "Id": 688,
       "Prefab": "assets/prefabs/deployable/playerioents/electricfurnace/electricfurnace.deployed.prefab",
       "X": 31.5648155,
       "Y": 4.5250206,
@@ -14529,7 +14493,7 @@
       "Items": []
     },
     {
-      "Id": 691,
+      "Id": 689,
       "Prefab": "assets/prefabs/deployable/playerioents/electricfurnace/electricfurnace.deployed.prefab",
       "X": 30.8311024,
       "Y": 4.5250206,
@@ -14548,7 +14512,7 @@
       "Items": []
     },
     {
-      "Id": 692,
+      "Id": 690,
       "Prefab": "assets/prefabs/deployable/playerioents/electricfurnace/electricfurnace.deployed.prefab",
       "X": 30.0626831,
       "Y": 4.5250206,
@@ -14567,7 +14531,7 @@
       "Items": []
     },
     {
-      "Id": 693,
+      "Id": 691,
       "Prefab": "assets/prefabs/building/wall.frame.garagedoor/wall.frame.garagedoor.prefab",
       "X": 29.7846031,
       "Y": 3.00002,
@@ -14585,7 +14549,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 694,
+      "Id": 692,
       "Prefab": "assets/prefabs/locks/keypad/lock.code.prefab",
       "X": 0.0,
       "Y": 0.0,
@@ -14595,7 +14559,7 @@
       "RZ": 0.0,
       "Skin": 0,
       "Group": -1,
-      "Parent": 693,
+      "Parent": 691,
       "Bone": "lock",
       "Top": 0.0,
       "Corners": null,
@@ -14603,7 +14567,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 695,
+      "Id": 693,
       "Prefab": "assets/prefabs/deployable/large wood storage/box.wooden.large.prefab",
       "X": 31.5694618,
       "Y": 3.10001945,
@@ -14622,7 +14586,7 @@
       "Items": []
     },
     {
-      "Id": 696,
+      "Id": 694,
       "Prefab": "assets/prefabs/building core/wall.window/wall.window.prefab",
       "X": 31.28456,
       "Y": 3.00002,
@@ -14640,7 +14604,7 @@
       "SoftZ": -0.99999994
     },
     {
-      "Id": 697,
+      "Id": 695,
       "Prefab": "assets/prefabs/building/wall.window.reinforcedglass/wall.window.glass.reinforced.prefab",
       "X": 31.28456,
       "Y": 4.00002,
@@ -14658,7 +14622,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 698,
+      "Id": 696,
       "Prefab": "assets/prefabs/building/wall.window.reinforcedglass/wall.window.glass.reinforced.prefab",
       "X": 26.4366,
       "Y": 4.00002,
@@ -14676,7 +14640,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 699,
+      "Id": 697,
       "Prefab": "assets/prefabs/building core/wall.doorway/wall.doorway.prefab",
       "X": 26.98569,
       "Y": 3.00002,
@@ -14694,7 +14658,7 @@
       "SoftZ": -0.866024
     },
     {
-      "Id": 700,
+      "Id": 698,
       "Prefab": "assets/prefabs/building/door.hinged/door.hinged.metal.prefab",
       "X": 26.98569,
       "Y": 3.00002,
@@ -14712,7 +14676,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 701,
+      "Id": 699,
       "Prefab": "assets/prefabs/locks/keypad/lock.code.prefab",
       "X": 0.0,
       "Y": 0.0,
@@ -14722,7 +14686,7 @@
       "RZ": 0.0,
       "Skin": 0,
       "Group": -1,
-      "Parent": 700,
+      "Parent": 698,
       "Bone": "lock",
       "Top": 0.0,
       "Corners": null,
@@ -14730,7 +14694,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 702,
+      "Id": 700,
       "Prefab": "assets/prefabs/deployable/single shot trap/guntrap.deployed.prefab",
       "X": 26.5462055,
       "Y": 5.96002,
@@ -14779,7 +14743,7 @@
       ]
     },
     {
-      "Id": 703,
+      "Id": 701,
       "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
       "X": 28.4857178,
       "Y": 3.00002,
@@ -14797,7 +14761,7 @@
       "SoftZ": 0.866024137
     },
     {
-      "Id": 704,
+      "Id": 702,
       "Prefab": "assets/prefabs/building core/floor/floor.prefab",
       "X": 31.2847767,
       "Y": 6.00002,
@@ -14815,7 +14779,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 705,
+      "Id": 703,
       "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
       "X": 29.7847481,
       "Y": 6.00002,
@@ -14833,25 +14797,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 706,
-      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
-      "X": 28.4856453,
-      "Y": 6.000021,
-      "Z": 13.8487873,
-      "RX": -1.88147915E-05,
-      "RY": 330.000183,
-      "RZ": -4.546812E-06,
-      "Skin": 10225,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 707,
+      "Id": 704,
       "Prefab": "assets/prefabs/building core/floor/floor.prefab",
       "X": 25.686512,
       "Y": 6.000022,
@@ -14869,7 +14815,7 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 708,
+      "Id": 705,
       "Prefab": "assets/prefabs/building core/floor/floor.prefab",
       "X": 29.2355862,
       "Y": 6.000021,
@@ -14885,6 +14831,922 @@
       "Corners": null,
       "SoftX": 0.0,
       "SoftZ": 0.0
+    },
+    {
+      "Id": 706,
+      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
+      "X": 25.6868362,
+      "Y": 4.50002,
+      "Z": 16.098381,
+      "RX": 2.29413818E-05,
+      "RY": 8.259463E-05,
+      "RZ": 8.953343E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 707,
+      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
+      "X": 26.43685,
+      "Y": 4.50002,
+      "Z": 17.3974857,
+      "RX": 3.71686883E-06,
+      "RY": 60.0000839,
+      "RZ": 2.43444883E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 708,
+      "Prefab": "assets/prefabs/building core/wall.window/wall.window.prefab",
+      "X": 27.9368782,
+      "Y": 4.50002,
+      "Z": 17.3975582,
+      "RX": -1.4961759E-05,
+      "RY": 30.0001144,
+      "RZ": -3.05324065E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.866024435,
+      "SoftZ": 0.5000018
+    },
+    {
+      "Id": 709,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 29.9856,
+      "Y": 6.000021,
+      "Z": 17.9470234,
+      "RX": 1.89627917E-05,
+      "RY": 300.000183,
+      "RZ": -1.78005375E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.500002742,
+      "SoftZ": -0.8660238
+    },
+    {
+      "Id": 710,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 30.5346889,
+      "Y": 6.00002,
+      "Z": 15.8979053,
+      "RX": 1.062666E-05,
+      "RY": 30.0001926,
+      "RZ": 1.15521543E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.8660237,
+      "SoftZ": 0.50000304
+    },
+    {
+      "Id": 711,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 24.1864834,
+      "Y": 6.000022,
+      "Z": 14.5986557,
+      "RX": -1.46388938E-05,
+      "RY": 180.0002,
+      "RZ": -2.512491E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 1.00000012,
+      "SoftZ": -3.532744E-06
+    },
+    {
+      "Id": 712,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 25.6865845,
+      "Y": 6.000022,
+      "Z": 13.0987005,
+      "RX": -1.62969718E-05,
+      "RY": 90.00024,
+      "RZ": 2.027972E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 4.146393E-06,
+      "SoftZ": 1.00000012
+    },
+    {
+      "Id": 713,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 29.0348072,
+      "Y": 6.00002,
+      "Z": 10.2996416,
+      "RX": 1.47507044E-05,
+      "RY": 30.0001659,
+      "RZ": -5.36609059E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.866023958,
+      "SoftZ": 0.5000025
+    },
+    {
+      "Id": 714,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 26.98569,
+      "Y": 6.00002,
+      "Z": 9.75055,
+      "RX": 1.46595383E-07,
+      "RY": 120.000183,
+      "RZ": 5.397748E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.500002742,
+      "SoftZ": 0.866023958
+    },
+    {
+      "Id": 715,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 26.4366,
+      "Y": 6.00002,
+      "Z": 11.7996683,
+      "RX": -1.2896E-05,
+      "RY": 210.000183,
+      "RZ": -1.07266005E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.866023839,
+      "SoftZ": -0.500002742
+    },
+    {
+      "Id": 716,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 32.7848053,
+      "Y": 6.00002,
+      "Z": 13.0989189,
+      "RX": 1.82003423E-05,
+      "RY": 0.0001813121,
+      "RZ": 4.94621645E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -1.0,
+      "SoftZ": 3.19672336E-06
+    },
+    {
+      "Id": 717,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 31.2847042,
+      "Y": 6.00002,
+      "Z": 14.5988741,
+      "RX": 1.311501E-05,
+      "RY": 270.000183,
+      "RZ": -2.22068629E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -2.959903E-06,
+      "SoftZ": -1.0
+    },
+    {
+      "Id": 718,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 31.28485,
+      "Y": 6.00002,
+      "Z": 11.5988178,
+      "RX": -1.272985E-05,
+      "RY": 90.0002,
+      "RZ": 2.6575583E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 3.484338E-06,
+      "SoftZ": 1.00000024
+    },
+    {
+      "Id": 719,
+      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
+      "X": 25.68644,
+      "Y": 6.000022,
+      "Z": 16.0987549,
+      "RX": -1.40206785E-05,
+      "RY": 0.0001925886,
+      "RZ": -1.3345054E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 720,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 24.1864834,
+      "Y": 7.500021,
+      "Z": 14.5986557,
+      "RX": -1.46388911E-05,
+      "RY": 180.0002,
+      "RZ": -2.512491E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 1.00000012,
+      "SoftZ": -3.532744E-06
+    },
+    {
+      "Id": 721,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 25.6865845,
+      "Y": 7.500021,
+      "Z": 13.0987005,
+      "RX": -1.71364136E-05,
+      "RY": 90.00024,
+      "RZ": 6.78413335E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 4.146393E-06,
+      "SoftZ": 1.00000012
+    },
+    {
+      "Id": 722,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 26.4366,
+      "Y": 7.500021,
+      "Z": 11.7996683,
+      "RX": -1.40306684E-05,
+      "RY": 210.000183,
+      "RZ": -1.03138254E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.866023839,
+      "SoftZ": -0.5000027
+    },
+    {
+      "Id": 723,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 26.98569,
+      "Y": 7.500021,
+      "Z": 9.75055,
+      "RX": 1.46595383E-07,
+      "RY": 120.000183,
+      "RZ": 5.397748E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.500002742,
+      "SoftZ": 0.866024
+    },
+    {
+      "Id": 724,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 29.0348072,
+      "Y": 7.500021,
+      "Z": 10.2996416,
+      "RX": 1.58853745E-05,
+      "RY": 30.0001621,
+      "RZ": -5.778865E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.866024,
+      "SoftZ": 0.5000025
+    },
+    {
+      "Id": 725,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 31.28485,
+      "Y": 7.500021,
+      "Z": 11.5988178,
+      "RX": -1.356929E-05,
+      "RY": 90.0002,
+      "RZ": 7.41372E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 3.484338E-06,
+      "SoftZ": 1.00000024
+    },
+    {
+      "Id": 726,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 32.7848053,
+      "Y": 7.500021,
+      "Z": 13.0989189,
+      "RX": 1.74091456E-05,
+      "RY": 0.0001813121,
+      "RZ": -3.95242E-07,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -1.0,
+      "SoftZ": 3.19672336E-06
+    },
+    {
+      "Id": 727,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 31.2847042,
+      "Y": 7.500021,
+      "Z": 14.5988741,
+      "RX": 1.45489712E-05,
+      "RY": 270.000183,
+      "RZ": -2.68580916E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -2.959903E-06,
+      "SoftZ": -1.0
+    },
+    {
+      "Id": 728,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 29.9856,
+      "Y": 7.500021,
+      "Z": 17.9470234,
+      "RX": 1.89627917E-05,
+      "RY": 300.000183,
+      "RZ": -1.78005357E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.500002742,
+      "SoftZ": -0.8660238
+    },
+    {
+      "Id": 729,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 27.9368782,
+      "Y": 7.500021,
+      "Z": 17.3975582,
+      "RX": -1.60964246E-05,
+      "RY": 210.0001,
+      "RZ": -3.01196324E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.866024733,
+      "SoftZ": -0.500001669
+    },
+    {
+      "Id": 730,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 30.5346889,
+      "Y": 7.500021,
+      "Z": 15.8979053,
+      "RX": 1.1761329E-05,
+      "RY": 30.0001888,
+      "RZ": 1.11393783E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.8660237,
+      "SoftZ": 0.500003
+    },
+    {
+      "Id": 731,
+      "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
+      "X": 25.68644,
+      "Y": 6.000022,
+      "Z": 16.0987549,
+      "RX": 1.69270625E-05,
+      "RY": 90.00021,
+      "RZ": -2.64383671E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 3.78996833E-06,
+      "SoftZ": 1.0
+    },
+    {
+      "Id": 732,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 24.9364262,
+      "Y": 6.000023,
+      "Z": 17.3977871,
+      "RX": -6.502602E-06,
+      "RY": 210.000229,
+      "RZ": -2.84704E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.86602354,
+      "SoftZ": -0.500003636
+    },
+    {
+      "Id": 733,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 27.186779,
+      "Y": 6.00002,
+      "Z": 18.69682,
+      "RX": 6.57528653E-06,
+      "RY": 270.000183,
+      "RZ": -2.33610881E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -3.16872161E-06,
+      "SoftZ": -1.0
+    },
+    {
+      "Id": 734,
+      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
+      "X": 27.186779,
+      "Y": 9.000021,
+      "Z": 18.69682,
+      "RX": -2.33610936E-05,
+      "RY": 180.000153,
+      "RZ": -6.57528E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 735,
+      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
+      "X": 24.9364262,
+      "Y": 9.000023,
+      "Z": 17.3977871,
+      "RX": -2.84703965E-05,
+      "RY": 120.000206,
+      "RZ": 6.50261063E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 736,
+      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
+      "X": 24.1864834,
+      "Y": 6.000022,
+      "Z": 14.5986557,
+      "RX": -1.33450621E-05,
+      "RY": 270.0002,
+      "RZ": 1.402067E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 737,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 22.8874626,
+      "Y": 3.00002,
+      "Z": 15.3484392,
+      "RX": 4.634317E-06,
+      "RY": 240.000153,
+      "RZ": -1.97968984E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.499998,
+      "SoftZ": -0.866026759
+    },
+    {
+      "Id": 738,
+      "Prefab": "assets/prefabs/building core/wall/wall.prefab",
+      "X": 24.18688,
+      "Y": 3.00002,
+      "Z": 14.59828,
+      "RX": -1.1078173E-05,
+      "RY": 180.000092,
+      "RZ": -1.58267485E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.99999994,
+      "SoftZ": -1.66140592E-06
+    },
+    {
+      "Id": 739,
+      "Prefab": "assets/prefabs/building core/wall.half/wall.half.prefab",
+      "X": 26.4367657,
+      "Y": 3.00002,
+      "Z": 17.3977146,
+      "RX": -1.10977107E-05,
+      "RY": 150.000168,
+      "RZ": -9.315173E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.866027,
+      "SoftZ": 0.499997616
+    },
+    {
+      "Id": 740,
+      "Prefab": "assets/prefabs/building core/wall.doorway/wall.doorway.prefab",
+      "X": 31.2850266,
+      "Y": 3.00002,
+      "Z": 18.6966629,
+      "RX": 1.18700627E-05,
+      "RY": 0.000121270459,
+      "RZ": -8.308628E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -1.0,
+      "SoftZ": 2.12224E-06
+    },
+    {
+      "Id": 741,
+      "Prefab": "assets/prefabs/building core/wall.doorway/wall.doorway.prefab",
+      "X": 29.9857655,
+      "Y": 3.00002,
+      "Z": 17.9465656,
+      "RX": 1.25441275E-05,
+      "RY": 300.000153,
+      "RZ": -1.54655281E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.5000024,
+      "SoftZ": -0.866024
+    },
+    {
+      "Id": 742,
+      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
+      "X": 31.2850266,
+      "Y": 6.00002,
+      "Z": 18.6966629,
+      "RX": -8.308634E-06,
+      "RY": 270.0001,
+      "RZ": -1.18700591E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 743,
+      "Prefab": "assets/prefabs/deployable/furnace/furnace.prefab",
+      "X": 31.9568081,
+      "Y": -1.49849081,
+      "Z": 17.2522,
+      "RX": 6.122699E-06,
+      "RY": 74.13635,
+      "RZ": 3.2890523E-06,
+      "Skin": 2515400074,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0,
+      "Items": []
+    },
+    {
+      "Id": 744,
+      "Prefab": "assets/prefabs/deployable/wall_single_shallow_shelves/skins/wall_shallow_industrial_shelf/wall_shallow_industrial_shelves.deployed.prefab",
+      "X": 31.38479,
+      "Y": 1.34674931,
+      "Z": 18.5661926,
+      "RX": 5.01058421E-05,
+      "RY": 90.0000839,
+      "RZ": 1.478136,
+      "Skin": 0,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 745,
+      "Prefab": "assets/prefabs/building/door.hinged/door.hinged.metal.prefab",
+      "X": 31.2850266,
+      "Y": 3.00002,
+      "Z": 18.6966629,
+      "RX": -1.18700655E-05,
+      "RY": 180.000122,
+      "RZ": 8.308624E-06,
+      "Skin": 3852570366,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 746,
+      "Prefab": "assets/prefabs/locks/keypad/lock.code.prefab",
+      "X": 0.0,
+      "Y": 0.0,
+      "Z": 0.0,
+      "RX": 0.0,
+      "RY": 0.0,
+      "RZ": 0.0,
+      "Skin": 0,
+      "Group": -1,
+      "Parent": 745,
+      "Bone": "lock",
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 747,
+      "Prefab": "assets/prefabs/building/door.hinged/door.hinged.metal.prefab",
+      "X": 29.9857655,
+      "Y": 3.00002,
+      "Z": 17.9465656,
+      "RX": 1.45859458E-05,
+      "RY": 300.000153,
+      "RZ": -1.98423659E-05,
+      "Skin": 3852570366,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 748,
+      "Prefab": "assets/prefabs/locks/keypad/lock.code.prefab",
+      "X": 0.0,
+      "Y": 0.0,
+      "Z": 0.0,
+      "RX": 0.0,
+      "RY": 0.0,
+      "RZ": 0.0,
+      "Skin": 0,
+      "Group": -1,
+      "Parent": 747,
+      "Bone": "lock",
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 749,
+      "Prefab": "assets/prefabs/deployable/playerioents/gates/branch/electrical.branch.deployed.prefab",
+      "X": 27.0866585,
+      "Y": 3.10001945,
+      "Z": 17.8569164,
+      "RX": 270.0,
+      "RY": 121.35675,
+      "RZ": 0.0,
+      "Skin": 0,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0,
+      "Num": 2
+    },
+    {
+      "Id": 750,
+      "Prefab": "assets/prefabs/deployable/single shot trap/guntrap.deployed.prefab",
+      "X": 27.130394,
+      "Y": 3.19701,
+      "Z": 17.82816,
+      "RX": -0.00198435038,
+      "RY": 121.315529,
+      "RZ": 6.052131E-06,
+      "Skin": 0,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0,
+      "Items": [
+        {
+          "N": "ammo.handmade.shell",
+          "A": 64
+        },
+        {
+          "N": "ammo.handmade.shell",
+          "A": 64,
+          "P": 1
+        },
+        {
+          "N": "ammo.handmade.shell",
+          "A": 64,
+          "P": 2
+        },
+        {
+          "N": "ammo.handmade.shell",
+          "A": 64,
+          "P": 3
+        },
+        {
+          "N": "ammo.handmade.shell",
+          "A": 64,
+          "P": 4
+        },
+        {
+          "N": "ammo.handmade.shell",
+          "A": 64,
+          "P": 5
+        }
+      ]
+    },
+    {
+      "Id": 751,
+      "Prefab": "assets/prefabs/building core/wall.low/wall.low.prefab",
+      "X": 27.9366474,
+      "Y": 3.00002,
+      "Z": 17.3974743,
+      "RX": -5.46975252E-06,
+      "RY": 210.000153,
+      "RZ": -1.85674853E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.866024137,
+      "SoftZ": -0.500002265
+    },
+    {
+      "Id": 752,
+      "Prefab": "assets/prefabs/deployable/repair bench/repairbench_deployed.prefab",
+      "X": 29.8665085,
+      "Y": 3.10001945,
+      "Z": 15.9410658,
+      "RX": 1.813147E-06,
+      "RY": 300.1228,
+      "RZ": 6.69782366E-06,
+      "Skin": 0,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0,
+      "Items": []
+    },
+    {
+      "Id": 753,
+      "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
+      "X": 28.4857388,
+      "Y": 3.00002,
+      "Z": 15.3483562,
+      "RX": -1.31305123E-05,
+      "RY": 300.000183,
+      "RZ": -6.12546955E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.500002563,
+      "SoftZ": -0.8660239
+    },
+    {
+      "Id": 754,
+      "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
+      "X": 28.4856453,
+      "Y": 3.00002,
+      "Z": 13.8487873,
+      "RX": -3.00710241E-07,
+      "RY": 60.0001945,
+      "RZ": 2.62591779E-08,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.49999705,
+      "SoftZ": 0.8660271
     }
   ],
   "Events": [
@@ -19063,16 +19925,16 @@
     {
       "E": 596,
       "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
+      "G": 3,
+      "S": 10221,
+      "C": 2
     },
     {
       "E": 597,
       "T": 0,
-      "G": 3,
-      "S": 10221,
-      "C": 2
+      "G": 2,
+      "S": 10225,
+      "C": 0
     },
     {
       "E": 598,
@@ -19084,30 +19946,30 @@
     {
       "E": 599,
       "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
+      "G": 3,
+      "S": 10221,
+      "C": 2
     },
     {
       "E": 600,
       "T": 0,
+      "G": 3,
+      "S": 10221,
+      "C": 2
+    },
+    {
+      "E": 601,
+      "T": 0,
       "G": 2,
       "S": 10225,
       "C": 0
     },
     {
-      "E": 601,
-      "T": 0,
-      "G": 3,
-      "S": 10221,
-      "C": 2
-    },
-    {
       "E": 602,
       "T": 0,
-      "G": 3,
-      "S": 10221,
-      "C": 2
+      "G": 2,
+      "S": 10225,
+      "C": 0
     },
     {
       "E": 603,
@@ -19119,9 +19981,9 @@
     {
       "E": 604,
       "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
+      "G": 3,
+      "S": 10221,
+      "C": 2
     },
     {
       "E": 605,
@@ -19133,9 +19995,9 @@
     {
       "E": 606,
       "T": 0,
-      "G": 3,
-      "S": 10221,
-      "C": 2
+      "G": 2,
+      "S": 10225,
+      "C": 0
     },
     {
       "E": 607,
@@ -19196,15 +20058,15 @@
     {
       "E": 615,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
       "E": 616,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
@@ -19224,15 +20086,15 @@
     {
       "E": 619,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
       "E": 620,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19245,23 +20107,23 @@
     {
       "E": 622,
       "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
+      "G": 3,
+      "S": 10221,
+      "C": 2
     },
     {
       "E": 623,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
       "E": 624,
       "T": 0,
-      "G": 3,
-      "S": 10221,
-      "C": 2
+      "G": -1,
+      "S": 0,
+      "C": 0
     },
     {
       "E": 625,
@@ -19294,15 +20156,15 @@
     {
       "E": 629,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
       "E": 630,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19315,43 +20177,43 @@
     {
       "E": 632,
       "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 633,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 634,
-      "T": 0,
       "G": -1,
       "S": 0,
       "C": 0
     },
     {
-      "E": 635,
+      "E": 633,
       "T": 0,
       "G": 4,
       "S": 10430,
       "C": 0
     },
     {
-      "E": 636,
+      "E": 634,
       "T": 0,
       "G": 3,
       "S": 10221,
       "C": 2
     },
     {
-      "E": 637,
+      "E": 635,
       "T": 0,
       "G": -1,
       "S": 0,
+      "C": 0
+    },
+    {
+      "E": 636,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 637,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19371,15 +20233,15 @@
     {
       "E": 640,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
       "E": 641,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
@@ -19420,29 +20282,29 @@
     {
       "E": 647,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
       "E": 648,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
       "E": 649,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
       "E": 650,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
@@ -19532,8 +20394,8 @@
     {
       "E": 663,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19546,8 +20408,8 @@
     {
       "E": 665,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
@@ -19574,8 +20436,8 @@
     {
       "E": 669,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19588,50 +20450,50 @@
     {
       "E": 671,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
       "E": 672,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
       "E": 673,
+      "T": 0,
+      "G": 3,
+      "S": 10221,
+      "C": 2
+    },
+    {
+      "E": 674,
+      "T": 0,
+      "G": 3,
+      "S": 10221,
+      "C": 2
+    },
+    {
+      "E": 675,
       "T": 0,
       "G": -1,
       "S": 0,
       "C": 0
     },
     {
-      "E": 674,
+      "E": 676,
       "T": 0,
       "G": 2,
       "S": 10225,
       "C": 0
     },
     {
-      "E": 675,
-      "T": 0,
-      "G": 3,
-      "S": 10221,
-      "C": 2
-    },
-    {
-      "E": 676,
-      "T": 0,
-      "G": 3,
-      "S": 10221,
-      "C": 2
-    },
-    {
       "E": 677,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19644,8 +20506,8 @@
     {
       "E": 679,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
@@ -19665,8 +20527,8 @@
     {
       "E": 682,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
@@ -19693,8 +20555,8 @@
     {
       "E": 686,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19707,8 +20569,8 @@
     {
       "E": 688,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
@@ -19749,8 +20611,8 @@
     {
       "E": 694,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19763,15 +20625,15 @@
     {
       "E": 696,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
       "E": 697,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19784,8 +20646,8 @@
     {
       "E": 699,
       "T": 0,
-      "G": 2,
-      "S": 10225,
+      "G": -1,
+      "S": 0,
       "C": 0
     },
     {
@@ -19798,15 +20660,15 @@
     {
       "E": 701,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
       "E": 702,
       "T": 0,
-      "G": -1,
-      "S": 0,
+      "G": 2,
+      "S": 10225,
       "C": 0
     },
     {
@@ -19850,38 +20712,360 @@
       "G": 2,
       "S": 10225,
       "C": 0
+    },
+    {
+      "E": 709,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 710,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 711,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 712,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 713,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 714,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 715,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 716,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 717,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 718,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 719,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 720,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 721,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 722,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 723,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 724,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 725,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 726,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 727,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 728,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 729,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 730,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 731,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 732,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 733,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 734,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 735,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 736,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 737,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 738,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 739,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 740,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 741,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 742,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 743,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 744,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 745,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 746,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 747,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 748,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 749,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 750,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 751,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 752,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 753,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 754,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
     }
   ],
   "Phases": [
     {
       "Name": "Quick save",
-      "End": 709,
-      "Saved": "2026-12-31 03:09",
+      "End": 755,
+      "Saved": "2026-12-31 03:14",
       "Wires": [],
       "Cost": {
-        "wood": 28598,
+        "wood": 30781,
         "metal.refined": 677,
-        "metal.fragments": 27240,
-        "stones": 85230,
+        "metal.fragments": 28190,
+        "stones": 94310,
         "cloth": 540,
         "sewingkit": 16,
-        "gears": 22,
+        "gears": 24,
         "targeting.computer": 4,
         "techparts": 16,
         "metalblade": 36,
-        "lowgradefuel": 400,
+        "lowgradefuel": 450,
         "scrap": 500,
-        "rope": 2
+        "rope": 4
       },
       "Upkeep": {
-        "stones": 12713,
-        "metal.fragments": 2281,
-        "wood": 36,
-        "metal.refined": 85
+        "stones": 14942,
+        "metal.fragments": 2526,
+        "wood": 40,
+        "metal.refined": 95
       },
       "Tcs": 3,
-      "Blocks": 520,
-      "Deployables": 189
+      "Blocks": 557,
+      "Deployables": 198
     }
   ],
   "Tags": [],
