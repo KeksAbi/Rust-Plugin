@@ -136,7 +136,7 @@ namespace Oxide.Plugins
             catch (Exception e) { PrintWarning("sync: " + e); wrong = "Bases, modules and map data: that did not work, see the log of the server."; }
             // by itself: the same trouble is told once; looking for news comes again in 10 minutes and says nothing
             string told;
-            if (wrong != null && (!quiet || push && (_fake != null || Trusted(side.Id)) && !(_failed.TryGetValue(side.Id, out told) && told == wrong))) say(wrong);
+            if (wrong != null && (!quiet || push && (_fake != null || Trusted(side.Id)) && !(_failed.TryGetValue(side.Id, out told) && told == wrong))) say(quiet ? "Sending your bases to GitHub by itself: " + wrong : wrong);
             if (push) _failed[side.Id] = wrong;
             if (side != _fake) Interface.Oxide.DataFileSystem.WriteObject("Sync_State", side.Known);
             _busy = false;
@@ -608,7 +608,7 @@ namespace Oxide.Plugins
                 string said;
                 if (Run(side, "push --porcelain origin " + commit + ":" + Main, null, 600, out said) == null)
                 {
-                    if (attempt == 0 && said.Contains("[rejected]")) continue;      // somebody was faster: compare again, he may have changed the same
+                    if (attempt == 0 && Regex.IsMatch(said, @"\[(remote )?rejected\]")) continue;      // somebody was faster: compare again, he may have changed the same
                     throw Explain(said);
                 }
                 foreach (var item in sent) side.Known[Key(side, item.Key)] = new[] { Content(item.Key, plan.Send[item.Key]), item.Value };
@@ -650,7 +650,16 @@ namespace Oxide.Plugins
             if (said.Contains("denied") || said.Contains("403")) return new Problem("The GitHub login of this PC may not write to " + Repo + ". Nothing was sent.");
             if (said.Contains("Could not resolve") || said.Contains("unable to access") || said.Contains("timeout")) return new Problem("GitHub does not answer. Nothing was sent.");
             if (said.Contains("[rejected]")) return new Problem("Somebody else is sending right now, try again. Nothing was sent.");
-            return new Problem("git did not work, see the log of the server. Nothing was sent.");
+            return new Problem("git did not work: " + Why(said) + ". Nothing was sent, the log of the server has more.");
+        }
+
+        // the line that says what went wrong, without the folders of the PC and short enough for the chat
+        private static string Why(string said)
+        {
+            var lines = said.Split('\n').Select(l => l.Trim()).Where(l => l != "").ToList();
+            string line = lines.LastOrDefault(l => Regex.IsMatch(l, "fatal:|error:|rejected", RegexOptions.IgnoreCase)) ?? lines.LastOrDefault() ?? "no answer";
+            line = Regex.Replace(Regex.Replace(line, @"'?(https?://|[A-Za-z]:[\\/])[^\s']*'?", "..."), @"[<>\t]", " ").TrimEnd('.');
+            return line.Length > 140 ? line.Substring(0, 140) + "..." : line;
         }
 
         // null = failed, then said is what git answered. Arguments: only hashes, own folders and fixed words
@@ -983,6 +992,8 @@ namespace Oxide.Plugins
                 check(p.Clash.Count == 0 && mine[fort].StartsWith("{\"V\":21") && mine[second] == "{\"V\":30}" && p.Other.Single() == second && mine.Count == 3, "same name: " + Words(p, false, a));
                 check(push(a, false).Done.Single() == second && onHub("bases/bbbb/fort-2.json") == mine[second] && onHub("bases/bbbb/fort.json") == his[fort] && update(a, false).Done.Count == 0, "same name: not sent");
                 check(FreeName("bases/abcdefghijklmnopqrstuvwx.json", x => x.EndsWith("-2.json")) == "bases/abcdefghijklmnopqrst-3.json", "free name");
+                string why = Why("some progress\nfatal: unsafe repository ('C:/Users/me/x' is owned by <someone>)\nhint: more\n");
+                check(why.StartsWith("fatal: unsafe") && !why.Contains("Users") && !why.Contains("<") && Why("") == "no answer" && Why(new string('x', 500)).Length < 150, "the reason: " + why);
                 his["bases/big.json"] = "{\"V\":\"" + new string('x', MaxSize) + "\"}";
                 check(push(b, false).Notes.Single().Contains("too big") && FolderOf(1) == "5c6427d98b5554be3295", "limits");
 
