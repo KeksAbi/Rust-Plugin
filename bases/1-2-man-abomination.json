@@ -6,7 +6,7 @@
   "CropsGrown": false,
   "Timeline": true,
   "Quick": true,
-  "NextId": 1434,
+  "NextId": 1454,
   "HasAnchor": false,
   "AX": 0.0,
   "AY": 0.0,
@@ -5937,7 +5937,7 @@
       "RY": 231.646057,
       "RZ": 8.51983E-06,
       "Skin": 3200405110,
-      "Group": 4,
+      "Group": 0,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -7152,114 +7152,6 @@
       "SoftZ": -0.6205186
     },
     {
-      "Id": 537,
-      "Prefab": "assets/prefabs/building core/roof/roof.prefab",
-      "X": -42.91554,
-      "Y": 15.6304474,
-      "Z": -23.6620483,
-      "RX": 3.23865E-05,
-      "RY": 201.646,
-      "RZ": -8.796068E-07,
-      "Skin": 10225,
-      "Group": 1,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 538,
-      "Prefab": "assets/prefabs/building core/roof/roof.prefab",
-      "X": -33.7363663,
-      "Y": 15.6304474,
-      "Z": -16.3987617,
-      "RX": 3.23864951E-05,
-      "RY": 81.64601,
-      "RZ": 8.796023E-07,
-      "Skin": 10225,
-      "Group": 2,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 539,
-      "Prefab": "assets/prefabs/building core/roof/roof.prefab",
-      "X": -45.45842,
-      "Y": 15.6304474,
-      "Z": -20.448246,
-      "RX": 3.23864951E-05,
-      "RY": 261.646057,
-      "RZ": 8.79607171E-07,
-      "Skin": 10225,
-      "Group": 1,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 540,
-      "Prefab": "assets/prefabs/building core/roof/roof.prefab",
-      "X": -36.2792435,
-      "Y": 15.6304474,
-      "Z": -13.1849594,
-      "RX": 3.23865E-05,
-      "RY": 21.6460075,
-      "RZ": -8.79607569E-07,
-      "Skin": 10225,
-      "Group": 2,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 541,
-      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
-      "X": -45.1149368,
-      "Y": 15.6304474,
-      "Z": -22.7893963,
-      "RX": 4.26083E-05,
-      "RY": 231.646057,
-      "RZ": 1.684782E-05,
-      "Skin": 10225,
-      "Group": 1,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 542,
-      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
-      "X": -34.0798454,
-      "Y": 15.6304474,
-      "Z": -14.0576124,
-      "RX": 4.260829E-05,
-      "RY": 51.645977,
-      "RZ": -1.68478164E-05,
-      "Skin": 10225,
-      "Group": 2,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
       "Id": 547,
       "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
       "X": -36.5011063,
@@ -7881,7 +7773,7 @@
       "RY": 51.64603,
       "RZ": 1.08831764E-05,
       "Skin": 3200405110,
-      "Group": 0,
+      "Group": 3,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -7953,7 +7845,7 @@
       "RY": 291.646057,
       "RZ": 1.26959849E-05,
       "Skin": 3200405110,
-      "Group": 0,
+      "Group": 1,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -24263,24 +24155,6 @@
       ]
     },
     {
-      "Id": 1224,
-      "Prefab": "assets/prefabs/deployable/bed/bed_deployed.prefab",
-      "X": -42.6560822,
-      "Y": 9.73045,
-      "Z": -15.1439466,
-      "RX": 0.0006662669,
-      "RY": 304.1665,
-      "RZ": 0.00190827169,
-      "Skin": 3851681697,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
       "Id": 1225,
       "Prefab": "assets/prefabs/deployable/locker/locker.deployed.prefab",
       "X": -36.54466,
@@ -26388,160 +26262,6 @@
       "SoftZ": -0.14528735
     },
     {
-      "Id": 1307,
-      "Prefab": "assets/prefabs/misc/decor_dlc/storagebarrel/storage_barrel_b.prefab",
-      "X": -38.4368477,
-      "Y": 14.23045,
-      "Z": -13.3560648,
-      "RX": -0.001967118,
-      "RY": 90.02065,
-      "RZ": -0.0002693431,
-      "Skin": 0,
-      "Group": 4,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0,
-      "Items": [
-        {
-          "N": "wood",
-          "A": 1000
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 1
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 2
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 3
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 4
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 5
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 6
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 7
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 8
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 9
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 10
-        },
-        {
-          "N": "stones",
-          "A": 1000,
-          "P": 12
-        },
-        {
-          "N": "stones",
-          "A": 1000,
-          "P": 13
-        },
-        {
-          "N": "stones",
-          "A": 1000,
-          "P": 14
-        },
-        {
-          "N": "stones",
-          "A": 1000,
-          "P": 15
-        },
-        {
-          "N": "wood",
-          "A": 1000,
-          "P": 11
-        },
-        {
-          "N": "stones",
-          "A": 1000,
-          "P": 16
-        },
-        {
-          "N": "stones",
-          "A": 1000,
-          "P": 17
-        },
-        {
-          "N": "metal.fragments",
-          "A": 1000,
-          "P": 18
-        },
-        {
-          "N": "metal.fragments",
-          "A": 1000,
-          "P": 19
-        },
-        {
-          "N": "metal.fragments",
-          "A": 1000,
-          "P": 20
-        },
-        {
-          "N": "metal.fragments",
-          "A": 1000,
-          "P": 21
-        },
-        {
-          "N": "metal.fragments",
-          "A": 1000,
-          "P": 22
-        },
-        {
-          "N": "metal.fragments",
-          "A": 1000,
-          "P": 23
-        },
-        {
-          "N": "metal.fragments",
-          "A": 1000,
-          "P": 24
-        },
-        {
-          "N": "metal.refined",
-          "A": 100,
-          "P": 25
-        },
-        {
-          "N": "metal.refined",
-          "A": 100,
-          "P": 26
-        }
-      ]
-    },
-    {
       "Id": 1308,
       "Prefab": "assets/prefabs/building core/wall.window/wall.window.prefab",
       "X": -34.0585022,
@@ -26985,7 +26705,7 @@
       "RY": 277.09375,
       "RZ": -0.00051437557,
       "Skin": 0,
-      "Group": 3,
+      "Group": 0,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -27157,7 +26877,7 @@
       "RY": 171.646027,
       "RZ": 4.11068941E-05,
       "Skin": 0,
-      "Group": 2,
+      "Group": 0,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -27229,7 +26949,7 @@
       "RY": 111.645981,
       "RZ": 4.70086052E-05,
       "Skin": 0,
-      "Group": 2,
+      "Group": 0,
       "Parent": -1,
       "Bone": null,
       "Top": 0.0,
@@ -27567,78 +27287,6 @@
       "RY": 351.646,
       "RZ": -1.54004454E-06,
       "Skin": 3847915862,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 1334,
-      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
-      "X": -40.805336,
-      "Y": 15.6304493,
-      "Z": -23.5012932,
-      "RX": 1.34099737E-05,
-      "RY": 141.646,
-      "RZ": -1.2988151E-05,
-      "Skin": 10225,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 1335,
-      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
-      "X": -38.38944,
-      "Y": 15.6304493,
-      "Z": -13.34572,
-      "RX": 1.34099737E-05,
-      "RY": 321.646,
-      "RZ": -1.29881519E-05,
-      "Skin": 10225,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 1336,
-      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
-      "X": -44.816925,
-      "Y": 15.6304493,
-      "Z": -18.4316921,
-      "RX": 4.322349E-05,
-      "RY": 321.646057,
-      "RZ": -4.68347434E-06,
-      "Skin": 10225,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
-      "Id": 1337,
-      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
-      "X": -34.3778458,
-      "Y": 15.6304493,
-      "Z": -18.4153214,
-      "RX": 4.322349E-05,
-      "RY": 141.646072,
-      "RZ": -4.683475E-06,
-      "Skin": 10225,
       "Group": 0,
       "Parent": -1,
       "Bone": null,
@@ -28786,24 +28434,6 @@
       "SoftZ": 0.0
     },
     {
-      "Id": 1381,
-      "Prefab": "assets/prefabs/deployable/playerioents/lights/cozypack/fluorescentlights/electric.fluorescentlight.deployed.prefab",
-      "X": -41.9770927,
-      "Y": 9.595812,
-      "Z": -18.0436344,
-      "RX": 90.0,
-      "RY": 263.573364,
-      "RZ": 0.0,
-      "Skin": 0,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0
-    },
-    {
       "Id": 1382,
       "Prefab": "assets/prefabs/deployable/playerioents/lights/cozypack/fluorescentlights/electric.fluorescentlight.deployed.prefab",
       "X": -39.8016624,
@@ -28982,316 +28612,6 @@
       "Corners": null,
       "SoftX": 0.0,
       "SoftZ": 0.0
-    },
-    {
-      "Id": 1393,
-      "Prefab": "assets/prefabs/deployable/locker/locker.deployed.prefab",
-      "X": -33.73704,
-      "Y": 12.7504463,
-      "Z": -13.8400106,
-      "RX": -4.260832E-05,
-      "RY": 231.645981,
-      "RZ": 1.05035388E-05,
-      "Skin": 3835156704,
-      "Group": 2,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0,
-      "Items": [
-        {
-          "N": "jacket",
-          "A": 1,
-          "S": 10008
-        },
-        {
-          "N": "metal.facemask",
-          "A": 1,
-          "P": 1,
-          "S": 3043221764,
-          "C": 320.0,
-          "M": 320.0
-        },
-        {
-          "N": "roadsign.kilt",
-          "A": 1,
-          "P": 2,
-          "S": 2469019097,
-          "C": 150.0,
-          "M": 150.0
-        },
-        {
-          "N": "roadsign.gloves",
-          "A": 1,
-          "P": 3,
-          "S": 3066503009
-        },
-        {
-          "N": "pants",
-          "A": 1,
-          "P": 4,
-          "S": 10021
-        },
-        {
-          "N": "hoodie",
-          "A": 1,
-          "P": 5,
-          "S": 2416648557
-        },
-        {
-          "N": "largemedkit",
-          "A": 1,
-          "P": 10
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 11
-        },
-        {
-          "N": "rifle.l96",
-          "A": 1,
-          "P": 9,
-          "Ammo": 6,
-          "Cap": 3,
-          "S": 3852443929,
-          "C": 60.0,
-          "M": 60.0,
-          "AmmoType": "ammo.rifle",
-          "In": [
-            {
-              "N": "weapon.mod.small.scope",
-              "A": 1
-            },
-            {
-              "N": "weapon.mod.lasersight",
-              "A": 1,
-              "P": 1
-            }
-          ]
-        },
-        {
-          "N": "m16a2",
-          "A": 1,
-          "P": 8,
-          "Ammo": 31,
-          "Cap": 4,
-          "C": 200.0,
-          "M": 200.0,
-          "AmmoType": "ammo.rifle",
-          "In": [
-            {
-              "N": "weapon.mod.holosight",
-              "A": 1
-            },
-            {
-              "N": "weapon.mod.lasersight",
-              "A": 1,
-              "P": 1
-            }
-          ]
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 12
-        },
-        {
-          "N": "grenade.f1",
-          "A": 3,
-          "P": 13,
-          "S": 3420715583
-        },
-        {
-          "N": "roadsign.kilt",
-          "A": 1,
-          "P": 16,
-          "S": 2469019097,
-          "C": 150.0,
-          "M": 150.0
-        },
-        {
-          "N": "roadsign.gloves",
-          "A": 1,
-          "P": 17,
-          "S": 3066503009
-        },
-        {
-          "N": "pants",
-          "A": 1,
-          "P": 18,
-          "S": 10021
-        },
-        {
-          "N": "hoodie",
-          "A": 1,
-          "P": 19,
-          "S": 2416648557
-        },
-        {
-          "N": "jacket",
-          "A": 1,
-          "P": 14,
-          "S": 10008
-        },
-        {
-          "N": "metal.facemask",
-          "A": 1,
-          "P": 15,
-          "S": 3043221764,
-          "C": 320.0,
-          "M": 320.0
-        },
-        {
-          "N": "rifle.ak",
-          "A": 1,
-          "P": 22,
-          "Ammo": 31,
-          "Cap": 4,
-          "S": 3620395822,
-          "C": 150.0,
-          "M": 150.0,
-          "AmmoType": "ammo.rifle",
-          "In": [
-            {
-              "N": "weapon.mod.holosight",
-              "A": 1
-            },
-            {
-              "N": "weapon.mod.lasersight",
-              "A": 1,
-              "P": 1
-            },
-            {
-              "N": "weapon.mod.extendedmags",
-              "A": 1,
-              "P": 2
-            }
-          ]
-        },
-        {
-          "N": "grenade.f1",
-          "A": 3,
-          "P": 27,
-          "S": 3420715583
-        },
-        {
-          "N": "largemedkit",
-          "A": 1,
-          "P": 23
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 26
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 24
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 25
-        },
-        {
-          "N": "roadsign.kilt",
-          "A": 1,
-          "P": 30,
-          "S": 2469019097,
-          "C": 150.0,
-          "M": 150.0
-        },
-        {
-          "N": "roadsign.gloves",
-          "A": 1,
-          "P": 31,
-          "S": 3066503009
-        },
-        {
-          "N": "pants",
-          "A": 1,
-          "P": 32,
-          "S": 10021
-        },
-        {
-          "N": "hoodie",
-          "A": 1,
-          "P": 33,
-          "S": 2416648557
-        },
-        {
-          "N": "jacket",
-          "A": 1,
-          "P": 28,
-          "S": 10008
-        },
-        {
-          "N": "metal.facemask",
-          "A": 1,
-          "P": 29,
-          "S": 3043221764,
-          "C": 320.0,
-          "M": 320.0
-        },
-        {
-          "N": "grenade.f1",
-          "A": 3,
-          "P": 41,
-          "S": 3420715583
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 40
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 39
-        },
-        {
-          "N": "largemedkit",
-          "A": 1,
-          "P": 38
-        },
-        {
-          "N": "syringe.medical",
-          "A": 2,
-          "P": 37
-        },
-        {
-          "N": "lmg.m249",
-          "A": 1,
-          "P": 36,
-          "Ammo": 101,
-          "Cap": 3,
-          "C": 500.0,
-          "M": 500.0,
-          "AmmoType": "ammo.rifle",
-          "In": [
-            {
-              "N": "weapon.mod.holosight",
-              "A": 1
-            },
-            {
-              "N": "weapon.mod.lasersight",
-              "A": 1,
-              "P": 1
-            },
-            {
-              "N": "weapon.mod.muzzleboost",
-              "A": 1,
-              "P": 2,
-              "C": 100.0,
-              "M": 100.0
-            }
-          ]
-        }
-      ]
     },
     {
       "Id": 1395,
@@ -35755,524 +35075,6 @@
       ]
     },
     {
-      "Id": 1418,
-      "Prefab": "assets/prefabs/deployable/large wood storage/skins/component_storage_boxes_dlc/box_ammo/component.box.ammo.large.prefab",
-      "X": -42.80434,
-      "Y": 9.73045,
-      "Z": -18.753458,
-      "RX": -8.12421349E-05,
-      "RY": 174.720932,
-      "RZ": 0.00200253213,
-      "Skin": 0,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0,
-      "Items": [
-        {
-          "N": "ammo.rifle",
-          "A": 128
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 1
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 2
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 3
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 4
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 5
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 6
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 7
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 8
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 9
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 10
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 11
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 12
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 13
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 14
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 15
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 16
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 17
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 18
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 19
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 20
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 21
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 22
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 23
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 24
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 25
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 26
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 27
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 28
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 29
-        },
-        {
-          "N": "ammo.rifle.hv",
-          "A": 128,
-          "P": 30
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 31
-        },
-        {
-          "N": "ammo.rifle.explosive",
-          "A": 128,
-          "P": 32
-        },
-        {
-          "N": "ammo.pistol.hv",
-          "A": 128,
-          "P": 33
-        },
-        {
-          "N": "ammo.pistol.hv",
-          "A": 128,
-          "P": 34
-        },
-        {
-          "N": "ammo.pistol.fire",
-          "A": 128,
-          "P": 35
-        },
-        {
-          "N": "ammo.shotgun",
-          "A": 64,
-          "P": 36
-        },
-        {
-          "N": "ammo.shotgun",
-          "A": 64,
-          "P": 37
-        },
-        {
-          "N": "ammo.shotgun.fire",
-          "A": 64,
-          "P": 38
-        },
-        {
-          "N": "ammo.shotgun.fire",
-          "A": 64,
-          "P": 39
-        },
-        {
-          "N": "ammo.shotgun.slug",
-          "A": 32,
-          "P": 40
-        },
-        {
-          "N": "ammo.shotgun.slug",
-          "A": 32,
-          "P": 41
-        },
-        {
-          "N": "ammo.rocket.hv",
-          "A": 3,
-          "P": 42
-        },
-        {
-          "N": "ammo.rocket.hv",
-          "A": 3,
-          "P": 43
-        },
-        {
-          "N": "ammo.rocket.fire",
-          "A": 3,
-          "P": 44
-        },
-        {
-          "N": "ammo.rocket.fire",
-          "A": 3,
-          "P": 45
-        },
-        {
-          "N": "ammo.grenadelauncher.he",
-          "A": 12,
-          "P": 46
-        },
-        {
-          "N": "ammo.grenadelauncher.he",
-          "A": 12,
-          "P": 47
-        }
-      ]
-    },
-    {
-      "Id": 1419,
-      "Prefab": "assets/prefabs/deployable/large wood storage/skins/component_storage_boxes_dlc/box_ammo/component.box.ammo.large.prefab",
-      "X": -42.9520645,
-      "Y": 9.73045,
-      "Z": -17.5166378,
-      "RX": -6.208908E-05,
-      "RY": 174.274292,
-      "RZ": 0.0020068544,
-      "Skin": 0,
-      "Group": 0,
-      "Parent": -1,
-      "Bone": null,
-      "Top": 0.0,
-      "Corners": null,
-      "SoftX": 0.0,
-      "SoftZ": 0.0,
-      "Items": [
-        {
-          "N": "ammo.rifle",
-          "A": 128
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 1
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 2
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 3
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 4
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 5
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 6
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 7
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 8
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 9
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 10
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 11
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 12
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 13
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 14
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 15
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 16
-        },
-        {
-          "N": "ammo.rifle",
-          "A": 128,
-          "P": 17
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 18
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 19
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 20
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 21
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 22
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 23
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 24
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 25
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 26
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 27
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 28
-        },
-        {
-          "N": "ammo.pistol",
-          "A": 128,
-          "P": 29
-        },
-        {
-          "N": "ammo.rifle.hv",
-          "A": 128,
-          "P": 30
-        },
-        {
-          "N": "ammo.rifle.incendiary",
-          "A": 128,
-          "P": 31
-        },
-        {
-          "N": "ammo.rifle.explosive",
-          "A": 128,
-          "P": 32
-        },
-        {
-          "N": "ammo.pistol.hv",
-          "A": 128,
-          "P": 33
-        },
-        {
-          "N": "ammo.pistol.hv",
-          "A": 128,
-          "P": 34
-        },
-        {
-          "N": "ammo.pistol.fire",
-          "A": 128,
-          "P": 35
-        },
-        {
-          "N": "ammo.shotgun",
-          "A": 64,
-          "P": 36
-        },
-        {
-          "N": "ammo.shotgun",
-          "A": 64,
-          "P": 37
-        },
-        {
-          "N": "ammo.shotgun.fire",
-          "A": 64,
-          "P": 38
-        },
-        {
-          "N": "ammo.shotgun.fire",
-          "A": 64,
-          "P": 39
-        },
-        {
-          "N": "ammo.shotgun.slug",
-          "A": 32,
-          "P": 40
-        },
-        {
-          "N": "ammo.shotgun.slug",
-          "A": 32,
-          "P": 41
-        },
-        {
-          "N": "ammo.rocket.hv",
-          "A": 3,
-          "P": 42
-        },
-        {
-          "N": "ammo.rocket.hv",
-          "A": 3,
-          "P": 43
-        },
-        {
-          "N": "ammo.rocket.fire",
-          "A": 3,
-          "P": 44
-        },
-        {
-          "N": "ammo.rocket.fire",
-          "A": 3,
-          "P": 45
-        },
-        {
-          "N": "ammo.grenadelauncher.he",
-          "A": 12,
-          "P": 46
-        },
-        {
-          "N": "ammo.grenadelauncher.he",
-          "A": 12,
-          "P": 47
-        }
-      ]
-    },
-    {
       "Id": 1420,
       "Prefab": "assets/prefabs/deployable/large wood storage/skins/component_storage_boxes_dlc/box_comps/component.box.comps.large.prefab",
       "X": -38.33893,
@@ -39601,6 +38403,428 @@
       "Corners": null,
       "SoftX": 0.0,
       "SoftZ": 0.0
+    },
+    {
+      "Id": 1434,
+      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
+      "X": -35.23478,
+      "Y": 9.630451,
+      "Z": -18.5410061,
+      "RX": 2.14047832E-05,
+      "RY": 81.64611,
+      "RZ": -1.98666276E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1435,
+      "Prefab": "assets/prefabs/building core/floor.triangle/floor.triangle.prefab",
+      "X": -34.0585022,
+      "Y": 12.6304493,
+      "Z": -17.6102142,
+      "RX": -1.40467264E-05,
+      "RY": 201.646027,
+      "RZ": -3.04656533E-05,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1436,
+      "Prefab": "assets/prefabs/building core/roof/roof.prefab",
+      "X": -35.2073059,
+      "Y": 15.6304493,
+      "Z": -14.9498358,
+      "RX": 2.93638932E-05,
+      "RY": 51.6460838,
+      "RZ": 2.57794659E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1437,
+      "Prefab": "assets/prefabs/building core/roof/roof.prefab",
+      "X": -43.9874649,
+      "Y": 15.6304493,
+      "Z": -21.8971786,
+      "RX": 2.93638968E-05,
+      "RY": 231.646088,
+      "RZ": 2.57794727E-06,
+      "Skin": 10225,
+      "Group": 0,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1438,
+      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
+      "X": -36.04539,
+      "Y": 15.6304474,
+      "Z": -12.5955658,
+      "RX": 3.23864951E-05,
+      "RY": 21.645998,
+      "RZ": -8.795917E-07,
+      "Skin": 10225,
+      "Group": 2,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1439,
+      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
+      "X": -43.14938,
+      "Y": 15.6304474,
+      "Z": -24.25145,
+      "RX": 3.23864951E-05,
+      "RY": 201.646,
+      "RZ": -8.79592562E-07,
+      "Skin": 10225,
+      "Group": 1,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1440,
+      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
+      "X": -33.1090775,
+      "Y": 15.6304474,
+      "Z": -16.306654,
+      "RX": 3.08616036E-05,
+      "RY": 81.64605,
+      "RZ": 1.97904478E-06,
+      "Skin": 10225,
+      "Group": 2,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1441,
+      "Prefab": "assets/prefabs/building core/roof.triangle/roof.triangle.prefab",
+      "X": -46.0856972,
+      "Y": 15.6304474,
+      "Z": -20.5403614,
+      "RX": 3.08616036E-05,
+      "RY": 261.646057,
+      "RZ": 1.9790416E-06,
+      "Skin": 10225,
+      "Group": 1,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1442,
+      "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
+      "X": -33.40085,
+      "Y": 15.6304474,
+      "Z": -13.5202589,
+      "RX": -1.9023315E-05,
+      "RY": 141.646,
+      "RZ": -4.11899273E-05,
+      "Skin": 10225,
+      "Group": 2,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.7841917,
+      "SoftZ": 0.6205185
+    },
+    {
+      "Id": 1443,
+      "Prefab": "assets/prefabs/building core/wall.frame/wall.frame.prefab",
+      "X": -45.7939224,
+      "Y": 15.6304474,
+      "Z": -23.3267555,
+      "RX": -1.90233186E-05,
+      "RY": 321.646,
+      "RZ": -4.11899273E-05,
+      "Skin": 10225,
+      "Group": 1,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.7841917,
+      "SoftZ": -0.620518446
+    },
+    {
+      "Id": 1444,
+      "Prefab": "assets/prefabs/building core/floor/floor.prefab",
+      "X": -34.5771255,
+      "Y": 18.6304455,
+      "Z": -14.4510517,
+      "RX": 4.118993E-05,
+      "RY": 231.645981,
+      "RZ": -1.90233186E-05,
+      "Skin": 10225,
+      "Group": 2,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1445,
+      "Prefab": "assets/prefabs/building core/floor/floor.prefab",
+      "X": -44.6176453,
+      "Y": 18.6304455,
+      "Z": -22.3959637,
+      "RX": 4.118993E-05,
+      "RY": 51.6459961,
+      "RZ": -1.90233168E-05,
+      "Skin": 10225,
+      "Group": 1,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0
+    },
+    {
+      "Id": 1446,
+      "Prefab": "assets/prefabs/npc/sam_site_turret/sam_site_turret_deployed.prefab",
+      "X": -35.1737976,
+      "Y": 18.7304459,
+      "Z": -14.8901176,
+      "RX": 0.0,
+      "RY": 52.0669136,
+      "RZ": 0.0,
+      "Skin": 0,
+      "Group": 2,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0,
+      "Items": [
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 1
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 2
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 3
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 4
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 5
+        }
+      ]
+    },
+    {
+      "Id": 1447,
+      "Prefab": "assets/prefabs/npc/sam_site_turret/sam_site_turret_deployed.prefab",
+      "X": -44.0209732,
+      "Y": 18.7304459,
+      "Z": -21.9568958,
+      "RX": 0.0,
+      "RY": 232.066925,
+      "RZ": 0.0,
+      "Skin": 0,
+      "Group": 1,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.0,
+      "SoftZ": 0.0,
+      "Items": [
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 1
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 2
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 3
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 4
+        },
+        {
+          "N": "ammo.rocket.sam",
+          "A": 1000,
+          "P": 5
+        }
+      ]
+    },
+    {
+      "Id": 1448,
+      "Prefab": "assets/prefabs/building core/wall.low/wall.low.prefab",
+      "X": -33.40085,
+      "Y": 18.6304474,
+      "Z": -13.5202589,
+      "RX": -1.65124457E-05,
+      "RY": 321.646,
+      "RZ": -5.1693456E-05,
+      "Skin": 10225,
+      "Group": 2,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.7841919,
+      "SoftZ": -0.620518565
+    },
+    {
+      "Id": 1449,
+      "Prefab": "assets/prefabs/building core/wall.low/wall.low.prefab",
+      "X": -45.7939224,
+      "Y": 18.6304474,
+      "Z": -23.3267555,
+      "RX": -1.65124457E-05,
+      "RY": 141.646,
+      "RZ": -5.1693467E-05,
+      "Skin": 10225,
+      "Group": 1,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.7841918,
+      "SoftZ": 0.6205184
+    },
+    {
+      "Id": 1450,
+      "Prefab": "assets/prefabs/building core/wall.low/wall.low.prefab",
+      "X": -33.6463356,
+      "Y": 18.6304455,
+      "Z": -15.62733,
+      "RX": 3.74735464E-05,
+      "RY": 51.64601,
+      "RZ": -3.23606764E-05,
+      "Skin": 10225,
+      "Group": 2,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.620518267,
+      "SoftZ": 0.7841919
+    },
+    {
+      "Id": 1451,
+      "Prefab": "assets/prefabs/building core/wall.low/wall.low.prefab",
+      "X": -45.54844,
+      "Y": 18.6304455,
+      "Z": -21.2196846,
+      "RX": 3.74735464E-05,
+      "RY": 231.646011,
+      "RZ": -3.236068E-05,
+      "Skin": 10225,
+      "Group": 1,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.620518148,
+      "SoftZ": -0.7841921
+    },
+    {
+      "Id": 1452,
+      "Prefab": "assets/prefabs/building core/wall.low/wall.low.prefab",
+      "X": -35.50792,
+      "Y": 18.6304455,
+      "Z": -13.2747736,
+      "RX": -3.7770038E-05,
+      "RY": 231.646,
+      "RZ": 8.146319E-06,
+      "Skin": 10225,
+      "Group": 2,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": 0.620518565,
+      "SoftZ": -0.7841916
+    },
+    {
+      "Id": 1453,
+      "Prefab": "assets/prefabs/building core/wall.low/wall.low.prefab",
+      "X": -43.68685,
+      "Y": 18.6304455,
+      "Z": -23.57224,
+      "RX": -3.77700344E-05,
+      "RY": 51.6459923,
+      "RZ": 8.146318E-06,
+      "Skin": 10225,
+      "Group": 1,
+      "Parent": -1,
+      "Bone": null,
+      "Top": 0.0,
+      "Corners": null,
+      "SoftX": -0.620518565,
+      "SoftZ": 0.7841917
     }
   ],
   "Events": [
@@ -42266,48 +41490,6 @@
     },
     {
       "E": 523,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 537,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 538,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 539,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 540,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 541,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 542,
       "T": 0,
       "G": 2,
       "S": 10225,
@@ -46619,13 +45801,6 @@
       "C": 0
     },
     {
-      "E": 1224,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
       "E": 1225,
       "T": 0,
       "G": -1,
@@ -47235,13 +46410,6 @@
       "C": 0
     },
     {
-      "E": 1307,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
       "E": 1308,
       "T": 0,
       "G": 2,
@@ -47414,34 +46582,6 @@
       "T": 0,
       "G": -1,
       "S": 0,
-      "C": 0
-    },
-    {
-      "E": 1334,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 1335,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 1336,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
-      "C": 0
-    },
-    {
-      "E": 1337,
-      "T": 0,
-      "G": 2,
-      "S": 10225,
       "C": 0
     },
     {
@@ -47746,13 +46886,6 @@
       "C": 0
     },
     {
-      "E": 1381,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
       "E": 1382,
       "T": 0,
       "G": -1,
@@ -47817,13 +46950,6 @@
     },
     {
       "E": 1391,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
-      "E": 1393,
       "T": 0,
       "G": -1,
       "S": 0,
@@ -47991,20 +47117,6 @@
       "C": 0
     },
     {
-      "E": 1418,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
-      "E": 1419,
-      "T": 0,
-      "G": -1,
-      "S": 0,
-      "C": 0
-    },
-    {
       "E": 1420,
       "T": 0,
       "G": -1,
@@ -48101,25 +47213,165 @@
       "G": -1,
       "S": 0,
       "C": 0
+    },
+    {
+      "E": 1434,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1435,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1436,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1437,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1438,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1439,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1440,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1441,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1442,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1443,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1444,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1445,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1446,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 1447,
+      "T": 0,
+      "G": -1,
+      "S": 0,
+      "C": 0
+    },
+    {
+      "E": 1448,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1449,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1450,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1451,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1452,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
+    },
+    {
+      "E": 1453,
+      "T": 0,
+      "G": 2,
+      "S": 10225,
+      "C": 0
     }
   ],
   "Phases": [
     {
       "Name": "Quick save",
-      "End": 1214,
-      "Saved": "2026-12-31 13:53",
+      "End": 1218,
+      "Saved": "2026-12-31 14:42",
       "Wires": [],
       "Cost": {
-        "wood": 47833,
-        "metal.refined": 915,
-        "metal.fragments": 63930,
-        "stones": 114732,
+        "wood": 47159,
+        "metal.refined": 1015,
+        "metal.fragments": 63505,
+        "stones": 115782,
         "gears": 78,
         "sheetmetal": 9,
         "targeting.computer": 7,
         "techparts": 25,
-        "cloth": 1295,
-        "sewingkit": 22,
+        "cloth": 1235,
+        "sewingkit": 20,
         "metalblade": 24,
         "rope": 8,
         "lowgradefuel": 550,
@@ -48127,14 +47379,14 @@
         "leather": 320
       },
       "Upkeep": {
-        "stones": 20664,
-        "metal.fragments": 9070,
+        "stones": 20875,
+        "metal.fragments": 9072,
         "wood": 12,
         "metal.refined": 106
       },
       "Tcs": 5,
-      "Blocks": 776,
-      "Deployables": 415
+      "Blocks": 784,
+      "Deployables": 411
     }
   ],
   "Tags": [
@@ -48146,7 +47398,7 @@
   "Author": null,
   "From": null,
   "Loads": 0,
-  "On": "build_schnee",
+  "On": "build_wiese",
   "RX": -45.1604,
   "RY": 0.8641529,
   "RZ": 4.32568359,
