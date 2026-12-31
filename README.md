@@ -291,6 +291,7 @@ Saving by hand:
    "Back to the end of phase N" under the list of phases in the menu drops what was built since then, in the save and in the world (asks first, `/undo` brings it back).
    Every save and autosave also stores what is in boxes, lockers and turrets, so previews and loads show them filled. All
    phases show the latest contents. After filling boxes of a finished base, `/base save` (or `/base register`) stores them.
+   Names of beds, turrets, cameras, shops and phones, and the settings of timers, counters, sensors and RF parts are kept too.
 3. `/base area` saves an existing base that was not recorded: hit two corners with the hammer, set the height in the
    menu, then "Save as phase" (or "Set area only" to set the area without saving). On a base that
    already has an area, `/base area` only says so; saving a phase is always `/base save` or the save button.

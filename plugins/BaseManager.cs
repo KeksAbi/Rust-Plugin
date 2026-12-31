@@ -91,8 +91,9 @@ namespace Oxide.Plugins
             public List<float> Corners;               // foundations: x,z corner pairs in piece space
             public float SoftX, SoftZ;                // walls: soft side direction in the base frame
             [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public List<Stored> Items; // containers: what is in it, null = never recorded
-            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool On;       // switches
-            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public int Num;       // electrical branch: power for the branch
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool On;       // switches, modes, see IsSet
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public int Num;       // number typed into an electric part, see NumberOf
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string Text;         // name of a bed, turret, camera, shop or phone
         }
 
         // one item in a container; short names and no empty fields, a base has hundreds of them
@@ -416,7 +417,7 @@ namespace Oxide.Plugins
                 {
                     Mix(ref h, e.Id); Mix(ref h, e.Prefab); Mix(ref h, e.X); Mix(ref h, e.Y); Mix(ref h, e.Z); Mix(ref h, e.RX); Mix(ref h, e.RY); Mix(ref h, e.RZ);
                     Mix(ref h, (long)e.Skin); Mix(ref h, e.Group); Mix(ref h, e.Parent); Mix(ref h, e.Bone); Mix(ref h, e.Top); Mix(ref h, e.Corners);
-                    Mix(ref h, e.SoftX); Mix(ref h, e.SoftZ); Mix(ref h, e.On ? 1 : 0); Mix(ref h, e.Num); Mix(ref h, e.Items);
+                    Mix(ref h, e.SoftX); Mix(ref h, e.SoftZ); Mix(ref h, e.On ? 1 : 0); Mix(ref h, e.Num); Mix(ref h, e.Text); Mix(ref h, e.Items);
                 }
             Mix(ref h, b.Events?.Count ?? -1);
             if (b.Events != null) foreach (var e in b.Events) { Mix(ref h, e.E); Mix(ref h, e.T); Mix(ref h, e.G); Mix(ref h, (long)e.S); Mix(ref h, e.C); }
@@ -1442,7 +1443,7 @@ namespace Oxide.Plugins
             return ent;
         }
 
-        // what is in the standing containers (and how switches stand) into the save; true = something is new.
+        // what is in the standing containers (and names, switches, numbers) into the save; true = something is new.
         // missing: only what the save has no contents for, a finished base keeps what it was finished with
         private static bool ReadContents(Session s, bool missing = false)
         {
@@ -1453,10 +1454,10 @@ namespace Oxide.Plugins
                 Ent ent;
                 if (!byEnt.TryGetValue(pair.Value, out ent) || missing && ent.Items != null && ent.Items.Count > 0) continue;
                 var e = BaseNetworkable.serverEntities.Find(new NetworkableId(pair.Key)) as BaseEntity;
-                if (e == null || e.IsDestroyed || !(e is ElectricSwitch || e is SmartSwitch || e is ElectricalBranch) && InventoryOf(e) == null) continue;
-                string before = JsonConvert.SerializeObject(ent.Items) + ent.On + ent.Num;
+                if (e == null || e.IsDestroyed || !(e is IOEntity || e is SleepingBag) && InventoryOf(e) == null) continue;
+                string before = JsonConvert.SerializeObject(ent.Items) + ent.On + ent.Num + ent.Text;
                 ReadContent(ent, e);
-                changed |= before != JsonConvert.SerializeObject(ent.Items) + ent.On + ent.Num;
+                changed |= before != JsonConvert.SerializeObject(ent.Items) + ent.On + ent.Num + ent.Text;
             }
             return changed;
         }
@@ -1464,9 +1465,74 @@ namespace Oxide.Plugins
         private static void ReadContent(Ent ent, BaseEntity e)
         {
             ent.Items = ReadAll(e);
-            ent.On = (e is ElectricSwitch || e is SmartSwitch) && e.IsOn();
-            var branch = e as ElectricalBranch;
-            if (branch != null) ent.Num = branch.branchAmount;
+            ent.On = IsSet(e);
+            ent.Num = NumberOf(e);
+            string text = TextOf(e);
+            if (!string.IsNullOrEmpty(text)) ent.Text = text;      // a second copy of a turret has no name while the first one stands: the save keeps it
+        }
+
+        private static bool IsSet(BaseEntity e)
+        {
+            if (e is AutoTurret) return ((AutoTurret)e).PeacekeeperMode();
+            if (e is SamSite) return ((SamSite)e).IsInDefenderMode();
+            if (e is PowerCounter) return e.HasFlag(BaseEntity.Flags.Reserved2);       // shows the power, does not count
+            return (e is ElectricSwitch || e is SmartSwitch) && e.IsOn();
+        }
+
+        // 0 = nothing to set
+        private static int NumberOf(BaseEntity e)
+        {
+            if (e is ElectricalBranch) return ((ElectricalBranch)e).branchAmount;
+            if (e is CustomTimerSwitch) return Mathf.RoundToInt(((CustomTimerSwitch)e).timerLength * 10f);
+            if (e is RFBroadcaster) return ((RFBroadcaster)e).frequency;
+            if (e is RFReceiver) return ((RFReceiver)e).frequency;
+            if (e is SeismicSensor) return ((SeismicSensor)e).range;
+            if (e is PowerCounter) return ((PowerCounter)e).targetCounterNumber + 1000 * ((PowerCounter)e).resetTargetNumber;      // both up to 999
+            if (e is HBHFSensor) return ((HBHFSensor)e).range * 4 + (e.HasFlag(BaseEntity.Flags.Reserved2) ? 1 : 0) + (e.HasFlag(BaseEntity.Flags.Reserved3) ? 2 : 0);
+            return 0;
+        }
+
+        private static string TextOf(BaseEntity e)
+        {
+            if (e is SleepingBag) return ((SleepingBag)e).niceName;
+            if (e is VendingMachine) return ((VendingMachine)e).shopName;
+            if (e is Telephone) return ((Telephone)e).Controller.PhoneName;
+            return (e as IRemoteControllable)?.GetIdentifier();
+        }
+
+        // names, modes and numbers of a part that was just put up; a bed has its name already
+        private static void Restore(Ent ent, BaseEntity e)
+        {
+            if (ent.On)
+            {
+                if (e is ElectricSwitch) ((ElectricSwitch)e).SetSwitch(true);
+                else if (e is SmartSwitch) ((SmartSwitch)e).SetSwitch(true);
+                else if (e is AutoTurret) ((AutoTurret)e).SetPeacekeepermode(true);
+                else if (e is SamSite) { var sam = (SamSite)e; sam.SetFlag(sam.Flag_ManuallySetMode, true); sam.SetFlag(sam.Flag_TargetMode, true); }
+                else if (e is PowerCounter) e.SetFlag(BaseEntity.Flags.Reserved2, true);
+            }
+            if (ent.Num > 0)
+            {
+                if (e is ElectricalBranch) ((ElectricalBranch)e).branchAmount = ent.Num;
+                else if (e is CustomTimerSwitch) ((CustomTimerSwitch)e).timerLength = ent.Num / 10f;
+                else if (e is RFBroadcaster) ((RFBroadcaster)e).SetFrequency(ent.Num);
+                else if (e is RFReceiver) ((RFReceiver)e).SetFrequency(ent.Num);
+                else if (e is SeismicSensor) ((SeismicSensor)e).SetRange(ent.Num);
+                else if (e is PowerCounter) { ((PowerCounter)e).targetCounterNumber = ent.Num % 1000; ((PowerCounter)e).resetTargetNumber = ent.Num / 1000; }
+                else if (e is HBHFSensor)
+                {
+                    e.SetFlag(BaseEntity.Flags.Reserved2, (ent.Num & 1) != 0);
+                    e.SetFlag(BaseEntity.Flags.Reserved3, (ent.Num & 2) != 0);
+                    ((HBHFSensor)e).SetRange(ent.Num / 4);
+                }
+            }
+            if (!string.IsNullOrEmpty(ent.Text))
+            {
+                if (e is VendingMachine) { ((VendingMachine)e).shopName = ent.Text; ((VendingMachine)e).UpdateMapMarker(); }
+                else if (e is Telephone) ((Telephone)e).Controller.UpdatePhoneName(ent.Text);
+                else (e as IRemoteControllable)?.UpdateIdentifier(ent.Text);    // refused by the game while another one has it
+            }
+            if (ent.On || ent.Num > 0 || !string.IsNullOrEmpty(ent.Text)) e.SendNetworkUpdate();
         }
 
         // ---------- tracking: /base start ----------
@@ -4330,7 +4396,11 @@ namespace Oxide.Plugins
             if (e == null) return;
             e.OwnerID = job.Owner;
             var bag = e as SleepingBag;
-            if (bag != null) bag.deployerUserID = job.Owner; // read in Spawn
+            if (bag != null)
+            {
+                bag.deployerUserID = job.Owner;       // read in Spawn
+                if (!string.IsNullOrEmpty(ent.Text)) bag.niceName = ent.Text;
+            }
             var block = e as BuildingBlock;
             if (block == null && ent.Skin != 0) e.skinID = ent.Skin;
             if (parent != null)
@@ -4382,9 +4452,7 @@ namespace Oxide.Plugins
             var crop = e as GrowableEntity;
             if (crop != null && job.Base.CropsGrown) NextTick(() => Ripen(crop));
             Authorise(e, job.Team, job.Code);
-            if (ent.On && e is ElectricSwitch) ((ElectricSwitch)e).SetSwitch(true);
-            else if (ent.On && e is SmartSwitch) ((SmartSwitch)e).SetSwitch(true);
-            if (ent.Num > 0 && e is ElectricalBranch) ((ElectricalBranch)e).branchAmount = ent.Num;
+            Restore(ent, e);
             if (InventoryOf(e) != null)
             {
                 if (ent.Items != null) Fill(e, ent.Items);
@@ -6115,7 +6183,7 @@ namespace Oxide.Plugins
             {
                 string wire;
                 wires.TryGetValue(e.Id, out wire);
-                return e.Prefab + " " + st[e.Id].Grade + " " + st[e.Id].Skin + " " + st[e.Id].Colour + " " + e.Skin + " " + e.On + " " + e.Num + wire + " " + JsonConvert.SerializeObject(e.Items) +
+                return e.Prefab + " " + st[e.Id].Grade + " " + st[e.Id].Skin + " " + st[e.Id].Colour + " " + e.Skin + " " + e.On + " " + e.Num + " " + e.Text + wire + " " + JsonConvert.SerializeObject(e.Items) +
                     string.Join("", children[e.Id].Select(c => "\n" + c.Bone + " " + Mathf.RoundToInt(c.X * 10f) + " " + Mathf.RoundToInt(c.Y * 10f) + " " + Mathf.RoundToInt(c.Z * 10f) + " " + Mathf.RoundToInt(c.RX) + " " + Mathf.RoundToInt(c.RY) + " " + Mathf.RoundToInt(c.RZ) + " " + look(c)).OrderBy(l => l, StringComparer.Ordinal).ToArray());
             };
             var shape = new Shape();
@@ -10721,6 +10789,45 @@ namespace Oxide.Plugins
                     else if (text != pair.Value) problems.Add(when + ": " + pair.Key + " is not the same\n    want " + pair.Value + "\n    have " + text);
                 }
             };
+            var named = new Dictionary<string, Ent>
+            {
+                { "bed", new Ent { Text = "Roof bed" } }, { "sleepingbag", new Ent { Text = "Honeycomb" } }, { "vending.machine", new Ent { Text = "Test shop" } }, { "telephone", new Ent { Text = "Front door" } },
+                { "cctv.camera", new Ent { Text = "CONTENTTESTCAM" } }, { "autoturret", new Ent { Text = "CONTENTTESTGUN", On = true } }, { "samsite", new Ent { On = true } }, { "electric.timer", new Ent { Num = 125 } },
+                { "electric.counter", new Ent { On = true, Num = 7042 } }, { "electric.rf.broadcaster", new Ent { Num = 4321 } }, { "electric.rf.receiver", new Ent { Num = 4321 } },
+                { "electric.seismicsensor", new Ent { Num = 7 } }, { "electric.hbhfsensor", new Ent { Num = 4 * 5 + 2 } }, { "electrical.branch", new Ent { Num = 33 } }, { "electric.switch", new Ent { On = true } },
+            };
+            // names, modes and numbers through file and load, one part of each kind
+            Action settings = () =>
+            {
+                var s = new Session { Base = new BaseSave() };
+                foreach (var pair in named)
+                {
+                    Func<Ent, BaseEntity> put = ent =>
+                    {
+                        var target = new Job { Owner = TestId, Team = new HashSet<ulong> { TestId }, Base = s.Base, O = at + new Vector3(0f, 30f, 0f), ByEnt = new Dictionary<int, Ent> { { ent.Id, ent } }, S = new Session { Base = s.Base } };
+                        Spawn(target, ent, null);
+                        BaseEntity made;
+                        return target.Live.TryGetValue(ent.Id, out made) ? made : null;
+                    };
+                    pair.Value.Prefab = DeployPrefab(pair.Key);
+                    pair.Value.Group = -1;
+                    var e = pair.Value.Prefab == null ? null : put(new Ent { Id = 1, Prefab = pair.Value.Prefab, Group = -1 });
+                    if (e == null) { problems.Add("settings: no " + pair.Key); continue; }
+                    Restore(pair.Value, e);
+                    if (e is SleepingBag) ((SleepingBag)e).niceName = pair.Value.Text;      // as the game does it when he types a name
+                    s.Base.Ents.Clear(); s.Map.Clear();
+                    s.Base.Ents.Add(new Ent { Id = 1, Prefab = pair.Value.Prefab, Group = -1 });
+                    s.Map[e.net.ID.Value] = 1;
+                    check(ReadContents(s) && !ReadContents(s), "settings: a change of " + pair.Key + " alone is not saved, or saved again and again");
+                    e.Kill();
+                    e = put(Clone(s.Base).Ents[0]);
+                    if (e == null) { problems.Add("settings: " + pair.Key + " not loaded"); continue; }
+                    check(IsSet(e) == pair.Value.On && NumberOf(e) == pair.Value.Num && (pair.Value.Text == null || TextOf(e) == pair.Value.Text), "settings: " + pair.Key + " came back as " + IsSet(e) + " " + NumberOf(e) + " " + TextOf(e));
+                    var bag = e as SleepingBag;
+                    if (bag != null) check(SleepingBag.FindForPlayer(TestId, true).Contains(bag), "settings: nobody can respawn at the loaded " + pair.Key);
+                    e.Kill();
+                }
+            };
             Action[] steps =
             {
                 () =>
@@ -10730,6 +10837,7 @@ namespace Oxide.Plugins
                     bot.userID = TestId;
                     bot.UserIDString = TestId.ToString();
                     bot.Spawn();
+                    settings();
                     old = TestBase(bot, at);
                 },
                 () =>
@@ -10778,6 +10886,7 @@ namespace Oxide.Plugins
                 () =>
                 {
                     compare("after the load");
+                    check(job.Live.Values.OfType<SleepingBag>().Any(x => x.niceName == "Second floor" && x.deployerUserID == TestId), "the sleeping bag lost its name or owner in the load");
                     foreach (var e in job.Live.Values)
                     {
                         if (e is BuildingPrivlidge) check(((BuildingPrivlidge)e).authorizedPlayers.SetEquals(new[] { TestId }), "the TC does not know its owner");
@@ -10885,6 +10994,7 @@ namespace Oxide.Plugins
                     check(feet.Count == was.Count && feet.Count > 0 && Mathf.Abs(feet.Average(x => x.y) - (was.Average(x => x.y))) < 0.5f && feet.Average(x => x.x) < -5f, "it stands somewhere else than before");
                     // loading on the island: same place, what stood there is kept
                     check(now.OfType<AutoTurret>().First().inputs[0].connectedTo.Get(true) is ElectricBattery, "the turret put back has no wire");
+                    check(now.OfType<SleepingBag>().Any(x => x.niceName == "Second floor"), "the sleeping bag put back has no name");
                     check(LoadOnPlot(bot, FindBase(bot, AutoName), 1, new object[] { "build_test", middle, 30f, true }), "load refused");
                     check(FindBase(bot, LoadName)?.Phases[0].Blocks == FindBase(bot, AutoName).Phases[0].Blocks, "nothing kept before the load");
                     check(!LoadOnPlot(bot, FindBase(bot, AutoName), 1, new object[] { "godrock_x", middle, 30f, true }) && !LoadOnPlot(bot, FindBase(bot, AutoName), 1, new object[] { "build_test", middle, 30f, false }), "it loads next to a strange rock or for a guest");
@@ -12316,6 +12426,7 @@ namespace Oxide.Plugins
             var turret = place("autoturret", 0f, 3f, 0f);
             add(InventoryOf(turret), "smg.mp5", 1, 0);
             add(InventoryOf(turret), "ammo.pistol", 200, 1);
+            ((SleepingBag)place("sleepingbag", 0f, 0f, 1.5f)).niceName = "Second floor";
             SpawnPart(bot, core + "foundation/foundation.prefab", at + new Vector3(6f, 0f, 0f), Quaternion.identity, stone, ref building);
             var lift = (Elevator)place("elevator", 6f, 0f, 0f);
             lift.OnDeployed(null, null, null);
