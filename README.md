@@ -166,7 +166,9 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
 - Tab "Keybinds": a server hears F (light), X (swap seats), R, E and middle mouse, so these work without F1. One key does one thing; only on a build island or for admins with buffs,
   so the flashlight in fights is untouched. RCON `keys.test`
 - Tab "Modules": build a part on its own (bunker, loot room, external, no TC needed), Create module, left click on it, saved with contents. Place it with the tool in your hand: on a foundation or
-  floor, beside its edge (right click switches) or free on the ground; R turns, E takes another tile. Parts that already stand are shared, foundations without ground become floors, and what would
+  floor, beside its edge (right click switches) or free on the ground; R turns, E takes another tile.
+  Look at the ground in front of a base (from up on it: just that way) and the middle foundation of the module becomes the next tile there. F holds the preview: buttons move it by
+  1, 5, 25 or 100 cm along the foundation and turn it, then Place. Parts that already stand are shared, foundations without ground become floors, and what would
   not hold by the game's own stability is not placed. Publish puts it into the base browser, where everybody can add a copy, or give away its code (kept in `data/BaseManager_Modules.json`). RCON `module.test`
 - Tab "Environment": time and weather only you see, back to the server's own as soon as you leave the build room. RCON `sky.test`
 - Tab "Biomes": all build islands with pictures; a click takes you there. The pictures are drawn once from the map and kept in `data/Lobby_Pictures` (RCON `lobby.pictures` draws them again)
@@ -211,7 +213,9 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
 - Electricity per kind (lamps, turrets, ...), furnaces burn without wood, the gun and ammo for all turrets on the plot at once
 - Build islands (console `lobby.plottest`): each belongs to one player. Nobody else gets in, there is an invisible wall around it; your team may come in if you switch
   "Private plot" off. Leaving saves everything that stands there and empties the island, the next island brings it back (flat islands; what stands
-  on a godrock island comes back only there). `/home` = back to your plot. After an update from an older version whoever built most on an island is its owner
+  on a godrock island comes back only there). `/home` = back to your plot. Up to 3 plots at once: pick another island or `/plots new`, `/plots` lists them, `/home 2` or flying over goes to one,
+  `/plots free 2` saves and gives back one. Each has its own save and its own build settings (grade, skin, symmetry, automatic parts ...); a new one starts with the settings of the
+  last, without symmetry (console `plotsettings.test`). After an update from an older version whoever built most on an island is its owner
 - You may build past the edge of your island: those parts count to it (`/undo`, `/clear`, save, leaving). Only not on somebody else's island and not within 60 m of an arena or
   a running raid. Admins beyond 130 m past the edge build on the map itself. A raid stays limited to the raid plot. Guests of your team can build and `/undo` their own steps, only the owner uses `/clear`, `/raise` and the states of the island
 - Tab "Plot": private plot, stability off (nothing falls), TC range, isolate (you see no other island), hide yours, a copy every 5 minutes, save, load, recenter,

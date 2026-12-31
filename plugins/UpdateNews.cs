@@ -18,11 +18,12 @@ namespace Oxide.Plugins
         private static readonly string[] News =
         {
             "Symmetry: name one bed and the others get the name too, teammates' beds beside them as well, N becomes S on the other side",
-            "Mortar: get on one and you see where the shell lands, /mortar switches it",
+            "Plots: up to 3 at once, each with its own grade, skin and symmetry. /plots shows them, fly over or /home 2",
+            "Modules: look in front of your base and the module joins on there, F locks it so you can nudge it with buttons",
+            "Bases: all saves of one building are one entry with versions, and a load says which part is missing and where",
             "Autofill: boxes you place or spray into an ammo, guns ... box are filled, lockers too; /easybox get ammo fills any box you hit",
             "Phases: start a new base while the old one still stands on your plot, the old one is left out by itself",
             "Bases and modules you save go to GitHub by themselves and come from there every 10 minutes (only who may /ver update, /ver auto switches it)",
-            "/admin only turns noclip, god mode and buffs off, admin commands keep working",
             "Hammer: left click upgrades to your building grade, off in the menu under Building grade"
         };
 
