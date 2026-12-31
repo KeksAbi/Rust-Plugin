@@ -391,7 +391,7 @@ namespace Oxide.Plugins
                 new[] { "/showtc", "building blocked zones; hammer on a cupboard: only its building" },
                 new[] { "/easylocker save | get name", "hotbar and armor as a kit, the hammer fills locker rows with it" },
                 new[] { "/easylocker nextrow 1-3", "the next hit replaces this row" },
-                new[] { "/easybox save | get name", "the hammer saves a box, then fills others with it" },
+                new[] { "/easybox save | get name", "the hammer saves a box, then fills others; ready ones: ammo, guns, comps, meds ..." },
                 new[] { "/easybox fill 1-6 stacks", "full stacks of this hotbar slot into boxes, 1000 = full" },
                 new[] { "/easybox clearbox", "the hammer empties every box it hits" },
             } },

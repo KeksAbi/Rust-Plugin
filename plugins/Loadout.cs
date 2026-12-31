@@ -12,7 +12,7 @@ namespace Oxide.Plugins
     public class Loadout : RustPlugin
     {
         private const string DataFile = "Loadout";
-        [PluginReference] private Plugin AdminChatCommands, Lobby;
+        [PluginReference] private Plugin AdminChatCommands, Lobby, AutoFill;
         private static readonly string[] Reserved = { "save", "load", "loadtoggle", "clear", "delete", "list" };
 
         private class ItemData
@@ -291,6 +291,7 @@ namespace Oxide.Plugins
             {
                 var names = locker ? mine.Lockers.Keys.ToList() : mine.Boxes.Keys.ToList();
                 SendReply(player, "<color=#ffcc00>" + (locker ? "Your locker kits: " : "Your boxes: ") + "</color>" + (names.Count > 0 ? string.Join(", ", names.OrderBy(n => n)) : "(none)") +
+                    (!locker && AutoFill != null ? "\n<color=#ffcc00>Ready to use: </color>" + string.Join(", ", AutoFill.Call("BoxKits") as string[] ?? new string[0]) + "  <color=#aaaaaa>(/autofill changes them)</color>" : "") +
                     "\n" + cmd + " save <name>  " + (locker ? "your hotbar and armor as a kit" : "hammer: hit the box to save") +
                     "\n" + cmd + " get <name>  hammer: hit a " + (locker ? "locker, each hit fills one empty row, or a box" : "box to fill it") + (locker ? "\n" + cmd + " nextrow <1-3>  the next hit replaces this row" : "\n" + cmd + " fill <slot 1-6> <stacks>  hammer: full stacks of the item in this hotbar slot, 1000 = full box\n" + cmd + " clearbox  hammer: empties every box you hit") + "\n" + cmd + " delete <name>");
                 return;
@@ -308,7 +309,7 @@ namespace Oxide.Plugins
                 SendReply(player, "Locker kit \"" + name + "\" saved (" + (set.Belt.Count + set.Wear.Count) + " items). /easylocker get " + name + " gives the hammer.");
                 return;
             }
-            if (!known) { SendReply(player, "<color=#ff5555>Nothing saved as \"" + name + "\".</color> " + cmd + " shows your list."); return; }
+            if (!known && !(sub == "get" && !locker && AutoFill?.Call("HasBoxKit", name) is true)) { SendReply(player, "<color=#ff5555>Nothing saved as \"" + name + "\".</color> " + cmd + " shows your list."); return; }
             if (sub == "get") { GiveTool(player, (locker ? LockerTool : BoxTool) + name, locker ? "Hit a locker: each hit fills one empty row with \"" + name + "\". In a box the kit takes the next free slots." : "Hit a box to put \"" + name + "\" into it."); return; }
             if (locker) mine.Lockers.Remove(name); else mine.Boxes.Remove(name);
             SaveData();
@@ -393,7 +394,7 @@ namespace Oxide.Plugins
             Container3 kit;
             List<ItemData> box;
             if (locker) return mine.Lockers.TryGetValue(name, out kit) ? (hit is Locker ? FillRow(hit.inventory, kit, name, row) : FillBoxKit(hit.inventory, kit, name)) : "<color=#ff5555>You have no locker kit \"" + name + "\".</color>";
-            return mine.Boxes.TryGetValue(name, out box) ? FillBox(hit.inventory, box, name) : "<color=#ff5555>You have no box \"" + name + "\".</color>";
+            return mine.Boxes.TryGetValue(name, out box) ? FillBox(hit.inventory, box, name) : AutoFill?.Call("FillBoxKit", player, hit.inventory, name) as string ?? "<color=#ff5555>You have no box \"" + name + "\".</color>";
         }
 
         // into the first empty row, or into the given one instead of what is there

@@ -433,7 +433,8 @@ populations were sorted into categories. Settings survive restarts (`carbon/data
   On a box the kit goes into the next free slots without gaps, hotbar first, until the box is full.
   `/easylocker nextrow <1-3>`: the next hit replaces this row (what is in it is deleted), then empty rows again; `nextrow off` cancels.
 - `/easybox save <name>` gives a hammer, the box you hit is saved. `/easybox get <name>` gives a hammer that puts the same
-  items into every box you hit; what is in there stays. Both: `delete <name>`, without arguments the list.
+  items into every box you hit; what is in there stays. The boxes of `/autofill` are there from the start (`/easybox get ammo`);
+  a box of your own with the same name comes first, `ammo box` is then the ready one. Both: `delete <name>`, without arguments the list.
 - `/easybox fill <slot 1-6> <stacks>` gives a hammer: each box you hit gets that many full stacks of the item in this hotbar slot, 1000 = until it is full.
 - `/easybox clearbox` gives a hammer that empties every box you hit (the items are deleted; lockers, cupboards and turrets are left alone).
 - With symmetry on (build menu) these hammers also fill the symmetric boxes and lockers. What you change in a box or locker by hand
@@ -447,6 +448,8 @@ filled, once, and only while it is empty: afterwards the content is yours to cha
 back with `/undo` are left alone. With symmetry on, the symmetric copies are filled too.
 
 - **Boxes:** each of the 16 kinds of the Storage Box Pack (components, guns, ammo, ...) is filled with what its name says.
+- **Spray can:** a box sprayed into one of these kinds is filled too, if it is empty or still holds exactly what autofill put in. Anything else in it stays.
+- **As a kit:** `/easybox get <kind>` (`ammo`, `guns`, `comps`, `meds`, ...) or "Get hammer" in the menu gives a hammer that fills any box with these contents.
 - **Low grade box:** place a small wooden box and hit it with a hammer within 5 seconds (low grade, crude oil, cloth, leather, MLRS parts).
 - **Lockers:** after placing one, the chat asks which kit it should get. Write the name of a preset within 5 seconds, for example
   `ak2`; the line is hidden from the others. Any other line is normal chat. A preset is three rows, each a kit of

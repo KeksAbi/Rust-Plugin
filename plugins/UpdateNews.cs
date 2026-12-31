@@ -18,9 +18,8 @@ namespace Oxide.Plugins
         private static readonly string[] News =
         {
             "Symmetry: name one bed and the others get the name too, teammates' beds beside them as well, N becomes S on the other side",
-            "Symmetry: copies follow the rules of the game, one that would stick in another part or stand too close is left out",
             "Mortar: get on one and you see where the shell lands, /mortar switches it",
-            "Autofill: boxes and lockers you place are filled, /autofill",
+            "Autofill: boxes you place or spray into an ammo, guns ... box are filled, lockers too; /easybox get ammo fills any box you hit",
             "Phases: back to the end of the last phase, and for every gone part you choose mistake or wanted",
             "Bases and modules you save go to GitHub by themselves and come from there every 10 minutes (only who may /ver update, /ver auto switches it)",
             "/admin only turns noclip, god mode and buffs off, admin commands keep working",

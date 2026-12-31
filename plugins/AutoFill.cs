@@ -20,7 +20,7 @@ namespace Oxide.Plugins
     [Description("Boxes of the Storage Box Pack are full as you place them, lockers ask for a kit in the chat, /autofill manages it all")]
     public class AutoFill : RustPlugin
     {
-        [PluginReference] private Plugin AdminChatCommands, Lobby, BaseManager;
+        [PluginReference] private Plugin AdminChatCommands, Lobby, BaseManager, Loadout;
 
         private const string DataFile = "AutoFill", LoadoutFile = "Loadout", LowGrade = "lowgrade";
         private const float AnswerTime = 5f, HintEvery = 600f, CopyDelay = 0.1f;      // symmetric copies are there one tick after the original
@@ -388,18 +388,24 @@ namespace Oxide.Plugins
             return item;
         }
 
-        // returns how many stacks are in
-        private static int Fill(BasePlayer player, ItemContainer box, List<Stack> items, int offset = 0)
+        // returns how many stacks are in; anywhere = into the next free slot when its own is taken
+        private static int Fill(BasePlayer player, ItemContainer box, List<Stack> items, int offset = 0, bool anywhere = false)
         {
             int put = 0;
             foreach (var s in items)
             {
-                if (s.P + offset >= box.capacity || box.GetSlot(s.P + offset) != null) continue;
+                int slot = s.P + offset;
+                if (slot >= box.capacity || box.GetSlot(slot) != null)
+                {
+                    if (!anywhere) continue;
+                    for (slot = 0; slot < box.capacity && box.GetSlot(slot) != null;) slot++;
+                    if (slot == box.capacity) break;
+                }
                 var item = Make(player, s);
                 if (item == null) continue;
-                if (item.MoveToContainer(box, s.P + offset, false)) { put++; continue; }
+                if (item.MoveToContainer(box, slot, false)) { put++; continue; }
                 if (!item.IsBackpack()) { item.Remove(); continue; }
-                item.position = s.P + offset;           // the game refuses a filled backpack by its volume
+                item.position = slot;           // the game refuses a filled backpack by its volume
                 item.SetParent(box);
                 put++;
             }
@@ -473,6 +479,58 @@ namespace Oxide.Plugins
             int stacks = 0;
             foreach (var box in boxes) if (Empty(box)) stacks = Mathf.Max(stacks, Fill(player, box.inventory, items));
             if (stacks > 0) Toast(player, kind.Name + " box filled, " + stacks + " stacks" + (boxes.Count > 1 ? ", " + boxes.Count + " boxes" : "") + "  ·  /autofill");
+        }
+
+        // ---------- the spray can makes another box out of one: filled like a placed one ----------
+
+        private void OnEntityReskinned(BaseEntity entity, ulong skin, BasePlayer player)
+        {
+            Kind kind;
+            var box = entity as StorageContainer;
+            if (player == null || box == null || !_kinds.TryGetValue(box.prefabID, out kind) || !On(player.userID, "all") || !On(player.userID, kind.Key) || !MayFill(player)) return;
+            NextTick(() =>
+            {
+                if (player == null || player.IsDestroyed || box == null || box.IsDestroyed || box.inventory == null) return;
+                if (Untouched(player.userID, box))
+                    foreach (var item in box.inventory.itemList.ToList()) { item.RemoveFromContainer(); item.Remove(); }
+                if (Empty(box)) FillBoxes(player, WithTwins(player, box), kind);
+            });
+        }
+
+        // exactly what one of the kinds puts in, so nothing of the player's own is lost when it is replaced
+        private bool Untouched(ulong id, StorageContainer box)
+        {
+            var items = box.inventory.itemList;
+            return items.Count > 0 && Kinds.Any(k =>
+            {
+                var want = BoxItems(id, k);
+                return want.Count == items.Count && want.All(s =>
+                {
+                    var item = box.inventory.GetSlot(s.P);
+                    var def = Def(s.N);
+                    return item != null && def != null && (item.info == def || item.info == def.isRedirectOf) && item.amount == (s.A <= 0 ? Full(item.info) : Mathf.Min(s.A, Full(item.info))) &&
+                        (item.contents?.itemList.Count ?? 0) == (s.In?.Count ?? 0);
+                });
+            });
+        }
+
+        // ---------- the same contents for the hammer of /easybox (Loadout) ----------
+
+        // "ammo", or "ammo box" for who has saved an "ammo" of his own
+        private static Kind KitBy(string name) { string key = Key(name); return Kinds.FirstOrDefault(k => key == k.Key || key == Key(k.Name) || key == Key(k.Name) + "box"); }
+
+        private string[] BoxKits() => Kinds.Select(k => k.Key).ToArray();
+        private bool HasBoxKit(string name) => KitBy(name) != null;
+
+        // null = no such box
+        private string FillBoxKit(BasePlayer player, ItemContainer box, string name)
+        {
+            var kind = KitBy(name);
+            if (kind == null) return null;
+            var items = BoxItems(player.userID, kind);
+            int put = Fill(player, box, items, 0, true);
+            if (put == 0) return "<color=#ff5555>" + (box.itemList.Count >= box.capacity ? "Box is full." : "Nothing could be put in.") + "</color>";
+            return kind.Name + ": " + put + " stacks put in." + (put < items.Count ? " <color=#ff5555>" + (items.Count - put) + " did not fit.</color>" : "");
         }
 
         private void Tell(BasePlayer player, string text) { _told?.Add(text); SendReply(player, text); }
@@ -663,6 +721,14 @@ namespace Oxide.Plugins
         {
             var player = arg.Player();
             if (player == null) return;
+            if (arg.GetString(0) == "hammer")
+            {
+                var kind = KindBy(arg.GetString(1));
+                if (kind == null) return;
+                UiKit.Close(player);         // the hammer is for the world behind the menu
+                Loadout?.Call("CmdEasyBox", player, "easybox", new[] { "get", kind.Name + " box" });
+                return;
+            }
             string said = Act(player, arg.GetString(0), string.Join(" ", Enumerable.Range(1, 8).Select(i => arg.GetString(i)).Where(w => !string.IsNullOrEmpty(w))));
             Draw(player);
             if (said != null) Toast(player, said, "info");
@@ -1131,9 +1197,11 @@ namespace Oxide.Plugins
                 ui.Text(cell, 2, 34, 76, 24, name.Length > 21 ? name.Substring(0, 20) + "…" : name, 9, ui.T.Muted, TextAnchor.MiddleCenter);
             }
 
-            ui.Primary(ui.Root, SideX, 488, 268, 34, kind != null ? "Take over the box I look at" : "Take over row " + (v.Row + 1) + " of the locker I look at", "autofill.ui take", UiKit.Build, null, 13);
-            ui.Secondary(ui.Root, SideX + 278, 488, 140, 34, "Take all out", items.Count > 0 ? "autofill.ui clear" : null);
-            ui.Secondary(ui.Root, SideX + 428, 488, 156, 34, kind != null ? "Standard contents" : "Back to the kit", changed ? "autofill.ui ask reset" : null);
+            float wide = kind != null ? 196 : 268;
+            ui.Primary(ui.Root, SideX, 488, wide, 34, kind != null ? "Take over the box I look at" : "Take over row " + (v.Row + 1) + " of the locker I look at", "autofill.ui take", UiKit.Build, null, kind != null ? 12 : 13);
+            if (kind != null) ui.Secondary(ui.Root, SideX + 206, 488, 108, 34, "Get hammer", "autofill.ui hammer " + kind.Key, null, 12);
+            ui.Secondary(ui.Root, SideX + (kind != null ? 324 : 278), 488, kind != null ? 104 : 140, 34, "Take all out", items.Count > 0 ? "autofill.ui clear" : null, null, 12);
+            ui.Secondary(ui.Root, SideX + (kind != null ? 438 : 428), 488, kind != null ? 146 : 156, 34, kind != null ? "Standard contents" : "Back to the kit", changed ? "autofill.ui ask reset" : null, null, 12);
         }
 
         private void DrawChosen(UiKit.Ui ui, string card, View v, List<Stack> items)
@@ -1257,7 +1325,7 @@ namespace Oxide.Plugins
             Action<object> buffs = on => AdminChatCommands?.Call("SetLobbyBuffs", id, on);
 
             var boxes = new Dictionary<Kind, StorageContainer>();
-            StorageContainer full = null, off = null, legit = null, changed = null, spawnedOnly = null, a = null, b = null, c = null, late = null;
+            StorageContainer full = null, off = null, legit = null, changed = null, spawnedOnly = null, a = null, b = null, c = null, late = null, sprayed = null, again = null, kept = null;
             object symmetry = null;
             bool loaded = false;
             var twinsAt = new List<Vector3>();
@@ -1270,6 +1338,7 @@ namespace Oxide.Plugins
                 _hinted.Remove(id);
                 SaveData();
                 buffs(null);
+                (Loadout?.GetType().GetField("_data", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(Loadout) as IDictionary)?.Remove(id);
                 (AdminChatCommands?.GetType().GetField("_build", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(AdminChatCommands) as IDictionary)?.Remove(id);
                 foreach (var spot in twinsAt) { var near = new List<BaseEntity>(); Vis.Entities(spot, 1f, near); spawned.AddRange(near.Where(e => e.OwnerID == id)); }
                 foreach (var e in spawned.Distinct())
@@ -1464,6 +1533,43 @@ namespace Oxide.Plugins
                 check(_told.Count(t => t.Contains("Tip")) == 2, "the hint does not come back after " + HintEvery + " s");
                 check(count(c) == 0, "a small box is filled without the hammer");
 
+                // the spray can: an empty box is filled, untouched contents are replaced, anything else stays
+                _data.Remove(id);
+                Func<StorageContainer, string, StorageContainer> spray = (box, item) =>
+                {
+                    var now = (StorageContainer)SprayCan.DoRedirectSwap(box, Def(item).GetComponent<ItemModDeployable>().entityPrefab.resourcePath, 0UL);
+                    now.enableSaving = false;
+                    UnityEngine.Object.DestroyImmediate(now.GetComponent<GroundWatch>());       // it hangs in the air, the swap makes the game look for ground
+                    spawned.Add(now);
+                    Interface.CallHook("OnEntityReskinned", now, 0UL, bot);
+                    return now;
+                };
+                sprayed = spray(put("box.wooden.large", next(), false), "component.box.guns.large");
+                again = spray(place("box.wooden.large"), "component.box.meds.large");
+                kept = put("box.wooden.large", next(), false);
+                ItemManager.CreateByName("stones", 5).MoveToContainer(kept.inventory, 7);
+                kept = spray(kept, "component.box.wood.large");
+                timer.Once(0.3f, () => { try { again = spray(again, "component.box.ore.large"); } catch (Exception e) { problems.Add("spray: " + e); } });
+
+                // the hammer of /easybox knows the same boxes, also with something in the way and in a small box
+                if (Loadout == null) check(false, "Loadout is not loaded, /easybox not tested");
+                else
+                {
+                    bot.inventory.Strip();
+                    Loadout.Call("CmdEasyBox", bot, "easybox", new[] { "get", "ammo", "box" });
+                    var tool = bot.inventory.containerBelt.GetSlot(0);
+                    check(tool?.name == "Easy Box: ammo box", "/easybox get ammo box gives " + (tool?.name ?? "nothing"));
+                    if (tool != null) bot.UpdateActiveItem(tool.uid);
+                    var plain = put("box.wooden.large", next(), false);
+                    hit(plain);
+                    same("/easybox ammo", plain, KindBy("ammo").Default);
+                    var small = put("box.wooden", next(), false);
+                    ItemManager.CreateByName("stones", 5).MoveToContainer(small.inventory, 0);
+                    hit(small);
+                    check(count(small) == small.inventory.capacity && small.inventory.GetSlot(0).info.shortname == "stones", "/easybox ammo in a small box: " + count(small) + " stacks");
+                    check(KitBy("medical") == KindBy("meds") && KitBy("Low Grade") == KindBy(LowGrade) && KitBy("nothing") == null, "names of the box kits");
+                }
+
                 // symmetric copies: turned by 180 degrees around a centre
                 symmetry = AdminChatCommands?.Call("StateOf", bot);
                 var type = symmetry?.GetType();
@@ -1483,6 +1589,9 @@ namespace Oxide.Plugins
             });
             then(1f, () =>
             {
+                same("Sprayed guns box", sprayed, KindBy("guns").Default);
+                same("Box sprayed twice", again, KindBy("ore").Default);
+                check(count(kept) == 1, "contents of the player are gone after the spray can");
                 if (twinsAt.Count > 0)
                 {
                     chat("AK");
