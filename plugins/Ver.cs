@@ -161,9 +161,11 @@ namespace Oxide.Plugins
                 say("/ver = compare with GitHub and show the open features, /ver update = bring bases, modules, map data and the plugins of main from there, /ver update <feature> = one feature, /ver push = send your bases and modules and the map data there, /ver update force or /ver push force = also what both sides changed, /ver auto = bases and modules by themselves on or off, /ver back = undo the last update, /ver list, /ver add <name>, /ver remove <name> = who may update");
                 return;
             }
-            if (what != "" && !head) { say("You are not on the list. The owner of the server can add you: /ver add <name>"); return; }
+            // his own bases and modules are everybody's business
+            bool own = what == "push" || what == "update" && (args.Length == 1 || args[1].ToLowerInvariant() == "force");
+            if (what != "" && !head && !(own && !shared)) { say("You are not on the list. The owner of the server can add you: /ver add <name>"); return; }
             if (what == "auto") { say(Sync?.Call("SyncAuto") as string ?? "Sync.cs is missing on this server, /ver update brings it."); return; }
-            if (what == "push" || what == "update" && !shared && (args.Length == 1 || args[1].ToLowerInvariant() == "force")) { Share(what == "push", args.Length > 1 && args[1].ToLowerInvariant() == "force", by, say); return; }
+            if (own && !shared) { Share(what == "push", args.Length > 1 && args[1].ToLowerInvariant() == "force", by, say); return; }
             if (_busy) { say("Already working on it, a moment ..."); return; }
             try
             {
@@ -199,7 +201,7 @@ namespace Oxide.Plugins
             Action<bool> done = ok =>
             {
                 _busy = false;
-                if (push || !ok) return;
+                if (push || !ok || !May(by)) return;      // the plugins only for those on the list
                 _asked = DateTime.UtcNow.AddSeconds(5);     // the same commit again, without asking GitHub again
                 plugins();
             };
@@ -622,6 +624,8 @@ namespace Oxide.Plugins
             if (arg.Connection != null) return;
             const ulong friend = 76561199999999003UL, given = 76561199999999002UL;
             var before = new Dictionary<ulong, string>(_list);
+            var sync = Sync;
+            Sync = null;        // it would really send
             var bad = new List<string>();
             string said = "";
             Action<ulong, string, string> want = (by, words, part) => { said = ""; Run(words.Split(' '), by, t => said += t); if (!said.Contains(part)) bad.Add(words + ": " + said); };
@@ -630,8 +634,9 @@ namespace Oxide.Plugins
                 ServerUsers.Set(given, ServerUsers.UserGroup.Owner, "TestGiven", "giveadmin by TestOwner", -1L);
                 want(friend, "update", "not on the list");
                 want(given, "update", "not on the list");
-                want(friend, "push", "not on the list");
-                want(given, "push force", "not on the list");
+                want(friend, "push", "Sync.cs");
+                want(given, "push force", "Sync.cs");
+                want(friend, "update some-feature", "not on the list");
                 want(friend, "auto", "not on the list");
                 want(friend, "add " + friend, "Only the owner");
                 want(0, "add " + friend, "may use");
@@ -640,7 +645,7 @@ namespace Oxide.Plugins
                 want(0, "remove " + friend, "not update any more");
                 if (May(friend)) bad.Add("friend still may after remove");
             }
-            finally { ServerUsers.Remove(given); _list = before; Interface.Oxide.DataFileSystem.WriteObject("Ver_List", _list); }
+            finally { Sync = sync; ServerUsers.Remove(given); _list = before; Interface.Oxide.DataFileSystem.WriteObject("Ver_List", _list); }
             Play(bad);
             Puts("ver.test: " + (bad.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", bad.ToArray())));
         }

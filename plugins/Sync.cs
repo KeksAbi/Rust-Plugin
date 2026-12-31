@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -30,6 +31,8 @@ namespace Oxide.Plugins
         private class Side
         {
             public ulong Id;
+            public Lazy<string> Folder;         // on GitHub his bases are in bases/<Folder>/; null = right in bases/, only the test
+            public Func<string> Head;           // the newest commit right now
             public bool Personal;               // bases and modules too
             public string Url, Clone, Backup, Data, Map, MapFile;
             public Dictionary<string, string[]> Known = new Dictionary<string, string[]>();    // item -> hash of the content here and git hash on GitHub at the last sync
@@ -62,6 +65,15 @@ namespace Oxide.Plugins
             _on = Interface.Oxide.DataFileSystem.ExistsDatafile("Sync_Auto") ? Interface.Oxide.DataFileSystem.ReadObject<bool>("Sync_Auto") : AutoDefault;
         }
 
+        private void OnServerInitialized() => timer.Once(20f, () => { foreach (var player in BasePlayer.activePlayerList) Look(player.userID, Newest); });
+
+        // his bases from the other servers, a moment after he came in
+        private void OnPlayerConnected(BasePlayer player)
+        {
+            ulong id = player.userID;
+            timer.Once(12f, () => { _seen.Remove(id); if (BasePlayer.FindByID(id) != null) Look(id, Newest); });
+        }
+
         private void Unload()
         {
             _gone = true;
@@ -87,6 +99,7 @@ namespace Oxide.Plugins
                 return true;
             }
             var side = _fake ?? Here(id);
+            if (_fake == null && !Trusted(id)) side.Map = side.MapFile = null;      // everybody has his own bases, the map belongs to the owner
             say(commit == null ? "Comparing with GitHub and sending ..." : "Comparing bases, modules and map data ...");
             Start(side, commit, force, say, done);
             return true;
@@ -99,7 +112,7 @@ namespace Oxide.Plugins
             _busy = true;
             _quiet = done == null;
             _done = done;
-            ServerMgr.Instance.StartCoroutine(Wait(Task.Run(() => commit == null ? Push(side, local, force) : Load(side, local, commit, force)), side, local, commit, force, say));
+            ServerMgr.Instance.StartCoroutine(Wait(Task.Run(() => commit == null ? Push(side, local, force) : Load(side, local, side.Head?.Invoke() ?? commit, force)), side, local, commit, force, say));
         }
 
         private IEnumerator Wait(Task<Plan> task, Side side, Dictionary<string, byte[]> local, string commit, bool force, Action<string> say)
@@ -115,12 +128,13 @@ namespace Oxide.Plugins
                 string text = quiet ? News(plan, push, side) : Words(plan, push, side);
                 if (text != "") say(text);
                 if (quiet && !push && !plan.Again) _seen[side.Id] = commit;
+                if (quiet && !push && plan.Other.Any(IsOwn)) Changed(side.Id);       // never sent or changed only here
             }
             catch (Problem e) { wrong = "<color=#ff5040>" + e.Message + "</color>"; }
             catch (Exception e) { PrintWarning("sync: " + e); wrong = "Bases, modules and map data: that did not work, see the log of the server."; }
             // by itself: the same trouble is told once; looking for news comes again in 10 minutes and says nothing
             string told;
-            if (wrong != null && (!quiet || push && !(_failed.TryGetValue(side.Id, out told) && told == wrong))) say(wrong);
+            if (wrong != null && (!quiet || push && (_fake != null || Trusted(side.Id)) && !(_failed.TryGetValue(side.Id, out told) && told == wrong))) say(wrong);
             if (push) _failed[side.Id] = wrong;
             if (side != _fake) Interface.Oxide.DataFileSystem.WriteObject("Sync_State", side.Known);
             _busy = false;
@@ -129,14 +143,30 @@ namespace Oxide.Plugins
                 var done = _done;
                 _done = null;
                 done(true);         // also when this here failed: the plugins must come all the same
+                if (!push && _fake == null) foreach (var player in BasePlayer.activePlayerList) if (player.userID != side.Id) _look.Enqueue(new KeyValuePair<ulong, string>(player.userID, commit));
             }
             var next = _next;
             _next = null;
             next?.Invoke();
+            NextLook();
+        }
+
+        // ---- by itself: only bases and modules, of every player ----
+
+        private const string Newest = "newest";
+
+        private void Look(ulong id, string commit)
+        {
+            _look.Enqueue(new KeyValuePair<ulong, string>(id, commit));
+            NextLook();
+        }
+
+        private void NextLook()
+        {
             while (!_busy && _look.Count > 0) { var look = _look.Dequeue(); Auto(look.Key, look.Value); }
         }
 
-        // ---- by itself: only bases and modules, only of players who may /ver update ----
+        private bool Trusted(ulong id) => true.Equals(Ver?.Call("SyncMay", id));
 
         private const bool AutoDefault = true;
         private bool _on, _quiet;               // the switch; the running one was started by itself
@@ -155,7 +185,7 @@ namespace Oxide.Plugins
         {
             _on = !_on;
             Interface.Oxide.DataFileSystem.WriteObject("Sync_Auto", _on);
-            return _on ? "Automatic sync is on: your bases and modules go to GitHub when you save them, new ones from there come every 10 minutes." : "Automatic sync is off. /ver push and /ver update still work.";
+            return _on ? "Automatic sync is on: the bases and modules of every player go to GitHub when he saves them, new ones from there come when he joins and every 10 minutes." : "Automatic sync is off. /ver push and /ver update still work.";
         }
 
         // from BaseManager: he saved something
@@ -179,7 +209,7 @@ namespace Oxide.Plugins
             if (!_on || !IsHash(commit)) return;
             _look.Clear();
             foreach (var player in BasePlayer.activePlayerList) _look.Enqueue(new KeyValuePair<ulong, string>(player.userID, commit));
-            while (!_busy && _look.Count > 0) { var look = _look.Dequeue(); Auto(look.Key, look.Value); }
+            NextLook();
         }
 
         // commit null = to GitHub
@@ -187,7 +217,6 @@ namespace Oxide.Plugins
         {
             string seen;
             if (!_on || _busy || id == 0 || commit != null && _seen.TryGetValue(id, out seen) && seen == commit) return;
-            if (_fake == null && !true.Equals(Ver?.Call("SyncMay", id))) return;
             var side = _fake ?? Here(id);
             if (!side.Personal) return;
             side.Map = side.MapFile = null;
@@ -228,6 +257,14 @@ namespace Oxide.Plugins
                 Map = IsName(name) ? name : null, MapFile = IsName(name) && map.IsFile ? map.LocalPath : null,
                 Known = (Interface.Oxide.DataFileSystem.ExistsDatafile("Sync_State") ? Interface.Oxide.DataFileSystem.ReadObject<Dictionary<string, string[]>>("Sync_State") : null) ?? new Dictionary<string, string[]>(),
             };
+            side.Folder = _folders.GetOrAdd(id, x => new Lazy<string>(() => FolderOf(x)));
+            side.Head = () =>
+            {
+                // the page git itself asks: not one of the 60 questions an hour
+                var head = Regex.Match(Encoding.UTF8.GetString(Download("https://github.com/" + Repo + ".git/info/refs?service=git-upload-pack")), "([0-9a-f]{40}) " + Main + "\n");
+                if (!head.Success) throw new Problem("GitHub does not answer. No base, module or map data was changed.");
+                return head.Groups[1].Value;
+            };
             side.Tree = commit =>
             {
                 var last = _tree;
@@ -238,7 +275,7 @@ namespace Oxide.Plugins
                 if (IsHash(commit)) _tree = new KeyValuePair<string, Dictionary<string, string>>(commit, files);
                 return files;
             };
-            side.Fetch = (commit, path) => Download("https://raw.githubusercontent.com/" + Repo + "/" + commit + "/" + path);
+            side.Fetch = (commit, path) => Download("https://raw.githubusercontent.com/" + Repo + "/" + commit + "/" + Far(side, path));
             if (!side.Personal) return side;
             var own = BaseManager.Call("SyncExport", player) as Dictionary<string, string>;
             if (own == null) { side.Personal = false; return side; }        // an older BaseManager
@@ -258,6 +295,36 @@ namespace Oxide.Plugins
         private static bool IsHash(string hash) => Regex.IsMatch(hash ?? "", @"^[0-9a-f]{40}\z");
         // autosave...: what stands on an island right now, every server has its own
         private static bool IsOwn(string path) => Regex.IsMatch(path, @"^(bases/(?!autosave[.-])|modules/)[A-Za-z0-9_-]+\.json\z");
+
+        // Every player has a folder of his own on GitHub, two may both have a "build1". The repository is public, so its name is no SteamID64
+        // and slow to compute: trying all SteamIDs takes years.
+        private static readonly ConcurrentDictionary<ulong, Lazy<string>> _folders = new ConcurrentDictionary<ulong, Lazy<string>>();
+
+        private static string FolderOf(ulong id)
+        {
+            using (var slow = new Rfc2898DeriveBytes(id.ToString(), Encoding.ASCII.GetBytes(Repo), 100000))
+                return BitConverter.ToString(slow.GetBytes(10)).Replace("-", "").ToLowerInvariant();
+        }
+
+        // bases/x.json here is bases/<folder>/x.json there
+        private static string Far(Side side, string path) => side.Folder != null && IsOwn(path) ? path.Insert(path.IndexOf('/') + 1, side.Folder.Value + "/") : path;
+
+        // GitHub as this player sees it: his folder as if it was all there is
+        private static Dictionary<string, string> Near(Side side, Dictionary<string, string> tree)
+        {
+            if (side.Folder == null) return tree;
+            var near = new Dictionary<string, string>();
+            string mine = "/" + side.Folder.Value + "/";
+            foreach (var f in tree)
+            {
+                string path = f.Key.Replace(mine, "/");
+                if (path != f.Key ? IsOwn(path) : !IsOwn(path)) near[path] = f.Value;
+            }
+            return near;
+        }
+
+        private const int MaxItems = 100, MaxSize = 5000000;        // of one player: anybody who joins can send
+
         private static string DataPath(Side side, string file) => "server-data/" + (side.Map == "lobby_v3" ? "" : side.Map + "/") + file;
         private static string MapPath(Side side) => side.MapFile == null ? null : "maps/" + side.Map + ".map";
         private static bool IsMine(Side side, string path) => side.Personal && IsOwn(path) || side.Map != null && (path == MapPath(side) || DataFiles.Any(f => path == DataPath(side, f)));
@@ -345,6 +412,12 @@ namespace Oxide.Plugins
                 try { if (data != null) here = Content(path, data); }
                 catch (JsonException) { plan.Notes.Add(path + " cannot be read here"); continue; }
 
+                if (push && data != null && IsOwn(path))
+                {
+                    if (data.Length > MaxSize) { plan.Notes.Add(path + " is too big for GitHub"); continue; }
+                    if (there == null && tree.Keys.Count(IsOwn) + plan.Send.Keys.Count(p => IsOwn(p) && !tree.ContainsKey(p)) >= MaxItems) { plan.Notes.Add(path + " was not sent, " + MaxItems + " on GitHub are the most"); continue; }
+                }
+
                 string what = data != null && Hash(data) == there ? "same" : Decide(here, there, known);
                 if (what == "compare")
                 {
@@ -370,7 +443,7 @@ namespace Oxide.Plugins
         // in the background; the map file is swapped here too
         private static Plan Load(Side side, Dictionary<string, byte[]> local, string commit, bool force)
         {
-            var tree = side.Tree(commit);
+            var tree = Near(side, side.Tree(commit));
             var age = side.MapFile == null ? default(DateTime) : File.GetLastWriteTimeUtc(side.MapFile);
             var plan = Compare(side, local, tree, path =>
             {
@@ -475,6 +548,7 @@ namespace Oxide.Plugins
                 var tree = new Dictionary<string, string>();
                 foreach (var line in Text(side, "ls-tree -r -z " + head).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries))
                     tree[line.Substring(line.IndexOf('\t') + 1)] = line.Split('\t')[0].Split(' ')[2];
+                tree = Near(side, tree);
                 var plan = Compare(side, local, tree, path => Git(side, "cat-file blob " + Checked(tree[path])), true, force);
                 if (plan.Send.Count == 0) return plan;
 
@@ -482,7 +556,7 @@ namespace Oxide.Plugins
                 Git(side, "read-tree " + head);
                 var sent = new Dictionary<string, string>();
                 foreach (var item in plan.Send) sent[item.Key] = Checked(Encoding.ASCII.GetString(Git(side, "hash-object -w --stdin", item.Value)).Trim());
-                Git(side, "update-index --add --index-info", Encoding.ASCII.GetBytes(string.Concat(sent.Select(s => "100644 " + s.Value + "\t" + s.Key + "\n"))));
+                Git(side, "update-index --add --index-info", Encoding.ASCII.GetBytes(string.Concat(sent.Select(s => "100644 " + s.Value + "\t" + Far(side, s.Key) + "\n"))));
                 // --missing-ok: else git loads the contents of all files, both maps too
                 string commit = Line(side, "commit-tree " + Line(side, "write-tree --missing-ok") + " -p " + head + " -m \"Shared from a server with /ver push\"");
                 side.Race?.Invoke();
@@ -591,7 +665,7 @@ namespace Oxide.Plugins
 
         private static string Words(Plan plan, bool push, Side side)
         {
-            string text = plan.Done.Count > 0 ? "<color=#40ff40>" + (push ? "On GitHub now" : "Taken from GitHub") + "</color>: " + Names(plan.Done) + (push ? ". The others get it with /ver update." : "")
+            string text = plan.Done.Count > 0 ? "<color=#40ff40>" + (push ? "On GitHub now" : "Taken from GitHub") + "</color>: " + Names(plan.Done) + (push ? ". It comes to you on every server." : "")
                 : plan.Clash.Count + plan.Notes.Count > 0 ? (push ? "Nothing was sent." : "Nothing was taken.") : push ? "Nothing new to send." : "Bases, modules and map data are up to date.";
             if (plan.Clash.Count > 0) text += "\n<color=#ffb040>Different here and on GitHub, left alone</color>: " + Names(plan.Clash) + "\n/ver push force = yours to GitHub, /ver update force = the ones from GitHub to you";
             if (plan.Other.Count > 0) text += "\n" + (push ? "Newer on GitHub, /ver update brings: " : "Changed only here, /ver push sends: ") + Names(plan.Other);
@@ -629,6 +703,7 @@ namespace Oxide.Plugins
             Dictionary<string, string> mine = new Dictionary<string, string>(), his = new Dictionary<string, string>();
             const string fort = "bases/fort.json";
             bool on = _on;
+            _look.Clear();
             Side hub = null, a = null, b = null;
             var setup = Task.Run(() => { hub = TestHub(root, out other); a = TestSide(hub, root, "a", 1, mine); b = TestSide(hub, root, "b", 2, his); });
             while (!setup.IsCompleted) yield return null;
@@ -733,7 +808,7 @@ namespace Oxide.Plugins
             side.Export = () => new Dictionary<string, string>(bases);
             side.Import = (path, json, replace) => { if (bases.ContainsKey(path) && !replace) return "is different here"; bases[path] = json.Replace("}", ",\"New\":0}"); return null; };
             side.Tree = commit => Text(hub, "ls-tree -r -z " + commit).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).ToDictionary(l => l.Split('\t')[1], l => l.Split('\t')[0].Split(' ')[2]);
-            side.Fetch = (commit, path) => Git(hub, "cat-file blob " + commit + ":" + path);
+            side.Fetch = (commit, path) => Git(hub, "cat-file blob " + commit + ":" + Far(side, path));
             return side;
         }
 
@@ -837,13 +912,34 @@ namespace Oxide.Plugins
                 File.WriteAllText(Path.Combine(a.Data, DataFiles[0]), "{\"Are");
                 check(push(a, false).Notes.Any(n => n.Contains("cannot be read")) && onHub(arenas) == "{\"Arenas\":[2]}" && onHub(map) != null, "broken map data sent");
 
+                // two players, both have a base of this name: each has his own folder, and gets only that one on another server
+                a.Folder = new Lazy<string>(() => "aaaa");
+                b.Folder = new Lazy<string>(() => "bbbb");
+                foreach (var side in new[] { a, b }) { side.Known.Clear(); File.Delete(Path.Combine(side.Data, DataFiles[0])); }
+                mine.Clear();
+                his.Clear();
+                mine[fort] = "{\"V\":20}";
+                his[fort] = "{\"V\":21}";
+                his[gate] = "{\"V\":22}";
+                string flat = onHub(fort);
+                check(push(a, false).Done.Single() == fort && push(b, false).Done.Count == 2 && onHub("bases/aaaa/fort.json") == mine[fort] && onHub("bases/bbbb/fort.json") == his[fort] && onHub("modules/bbbb/gate.json") != null && onHub(fort) == flat, "own folders");
+                mine.Clear();
+                a.Known.Clear();
+                a.Folder = b.Folder;
+                p = update(a, false);
+                check(mine.Count == 2 && mine[fort].StartsWith("{\"V\":21"), "his bases on another server: " + Words(p, false, a));
+                his["bases/big.json"] = "{\"V\":\"" + new string('x', MaxSize) + "\"}";
+                check(push(b, false).Notes.Single().Contains("too big") && FolderOf(1) == "5c6427d98b5554be3295", "limits");
+
                 string log = Text(hub, "log --format=%an%ae%cn%ce%s%b " + Main);
                 check(log.Split('\n').Distinct().Count() == 3 && log.Contains("Rust serverserver@localhost"), "the commits tell something: " + log);
 
                 if (real != null)
                 {
+                    real.Folder = null;
                     var tree = real.Tree("main");
                     foreach (var path in new[] { "bases/build4.json", "maps/lobby_v3.map" }) check(Hash(real.Fetch("main", path)) == tree[path], "real download of " + path);
+                    check(IsHash(real.Head()), "the newest commit");
                 }
             }
             finally { Wipe(root); }
