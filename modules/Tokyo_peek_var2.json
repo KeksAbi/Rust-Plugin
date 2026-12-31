@@ -1,6 +1,6 @@
 {
   "Code": null,
-  "Kind": "other",
+  "Kind": "external",
   "Save": {
     "Name": "Tokyo_peek_var2",
     "Desc": "",
@@ -666,7 +666,9 @@
         "Deployables": 6
       }
     ],
-    "Tags": [],
+    "Tags": [
+      "external"
+    ],
     "Public": false,
     "Author": null,
     "From": null,
