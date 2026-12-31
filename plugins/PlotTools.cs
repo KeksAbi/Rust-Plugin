@@ -22,7 +22,8 @@ namespace Oxide.Plugins
 
         // ---------- what is remembered ----------
 
-        private class Opt { public bool Twig, Upkeep, Items, Explosives, NoAutoSave, Hidden, Floating; public List<string> Follow; }      // for the next island: the last three. Follow = the saves to look for there, null = "autosave"
+        private class Opt { public bool Twig, Upkeep, Items, Explosives, NoAutoSave, Hidden, Floating; public List<string> Follow; public HashSet<string> Extra = new HashSet<string>(), Parked = new HashSet<string>(); public string Last; }     // Extra = flat islands he has beside his first one, each with a save of its own; Parked = those saved when he left; Last = where "autosave" stood
+             // for the next island: the last three. Follow = the saves to look for there, null = "autosave"
 
         private class Data
         {
@@ -215,20 +216,25 @@ namespace Oxide.Plugins
         // ---------- called by Lobby: an island changes hands ----------
 
         // what is built on flat islands moves along to the next one; a godrock base fits only around its own rock, and an old base must not replace the save of another
-        private static string SlotOf(string key, bool found) => key.StartsWith("build_") && !found ? AutoName : AutoName + "-" + key;
+        private static string SlotOf(Opt o, string key, bool found) => key.StartsWith("build_") && !found && !o.Extra.Contains(key) ? AutoName : AutoName + "-" + key;
+
+        // Lobby: islands to which a build of his comes back when he picks them
+        private string[] ParkedOn(BasePlayer p) => OptOf(p).Parked.ToArray();
 
         private const string AutoName = "autosave";
 
         // saved and empty: true. false = it could not be saved, so everything stays. been = he was there since it was found
         private bool PlotLeft(BasePlayer p, string key, Vector3 center, float half, bool found, bool been)
         {
-            string slot = SlotOf(key, found);
+            var o = OptOf(p);
+            string slot = SlotOf(o, key, found);
             object saved = Store(p, slot, center, half);
             if (!(saved is int) || (int)saved < 0) return false;
             BaseManager.Call("PlotClear", p, center, half);
-            var o = OptOf(p);
-            if (key.StartsWith("build_"))
+            if (o.Extra.Remove(key)) { if ((int)saved > 0 || (int)saved == 2) o.Parked.Add(key); }
+            else if (key.StartsWith("build_"))
             {
+                if (!found) o.Last = key;
                 bool keep = Coming(p, o, (int)saved);
                 if (!found) { if (!keep) o.Follow = null; }
                 else if (been && !keep) o.Follow = new List<string> { slot };
@@ -259,27 +265,39 @@ namespace Oxide.Plugins
         private object Store(BasePlayer p, string slot, Vector3 center, float half)
         {
             var o = OptOf(p);
-            object old = slot == AutoName && o.Follow != null && !o.Follow.Contains(AutoName) && !Is(p, slot, "Empty") ? BaseManager?.Call("FindBase", p, slot) : null;
-            if (old != null)
-            {
-                string name = BaseManager.Call("FreeName", p, "earlier-build") as string;
-                BaseManager.Call("Rename", p, old, name);
-                if (BaseManager.Call("FindBase", p, slot) != null) return -1;
-                if (p.IsConnected) p.ChatMessage("Your earlier build is kept as \"" + name + "\" in your bases.");
-            }
-            return BaseManager?.Call("PlotStore", p, slot, center, half);
+            bool other = slot == AutoName && o.Follow != null && !o.Follow.Contains(AutoName);
+            return other && !KeepEarlier(p, slot) ? -1 : BaseManager?.Call("PlotStore", p, slot, center, half);
+        }
+
+        // the build in this save is on no island and another one is about to use the name. false = it could not get out of the way
+        private bool KeepEarlier(BasePlayer p, string slot)
+        {
+            object old = Is(p, slot, "Empty") ? null : BaseManager?.Call("FindBase", p, slot);
+            if (old == null) return true;
+            string name = BaseManager.Call("FreeName", p, "earlier-build") as string;
+            BaseManager.Call("Rename", p, old, name);
+            if (BaseManager.Call("FindBase", p, slot) != null) return false;
+            if (p.IsConnected) p.ChatMessage("Your earlier build is kept as \"" + name + "\" in your bases.");
+            return true;
         }
 
         // true = the island is his, and his last build is on its way if there is one
-        private bool PlotTaken(BasePlayer p, string key, Vector3 center, float half)
+        private bool PlotTaken(BasePlayer p, string key, Vector3 center, float half, List<string> held)
         {
             if (BaseManager == null) return false;
             var o = OptOf(p);
+            bool flat = key.StartsWith("build_"), parked = flat && o.Parked.Remove(key), extra = parked || flat && held.Any(k => k.StartsWith("build_") && !o.Extra.Contains(k));      // his "autosave" stands on another one
+            if (extra && !parked && !KeepEarlier(p, AutoName + "-" + key)) return false;
+            if (extra) o.Extra.Add(key); else o.Extra.Remove(key);
+            if (held.Count > 0) { o.Floating = held.Any(_data.Floating.ContainsKey); o.Hidden = held.Any(_data.Hidden.ContainsKey); }
+            // build settings that were made for another base on this island
+            if (!parked && (extra || flat && o.Last != key)) AdminChatCommands?.Call("ForgetPlot", (ulong)p.userID, key);
             if (o.Floating) _data.Floating[key] = p.userID; else _data.Floating.Remove(key);
             if (o.Hidden || _data.Hidden.ContainsKey(key)) Change(() => { if (o.Hidden) _data.Hidden[key] = p.userID; else _data.Hidden.Remove(key); });
             Listen();
             SaveData();
-            foreach (var slot in key.StartsWith("build_") && o.Follow != null ? o.Follow.ToList() : new List<string> { SlotOf(key, false) })
+            if (extra && !parked) return true;        // a new one, empty
+            foreach (var slot in flat && !extra && o.Follow != null ? o.Follow.ToList() : new List<string> { SlotOf(o, key, false) })
                 if (BaseManager?.Call("PlotRestore", p, slot, center, half) is true || Waits(p, slot)) break;       // false and waiting: he has chosen another base in the menu
             return true;
         }
@@ -751,11 +769,11 @@ namespace Oxide.Plugins
             l.NextSave = Time.realtimeSinceStartup + SaveEvery;
             int hash = CountOf(plot.Key).Hash;
             if (hash == l.SavedHash) return;
-            object done = Store(player, SlotOf(plot.Key, plot.Found), plot.Center, plot.Half);
+            var o = OptOf(player);
+            object done = Store(player, SlotOf(o, plot.Key, plot.Found), plot.Center, plot.Half);
             if (!(done is int) || (int)done < 0) return;
             l.SavedHash = hash;
-            var o = OptOf(player);
-            if (plot.Found || o.Follow == null || !plot.Key.StartsWith("build_") || Coming(player, o, (int)done)) return;
+            if (plot.Found || o.Extra.Contains(plot.Key) || o.Follow == null || !plot.Key.StartsWith("build_") || Coming(player, o, (int)done)) return;
             o.Follow = null;            // from now on "autosave" is what follows him
             SaveData();
         }

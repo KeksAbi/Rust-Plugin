@@ -1127,7 +1127,9 @@ namespace Oxide.Plugins
             if (room.Players.Count > 0 && !MayEnter(player, PlotOf(room))) { Refuse(player, OwnerOnly); return false; }
             var wanted = arenaKey != null ? _arenas.FirstOrDefault(a => a.Key == arenaKey) : null;
             if (room.Players.Count == 0 && (modeKey ?? room.ModeKey) == "build" && !(wanted != null && wanted.Lazy) && !CanStore(player)) return false;
-            if (current != null) LeaveRoom(player, false);
+            bool builds = (room.Players.Count == 0 ? modeKey ?? room.ModeKey : room.ModeKey) == "build";
+            if (builds && room.Players.Count == 0 && wanted != null && TooMany(player, wanted)) return false;
+            if (current != null) LeaveRoom(player, false, false, builds);       // from island to island: what he has stays his
 
             if (room.Players.Count == 0)
             {
@@ -1139,8 +1141,9 @@ namespace Oxide.Plugins
                 if (mode.Key == "build" || mode.Key == "raid") AdoptPlots();
                 var arena = wanted != null && Fits(mode, wanted) && ClaimOf(wanted) == null && MayTake(wanted, mode.Key == "build" ? player.userID : 0ul) ? wanted : FirstFree(mode, room);
                 if (arena == null) Refuse(player, "No matching arena is free right now.");
-                if (arena == null || mode.Key == "build" && !arena.Lazy && !GiveBack(player, arena.Key))
+                if (arena == null || mode.Key == "build" && !arena.Lazy && !GiveBack(player, arena.Key, true))
                 {
+                    if (builds && arena == null) GiveBack(player, null);
                     if (current != null) ToLobby(player);
                     return false;
                 }
@@ -1179,8 +1182,8 @@ namespace Oxide.Plugins
             return true;
         }
 
-        // kept: his bag and recording are saved already
-        private void LeaveRoom(BasePlayer player, bool toLobby, bool kept = false)
+        // kept: his bag and recording are saved already. stays = he goes on building on another island, so his plots stay as they are
+        private void LeaveRoom(BasePlayer player, bool toLobby, bool kept = false, bool stays = false)
         {
             Room room;
             if (!_roomOf.TryGetValue(player.userID, out room)) return;
@@ -1189,13 +1192,14 @@ namespace Oxide.Plugins
             {
                 var guests = room.Players.Where(x => x != player.userID).Select(Find).Where(x => x != null).ToList();
                 foreach (var guest in guests) KeepIsland(guest);
-                GiveBack(player, null);         // the guests are still in: what they built beyond the edge goes with it
+                if (!stays) GiveBack(player, null);         // the guests are still in: what they built beyond the edge goes with it
                 foreach (var guest in guests)
                 {
                     LeaveRoom(guest, true, true);
                     Refuse(guest, "The owner has left this plot.");
                 }
             }
+            else if (room.ModeKey == "build" && !stays && !_unloading) GiveBack(player, null);      // from a cave or a teammate's plot
             _roomOf.Remove(player.userID);
             room.Players.Remove(player.userID);
             Fly(player, false);
@@ -1366,7 +1370,11 @@ namespace Oxide.Plugins
             Heal(player);
             if (room.Mode.Pvp) GiveKit(player, room);
             else if (Builds(room)) GiveBuild(player, room);
-            if (room.ModeKey == "build") BaseManager?.Call("BuildEntered", player);
+            if (room.ModeKey == "build")
+            {
+                AdminChatCommands?.Call("PlotEntered", player, room.ArenaKey);       // every plot has build settings of its own
+                BaseManager?.Call("BuildEntered", player);
+            }
         }
 
         // build rooms: what they carried there last time, the first time a building plan and a hammer
@@ -2340,35 +2348,108 @@ namespace Oxide.Plugins
 
         // Saves and empties the islands of this player, except this one. null = all but the old bases he has not been to, they stay until he takes a new
         // island. false = one could not be saved: it stays his, and he gets no other
-        private bool GiveBack(BasePlayer player, string except)
+        // unseen = only the old bases he has not been to
+        private bool GiveBack(BasePlayer player, string except, bool unseen = false)
         {
             if (_unloading) return false;
             // the one he is on comes last: when an old base cannot be saved he can stay there
             foreach (var old in _owners.Where(x => x.Value == player.userID && x.Key != except).Select(x => x.Key).OrderBy(x => { bool b; return _found.TryGetValue(x, out b) && !b ? 0 : 1; }).ToList())
             {
                 bool been, found = _found.TryGetValue(old, out been);
-                if (except == null && found && !been) continue;
-                var was = _plots.FirstOrDefault(a => a.Key == old);
-                if (was != null && !(PlotTools?.Call("PlotLeft", player, old, was.Center, PlotHalf, found, been) is true))
-                {
-                    Refuse(player, "Your build on " + was.Name + " could not be saved, so it stays there for you.");
-                    return false;
-                }
-                Free(old);
-                SavePlots();
+                if (except == null && found && !been || unseen && !(found && !been)) continue;
+                if (!GiveBackOne(player, old, found, been)) return false;
             }
             return true;
         }
 
-        // gives back the others and takes this one
+        private bool GiveBackOne(BasePlayer player, string old, bool found, bool been)
+        {
+            var was = _plots.FirstOrDefault(a => a.Key == old);
+            if (was != null && !(PlotTools?.Call("PlotLeft", player, old, was.Center, PlotHalf, found, been) is true))
+            {
+                Refuse(player, "Your build on " + was.Name + " could not be saved, so it stays there for you.");
+                return false;
+            }
+            Free(old);
+            SavePlots();
+            return true;
+        }
+
+        // ---------- several plots of one player ----------
+
+        private const int MaxPlots = 3;             // the map has only a few flat islands
+
+        private List<string> PlotsOf(ulong id) => _owners.Where(x => x.Value == id).Select(x => x.Key).OrderBy(k => k, System.StringComparer.Ordinal).ToList();
+
+        // one more would be too many
+        private bool TooMany(BasePlayer player, Arena wanted)
+        {
+            bool b;
+            if (wanted.Lazy || PlotsOf(player.userID).Where(k => k == wanted.Key || !_found.TryGetValue(k, out b) || b).Count(k => k != wanted.Key) < MaxPlots) return false;
+            Refuse(player, "You have " + MaxPlots + " plots already. /plots shows them, /plots free 1 saves one and gives it back.");
+            return true;
+        }
+
+        [ChatCommand("plots")]
+        private void CmdPlots(BasePlayer player, string command, string[] args)
+        {
+            if (!InBuildRoom(player)) { Refuse(player, "You are not on a build island. Pick a biome, or /home."); return; }
+            var mine = PlotsOf(player.userID);
+            string here = PlotOf(_roomOf[player.userID]), word = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+            int n;
+            if (word == "new")
+            {
+                // the same kind of island as here if there is one
+                var now = _plots.FirstOrDefault(a => a.Key == here);
+                var next = _plots.Where(a => a.Category == "Biome" && !_owners.ContainsKey(a.Key) && ClaimOf(a) == null && MayTake(a, player.userID)).OrderBy(a => now != null && BiomeOf(a) == BiomeOf(now) ? 0 : 1).FirstOrDefault();
+                if (next == null) Refuse(player, "All plots are taken right now."); else JoinBuild(player, next.Key);
+                return;
+            }
+            if (word == "free" && args.Length == 2 && int.TryParse(args[1], out n) && n >= 1 && n <= mine.Count)
+            {
+                string key = mine[n - 1];
+                if (key == here) { Refuse(player, "You are on this plot. Go to another one first: /home <number>"); return; }
+                bool been, found = _found.TryGetValue(key, out been);
+                if (GiveBackOne(player, key, found, been)) Reply(player, _plots.First(a => a.Key == key).Name + " is saved and free again. Your build comes back when you pick that island.", "check", UiKit.Success);
+                RefreshPages();
+                return;
+            }
+            SendReply(player, "<color=#ffcc00>Your plots</color> (" + mine.Count + " of " + MaxPlots + ")\n" + string.Join("\n", mine.Select((k, i) => i + 1 + "  " + _plots.First(a => a.Key == k).Name + (k == here ? "  <color=#7ed957>you are here</color>" : ""))) +
+                "\n<color=#ffd966>/home 2</color>  go there, or just fly over  ·  <color=#ffd966>/plots new</color>  one more  ·  <color=#ffd966>/plots free 2</color>  save it and give it back\nEvery plot has its own grade, skin, symmetry and other build settings.");
+        }
+
+        // he flew over to another plot of his: from now on that one is the one he builds on, with its settings
+        private void Cross(BasePlayer player)
+        {
+            Room room;
+            ulong holder;
+            if (!_roomOf.TryGetValue(player.userID, out room) || room.ModeKey != "build" || room.Owner != player.userID || room.Players.Count != 1 || _landing.ContainsKey(player.userID) && Time.realtimeSinceStartup < _landing[player.userID].Key) return;
+            var p = player.transform.position;
+            Arena to = null;
+            foreach (var a in _plots) if (InSquare(a, p, PlotHalf)) { to = a; break; }
+            if (to == null || to.Key == room.ArenaKey || !_owners.TryGetValue(to.Key, out holder) || holder != player.userID || ClaimOf(to) != null) return;
+            BaseManager?.Call("BuildLeft", player);
+            room.ArenaKey = to.Key;
+            room.Spots.Clear();
+            if (_found.ContainsKey(to.Key)) _found[to.Key] = true;
+            SavePlots();
+            AdminChatCommands?.Call("PlotEntered", player, to.Key);
+            BaseManager?.Call("BuildEntered", player);
+            Reply(player, "Now building on " + to.Name + ", with the settings of this plot.", "check", UiKit.Success);
+            ShowHud(player);
+            RefreshPages();
+        }
+
+        // gives back the old bases he does not want and takes this one
         private void TakePlot(BasePlayer player, string key)
         {
-            if (!GiveBack(player, key)) return;
+            if (!GiveBack(player, key, true)) return;
             if (!_owners.ContainsKey(key))
             {
+                var held = PlotsOf(player.userID);
                 _guests.Remove(key);
                 _owners[key] = player.userID;        // first: what comes back beyond the edge belongs to this island
-                if (!(PlotTools?.Call("PlotTaken", player, key, _plots.First(a => a.Key == key).Center, PlotHalf) is true))
+                if (!(PlotTools?.Call("PlotTaken", player, key, _plots.First(a => a.Key == key).Center, PlotHalf, held) is true))
                 {
                     Free(key);
                     Refuse(player, "Your last build could not be put back. It is still saved.");
@@ -2514,7 +2595,8 @@ namespace Oxide.Plugins
         {
             var all = _plots.Where(a => BiomeOf(a) == biome).ToList();
             ulong holder;
-            var plot = all.FirstOrDefault(a => _owners.TryGetValue(a.Key, out holder) && holder == player.userID) ?? all.FirstOrDefault(a => ClaimOf(a) == null && MayTake(a, player.userID));
+            var parked = PlotTools?.Call("ParkedOn", player) as string[] ?? new string[0];
+            var plot = all.FirstOrDefault(a => _owners.TryGetValue(a.Key, out holder) && holder == player.userID) ?? all.FirstOrDefault(a => parked.Contains(a.Key) && ClaimOf(a) == null && MayTake(a, player.userID)) ?? all.FirstOrDefault(a => ClaimOf(a) == null && MayTake(a, player.userID));
             if (plot == null) { Refuse(player, "All these plots are taken right now, pick another biome."); return; }
             JoinBuild(player, plot.Key);
         }
@@ -2546,17 +2628,20 @@ namespace Oxide.Plugins
         // possible, the client only collides with what it can see.
         private void Wall(BasePlayer player)
         {
-            if (player == null || player.IsDead() || player.IsSleeping() || player.IsAdmin) return;
+            if (player == null || player.IsDead() || player.IsSleeping()) return;
+            Cross(player);
+            if (player.IsAdmin) return;
             var p = player.transform.position;
             Arena a = null;
             foreach (var x in _plots) if (InSquare(x, p, PlotHalf + WallGap) || AtStation(x, p)) { a = x; break; }
             if (a == null) return;
             Room room;
-            if (_roomOf.TryGetValue(player.userID, out room) && room.ArenaKey == a.Key || MayEnter(player, a.Key)) return;
+            if (_roomOf.TryGetValue(player.userID, out room) && room.ArenaKey == a.Key) return;
             // The client still reports its old place for a moment after a teleport, and that may be the island he has just given
             // back. Pushing him out there would undo the teleport, so he goes on to where he was sent.
             KeyValuePair<float, Vector3> landing;
             if (_landing.TryGetValue(player.userID, out landing) && Time.realtimeSinceStartup < landing.Key) { player.Teleport(landing.Value); return; }
+            if (MayEnter(player, a.Key)) return;
             float dx = p.x - a.Center.x, dz = p.z - a.Center.z, out1 = PlotHalf + WallGap + 1f;
             if (AtStation(a, p) && dx > PlotHalf + WallGap) dz = (dz < 0f ? -1f : 1f) * (StationSide + 1f);
             else if (Mathf.Abs(dx) > Mathf.Abs(dz) && !(a.Station && dx > 0f && Mathf.Abs(dz) < StationSide)) dx = dx < 0f ? -out1 : out1;
@@ -2742,16 +2827,21 @@ namespace Oxide.Plugins
                     CmdHome(host, "home", null);
                     if (at(host) != desert || !InSquare(desert, host.transform.position, 5f)) problems.Add("/home does not lead to the plot");
                     if (at(mate) != null) problems.Add("the guest stays behind on a plot without owner");
-                    if (_owners.ContainsKey(snow.Key)) problems.Add("the old plot is not given back");
+                    if (!_owners.ContainsKey(snow.Key) || _owners[snow.Key] != host.userID) problems.Add("the first plot is given back while he builds on the second");
+                    if (parts(desert) != 0) problems.Add("the second plot does not start empty: " + parts(desert));
+                    found(host, desert.Center + new Vector3(-9f, 0.5f, 7f));
+                    // flying over makes the other one his current plot, and back
+                    _landing.Remove(host.userID);
+                    host.Teleport(snow.Center + Vector3.up * 3f);
+                    Wall(host);
+                    if (at(host) != snow) problems.Add("flying to the other plot does not switch to it");
+                    CmdHome(host, "home", new[] { (PlotsOf(host.userID).IndexOf(desert.Key) + 1).ToString() });
+                    if (at(host) != desert) problems.Add("/home with a number does not lead there");
                 },
                 () =>
                 {
-                    if (parts(snow) != 0) problems.Add("the old plot still has " + parts(snow) + " parts");
-                    if (far != null && !far.IsDestroyed) problems.Add("the part beyond the edge stays behind");
-                    if (OutsideParts(desert.Center).Count != 2) problems.Add("of 2 parts beyond the edge came along: " + OutsideParts(desert.Center).Count);
-                    var moved = BaseNetworkable.serverEntities.OfType<BuildingBlock>().FirstOrDefault(e => InSquare(desert, e.transform.position, PlotHalf));
-                    if (moved == null || parts(desert) != 1) problems.Add("the build did not come along: " + parts(desert));
-                    else if (Vector3.Distance(moved.transform.position - desert.Center, new Vector3(12f, 0.5f, 7f)) > 0.1f) problems.Add("the build stands somewhere else: " + (moved.transform.position - desert.Center));
+                    if (parts(snow) != 1 || far == null || far.IsDestroyed || OutsideParts(snow.Center).Count != 2) problems.Add("the first plot does not stay as it was: " + parts(snow) + ", " + OutsideParts(snow.Center).Count);
+                    if (parts(desert) != 1 || OutsideParts(desert.Center).Count != 0) problems.Add("the second plot is not as he left it: " + parts(desert));
                     if (carries("scrap", 5) != 77) problems.Add("the bag did not come along");
                     LeaveRoom(host, false);
                     if (_owners.ContainsValue(host.userID)) problems.Add("a plot stays taken after leaving");
@@ -2759,7 +2849,7 @@ namespace Oxide.Plugins
                 },
                 () =>
                 {
-                    if (parts(desert) != 0 || OutsideParts(desert.Center).Count != 0) problems.Add("leaving does not clear the plot");
+                    foreach (var a in new[] { snow, desert }) if (parts(a) != 0 || OutsideParts(a.Center).Count != 0) problems.Add("leaving does not clear " + a.Name);
                     JoinBiome(host, places[0]);
                 },
                 () =>
@@ -2768,6 +2858,14 @@ namespace Oxide.Plugins
                     if (snow == null) throw new System.Exception("coming back later leads to no plot");
                     if (parts(snow) != 1) problems.Add("coming back later does not bring the build back: " + parts(snow));
                     if (carries("scrap", 5) != 77) problems.Add("coming back later does not bring the bag back");
+                    JoinBiome(host, places[1]);
+                },
+                () =>
+                {
+                    if (at(host) != desert || parts(desert) != 1 || parts(snow) != 1) problems.Add("coming back later does not bring the second build back: " + parts(desert) + ", first " + parts(snow));
+                    else if (!BaseNetworkable.serverEntities.OfType<BuildingBlock>().Any(e => Vector3.Distance(e.transform.position, desert.Center + new Vector3(-9f, 0.5f, 7f)) < 0.1f)) problems.Add("the second build stands somewhere else");
+                    CmdPlots(host, "plots", new[] { "free", (PlotsOf(host.userID).IndexOf(snow.Key) + 1).ToString() });
+                    if (_owners.ContainsKey(snow.Key) || parts(snow) != 0 || !_owners.ContainsKey(desert.Key)) problems.Add("/plots free does not give back that one plot");
                     LeaveRoom(host, false);
                     // bases from before the islands had owners: two of one player, a single part of somebody else between them
                     foreach (var a in new[] { snow, desert }) if (parts(a) != 0 || _owners.ContainsKey(a.Key)) throw new System.Exception(a.Name + " is not free for the old bases");
@@ -3320,7 +3418,9 @@ namespace Oxide.Plugins
             Room room;
             if (player.IsDead()) return;
             if (_roomOf.TryGetValue(player.userID, out room) && room.ModeKey != "build") { Refuse(player, "Leave this room first: /leave"); return; }
-            string key = _owners.Where(x => x.Value == player.userID).OrderBy(x => _found.ContainsKey(x.Key) ? 1 : 0).FirstOrDefault().Key ?? (room != null ? PlotOf(room) : null);      // a guest: the plot he builds on
+            var mine = PlotsOf(player.userID);
+            int n;
+            string key = args != null && args.Length > 0 && int.TryParse(args[0], out n) && n >= 1 && n <= mine.Count ? mine[n - 1] : room != null && mine.Contains(PlotOf(room)) ? PlotOf(room) : _owners.Where(x => x.Value == player.userID).OrderBy(x => _found.ContainsKey(x.Key) ? 1 : 0).FirstOrDefault().Key ?? (room != null ? PlotOf(room) : null);      // a guest: the plot he builds on
             if (key == null) { Refuse(player, "You have no plot right now. Pick a biome, your last build comes back there."); OpenMenu(player, "build"); return; }
             JoinBuild(player, key);
         }
@@ -3436,8 +3536,9 @@ namespace Oxide.Plugins
                         if (arena.Key == room.ArenaKey || !arena.Lazy && !CanStore(player)) break;
                         AdoptPlots();
                         if (!MayTake(arena, player.userID)) { Refuse(player, arena.Name + " is taken."); break; }
-                        foreach (var id in room.Players) { var p = Find(id); if (p != null) KeepIsland(p); }      // the old island is emptied now
-                        if (!GiveBack(player, arena.Lazy ? null : arena.Key)) break;        // while the room is still there: what guests built beyond the edge goes with it
+                        if (TooMany(player, arena)) break;
+                        foreach (var id in room.Players) { var p = Find(id); if (p != null) KeepIsland(p); }
+                        if (!GiveBack(player, arena.Key, true)) break;        // while the room is still there: what guests built beyond the edge goes with it
                     }
                     room.ArenaKey = arena.Key;
                     if (PlotOf(room) != null) TakePlot(player, PlotOf(room));
@@ -4461,7 +4562,7 @@ namespace Oxide.Plugins
                 score = kills + " / " + deaths;
                 detail = (lead.Value > 0 ? "Leader " + Short(NameOf(lead.Key), 14) + " " + lead.Value : "Kills / deaths") + (room.Limit > 0 ? ", first to " + room.Limit : "");
             }
-            else detail = "Middle mouse: tools, phases · /home · /room · /leave";
+            else detail = "Middle mouse: tools, phases · /home · /plots · /room · /leave";
             if (room.Match != null)
             {
                 int side;

@@ -299,6 +299,7 @@ namespace Oxide.Plugins
                 HideBuildHud(player);
                 UiKit.Hide(player, HudUi);
                 UiKit.Hide(player, ModuleUi);
+                UiKit.Hide(player, ModuleLockUi);
                 UiKit.Hide(player, MenuUi);
                 UiKit.Hide(player, BuildUi);
                 UiKit.Hide(player, AreaUi);
@@ -3379,6 +3380,7 @@ namespace Oxide.Plugins
             public bool Fake, Paused, Closed;
             public bool AtOnce;                       // BuildNow is putting it up
             public bool Island;                       // on a build island: nothing is put on the plots of others
+            public int Told;                                                    // so many missing parts he knows about
             public HashSet<int> Left = new HashSet<int>();                      // parts left out because of that
             public long Mark;                         // the island before it was placed, for /undo as soon as it stands
             public bool Restore, WasTracking;         // preview on the standing base: "zurück" rebuilds its saved state
@@ -4239,7 +4241,9 @@ namespace Oxide.Plugins
             }
             PowerJob(job);
             if (job.Room == 0 && job.Player != null && job.Player.IsConnected) AdminChatCommands?.Call("PowerAgain", job.Player);
-            TellLeft(job);
+            if (job.AtOnce) { }                       // BuildNow tells it when all is done
+            else if (job.Room != 0 || job.Hidden.Count > 0) TellLeft(job);
+            else if (job.Told != MissingOf(job).Count) job.Told = Missing(job.Player, job);
             if (job.Mark == 0 || job.Cursor < b.Phases[job.PhaseIndex].End) return;
             if (job.Player != null && job.Player.IsConnected) AdminChatCommands?.Call("IslandStep", job.Player, job.Mark);
             job.Mark = 0;
@@ -5918,16 +5922,75 @@ namespace Oxide.Plugins
         }
 
         // parts that should stand after this load and do not: left out, or the game did not make them
-        private static int Missing(Job job)
+        private static List<int> MissingOf(Job job)
         {
             BaseEntity e;
-            return job.St.Count(p => p.Value.Built && job.ByEnt.ContainsKey(p.Key) && !(job.Live.TryGetValue(p.Key, out e) && e != null && !e.IsDestroyed));
+            return job.St.Where(p => p.Value.Built && job.ByEnt.ContainsKey(p.Key) && !(job.Live.TryGetValue(p.Key, out e) && e != null && !e.IsDestroyed)).Select(p => p.Key).ToList();
+        }
+
+        // Says which parts are missing, where and why, and marks the places for a minute
+        private int Missing(BasePlayer player, Job job)
+        {
+            var ids = MissingOf(job);
+            if (ids.Count == 0 || player == null || !player.IsConnected) return ids.Count;
+            const int shown = 8;
+            SendReply(player, "<color=#ff8040>" + ids.Count + (ids.Count == 1 ? " part of '" : " parts of '") + job.Base.Name + "' could not be put up:</color>\n" +
+                string.Join("\n", ids.Take(shown).Select(id => "- " + MissingText(job, id))) + (ids.Count > shown ? "\n- and " + (ids.Count - shown) + " more" : "") + "\nThe places are marked in red for a minute.");
+            MarkMissing(player, job, ids.Take(40).ToList(), 12);
+            return ids.Count;
+        }
+
+        // drawn again every 5 seconds: right after a load he may still be on his way there
+        private void MarkMissing(BasePlayer player, Job job, List<int> ids, int left)
+        {
+            if (left == 0 || player == null || !player.IsConnected) return;
+            AsAdmin(player, () => { foreach (int id in ids) player.SendConsoleCommand("ddraw.text", 5.1f, Red, MissingSpot(job, job.ByEnt[id]) + Vector3.up * 0.3f, "<size=16><b>" + PartName(job.ByEnt[id].Prefab) + "</b></size>"); });
+            timer.Once(5f, () => MarkMissing(player, job, ids, left - 1));
+        }
+
+        private static Vector3 MissingSpot(Job job, Ent ent)
+        {
+            Ent up;
+            while (ent.Parent >= 0 && job.ByEnt.TryGetValue(ent.Parent, out up)) ent = up;       // a lock: the door it belongs on
+            Quaternion rot;
+            return EntWorld(job.O, job.Yaw, ent, job.ByEnt, out rot) + ShiftOf(job, ent);
+        }
+
+        // "Large Wood Box, 4 m north-east of the tool cupboard, 3 m higher (somebody else's plot)"
+        private string MissingText(Job job, int id)
+        {
+            var ent = job.ByEnt[id];
+            var at = MissingSpot(job, ent);
+            BaseEntity e, parent = null;
+            Ent up;
+            // seen from the nearest cupboard, else from the middle of the base
+            var standing = job.Live.Values.Where(x => x != null && !x.IsDestroyed).ToList();
+            var from = standing.Where(x => x is BuildingPrivlidge).OrderBy(x => (x.transform.position - at).sqrMagnitude).FirstOrDefault();
+            var mid = from != null ? from.transform.position : standing.Count == 0 ? job.O : new Vector3(standing.Average(x => x.transform.position.x), standing.Min(x => x.transform.position.y), standing.Average(x => x.transform.position.z));
+            string of = from != null ? "the tool cupboard" : "the middle of the base";
+            float far = Dist2D(at, mid), high = at.y - mid.y;
+            string where = far < 0.75f ? "at " + of : Mathf.RoundToInt(far) + " m " + Compass(at - mid) + " of " + of;
+            if (Mathf.Abs(high) >= 1f) where += ", " + Mathf.RoundToInt(Mathf.Abs(high)) + " m " + (high > 0f ? "higher" : "lower");
+            string why = job.Left.Contains(id) ? "somebody else's plot"
+                : ent.Parent >= 0 && job.ByEnt.TryGetValue(ent.Parent, out up) && !(job.Live.TryGetValue(ent.Parent, out parent) && parent != null && !parent.IsDestroyed) ? "the " + PartName(up.Prefab) + " it belongs on is missing"
+                : StringPool.Get(ent.Prefab) == 0 ? "this version of the game does not have it"
+                : job.Live.TryGetValue(id, out e) ? "it was put up and fell or broke right away" : "the game did not make it";
+            return "<color=#ffd966>" + PartName(ent.Prefab) + "</color>, " + where + " (" + why + ")";
+        }
+
+        private static readonly string[] Compasses = { "north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west" };
+        private static string Compass(Vector3 v) => Compasses[Mathf.RoundToInt(Mathf.Repeat(Mathf.Atan2(v.x, v.z) * Mathf.Rad2Deg, 360f) / 45f) % 8];
+
+        private string PartName(string prefab)
+        {
+            ItemDefinition def;
+            return _deployItem.TryGetValue(StringPool.Get(prefab), out def) ? def.displayName.english : ShortOf(prefab).Replace('.', ' ').Replace('_', ' ');
         }
 
         // the next save of the island is made without them, so the whole build gets a name of its own
         private int KeepWhole(BasePlayer player, Job job)
         {
-            int missing = Missing(job);
+            int missing = Missing(player, job);
             if (missing == 0) return 0;
             var whole = Clone(job.Base);
             whole.Name = FreeName(player, WholeName);
@@ -5935,7 +5998,7 @@ namespace Oxide.Plugins
             whole.LeftOut = null;
             BasesOf(player).Add(whole);
             string name = KeepCopy(player, whole, WholeName);
-            if (player.IsConnected) SendReply(player, missing + (missing == 1 ? " part does" : " parts do") + " not stand here. The whole build is kept as '" + name + "' in your bases.");
+            if (player.IsConnected) SendReply(player, "The whole build is kept as '" + name + "' in your bases.");
             return missing;
         }
 
@@ -6074,7 +6137,7 @@ namespace Oxide.Plugins
             BuildNow(job, () =>
             {
                 _loaded[player.userID] = Sign(PlotParts(center, half));
-                int missing = IsSlot(b.Name) ? KeepWhole(player, job) : Missing(job);       // a slot is written over with what stands here
+                int missing = IsSlot(b.Name) ? KeepWhole(player, job) : Missing(player, job);       // a slot is written over with what stands here
                 if (undo && player.IsConnected) AdminChatCommands?.Call("IslandStep", player, mark);
                 if (EditNow(player, job)) return;
                 if (b.Phases.Count > 1 && player.IsConnected) { job.Paused = false; ShowBuildUi(player, job); }      // steps through the phases
@@ -8747,6 +8810,10 @@ namespace Oxide.Plugins
             public bool ConfirmDelete, Capture;       // Capture: the next left click saves what he looks at
             public bool Beside;                       // next to the edge he looks at instead of on the tile
             public int Turn, Tile;
+            public bool Turned;                       // he has turned it himself: beside a tile the best side is no longer looked for
+            public bool Locked;                       // stays where At is, moved only by the buttons
+            public float Step = 0.05f;
+            public Vector3 From;                      // where it was locked
             public string Key, Hud;                   // what the preview was made for, what the line on the screen says
             public float NextDraw;
             public Spot At;
@@ -8763,6 +8830,7 @@ namespace Oxide.Plugins
             public Dictionary<int, string> Swap = new Dictionary<int, string>();    // foundation without ground -> floor
             public HashSet<int> Bad = new HashSet<int>(), Keep = new HashSet<int>();       // Keep: green, also what hangs on another part
             public string Why, How;
+            public int Turn;
         }
 
         private static readonly string[][] ModuleKinds =
@@ -8850,7 +8918,7 @@ namespace Oxide.Plugins
                     new[] { "Build the part on its own", "On foundations, no tool cupboard needed." },
                     new[] { "Click Create module", "Look at the part and left click. Boxes keep what is in them." },
                     new[] { "Place it anywhere", "On a foundation or floor, beside one, or free on the ground." },
-                    new[] { "Turn it until it fits", "R turns, E takes another tile, right click: on, beside or free." }
+                    new[] { "Turn it until it fits", "R turns, E takes another tile, F holds it to move it by hand." }
                 };
                 for (int i = 0; i < steps.Length; i++)
                 {
@@ -9048,6 +9116,8 @@ namespace Oxide.Plugins
             if (!item.MoveToContainer(player.inventory.containerBelt)) player.GiveItem(item);
             s.Capture = false;
             s.Turn = s.Tile = 0;
+            s.Beside = s.Turned = false;
+            ModuleUnlock(player, s);
             s.Key = null;
             UiKit.Close(player);
             SendReply(player, "Module '" + m.Save.Name + "' is in your hotbar. Take it in your hand and look at a foundation, a floor or the ground.");
@@ -9083,9 +9153,10 @@ namespace Oxide.Plugins
             s = ModuleStateOf(player);
             if (middle) { OpenModules(player); return true; }
             if (left) { PlaceModule(player, m, s); return true; }
-            if (right) { s.Beside = !s.Beside; s.Turn = 0; }
-            else if (turn) s.Turn++;
-            else if (s.At != null && s.At.How == "ON") s.Tile++;
+            if (s.Locked) return true;                // R, E and right click are for finding the place
+            if (right) { s.Beside = !s.Beside; s.Turn = 0; s.Turned = false; }
+            else if (turn) { s.Turn = (s.At?.Turn ?? s.Turn) + 1; s.Turned = true; }
+            else if (s.At != null && s.At.How != "FREE") { s.Tile++; s.Turned = false; }
             else s.Turn--;
             s.Key = null;
             return true;
@@ -9103,8 +9174,17 @@ namespace Oxide.Plugins
                 if (s == null && !held) continue;
                 if (s != null && s.Capture) { if (!CanModule(player)) { s.Capture = false; ModuleHud(player, s, null); } continue; }
                 var m = held && CanModule(player) ? HeldModule(player) : null;
+                if (m == null && s != null && s.Locked) ModuleUnlock(player, s);
                 if (m == null) { if (s != null && s.Hud != null) ModuleHud(player, s, null); continue; }
                 if (s == null) s = ModuleStateOf(player);
+                if (s.Locked)
+                {
+                    if (Vector3.Distance(player.transform.position, s.At.O) > 60f) { ModuleUnlock(player, s); continue; }
+                    if (now < s.NextDraw) continue;
+                    s.NextDraw = now + 1f;
+                    AsAdmin(player, () => DrawModule(player, m.Save, s.At, 1.2f));
+                    continue;
+                }
                 RaycastHit hit;
                 if (!Physics.Raycast(player.eyes.HeadRay(), out hit, ModuleReach, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore))
                 {
@@ -9112,9 +9192,9 @@ namespace Oxide.Plugins
                     ModuleHud(player, s, "<b>" + m.Save.Name + "</b>   Look at a foundation, a floor or the ground");
                     continue;
                 }
-                var target = TargetTile(hit);
+                var target = TargetTile(player, hit);
                 string key = m.Code + "|" + (target != null ? target.net.ID.Value : 0) + "|" + Mathf.RoundToInt(hit.point.x * 3f) + "|" + Mathf.RoundToInt(hit.point.z * 3f) + "|" + Mathf.RoundToInt(hit.point.y * 3f) + "|" +
-                    (target == null ? Mathf.RoundToInt(Yaw(player) / 4f) : 0) + "|" + s.Turn + "|" + s.Tile + "|" + s.Beside;
+                    (target == null ? Mathf.RoundToInt(Yaw(player) / 4f) : 0) + "|" + s.Turn + "|" + s.Turned + "|" + s.Tile + "|" + s.Beside;
                 bool moved = key != s.Key;
                 if (!moved && now < s.NextDraw) continue;
                 s.Key = key;
@@ -9122,9 +9202,117 @@ namespace Oxide.Plugins
                 // moving: short lines; standing still: once a second, others build too
                 s.NextDraw = now + (moved ? ModuleTick : 1f);
                 AsAdmin(player, () => DrawModule(player, m.Save, s.At, moved ? ModuleTick * 2f : 1.2f));
-                ModuleHud(player, s, "<b>" + m.Save.Name + "</b>   " + (s.At.Why != null ? "<color=#ff5040>" + s.At.Why + "</color>" : "<color=#50e060>" + s.At.How + "</color>") +
-                    "\nLEFT CLICK place  ·  R " + (s.At.How == "BESIDE" ? "next edge" : "turn") + "  ·  E " + (s.At.How == "ON" ? "other tile" : "back") + "  ·  RIGHT CLICK on / beside / free  ·  MIDDLE menu");
+                bool free = s.At.How == "FREE";
+                ModuleHud(player, s, "<b>" + m.Save.Name + "</b>   " + ModeText(s.At) + "\nLEFT CLICK place  ·  F lock and move  ·  R turn  ·  E " + (free ? "turn back" : "other tile") + "  ·  RIGHT CLICK " +
+                    (s.Beside ? "back" : hit.GetEntity() is BuildingBlock ? "beside" : "free") + "  ·  MIDDLE menu");
             }
+        }
+
+        private static string ModeText(Spot at) => "<color=#50e060>" + at.How + "</color>" + (at.Why != null ? "   <color=#ff5040>" + at.Why + "</color>" : "");
+
+        // ---------- the preview held in its place, and moved from there ----------
+
+        private const string ModuleLockUi = "base.module.lock";
+        private static readonly float[] NudgeSteps = { 0.01f, 0.05f, 0.25f, 1f };
+
+        // F (BuildKeys) or the button: holds the preview or lets it go. false = he has no module in his hand
+        private bool ModuleLock(BasePlayer player)
+        {
+            var m = HeldModule(player);
+            if (m == null || !CanModule(player) || UiKit.PageOf(player) != null) return false;
+            var s = ModuleStateOf(player);
+            if (s.Locked) { ModuleUnlock(player, s); return true; }
+            if (s.At == null) { UiKit.Toast(player, "Look at a foundation, a floor or the ground"); return true; }
+            s.Locked = true;
+            s.From = s.At.O;
+            MoveModule(player, m, s, Vector3.zero, 0f);
+            return true;
+        }
+
+        private void ModuleUnlock(BasePlayer player, ModuleState s)
+        {
+            if (!s.Locked) return;
+            s.Locked = false;
+            s.At = null; s.Key = null;
+            UiKit.Hide(player, ModuleLockUi);
+        }
+
+        private void MoveModule(BasePlayer player, Module m, ModuleState s, Vector3 by, float turn)
+        {
+            var old = s.At;
+            var to = new Spot { O = old.O + by, Yaw = old.Yaw + turn, On = old.On != null && !old.On.IsDestroyed ? old.On : null, How = "LOCKED", Turn = old.Turn };
+            if (turn != 0f)
+            {
+                var mid = MiddleOf(m.Save);           // around its own middle
+                to.O += YawQ(old.Yaw) * mid - YawQ(to.Yaw) * mid;
+            }
+            CheckSpot(player, m.Save, to);
+            s.At = to;
+            s.NextDraw = Time.realtimeSinceStartup + 0.3f;
+            AsAdmin(player, () => DrawModule(player, m.Save, to, 0.4f));
+            ModuleHud(player, s, null);
+            UiKit.Panel(player, ModuleLockUi, "Overlay", 0.5f, 0f, 0f, 150f, 560f, 128f, true, ui => DrawNudge(ui, m.Save.Name, s), true);
+        }
+
+        private static Vector3 MiddleOf(BaseSave b)
+        {
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            Quaternion rot;
+            var feet = b.Ents.Where(e => e.Parent < 0 && ShortOf(e.Prefab).StartsWith("foundation") && IsTile(ShortOf(e.Prefab))).ToList();
+            var sum = Vector3.zero;
+            foreach (var e in feet) { var pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot); sum += CentreOf(ShortOf(e.Prefab), pos, rot); }
+            return feet.Count == 0 ? sum : sum / feet.Count;
+        }
+
+        private static void DrawNudge(UiKit.Ui ui, string name, ModuleState s)
+        {
+            var moved = s.At.O - s.From;
+            ui.Text(ui.Root, 12, 6, 536, 22, "<b>" + name + "</b>   " + ModeText(s.At) + "   moved " + (moved.magnitude * 100f).ToString("0") + " cm", 13, ui.T.Text);
+            var ways = new[] { "Forward", "Back", "Left", "Right", "Up", "Down" };
+            for (int i = 0; i < ways.Length; i++) ui.Secondary(ui.Root, 12 + i * 68, 34, 64, 36, ways[i], "module.nudge " + ways[i].ToLowerInvariant());
+            ui.Secondary(ui.Root, 424, 34, 60, 36, "Turn -", "module.nudge turn -1");
+            ui.Secondary(ui.Root, 488, 34, 60, 36, "Turn +", "module.nudge turn 1");
+            for (int i = 0; i < NudgeSteps.Length; i++)
+            {
+                string text = Mathf.RoundToInt(NudgeSteps[i] * 100f) + " cm", command = "module.nudge step " + i;
+                if (s.Step == NudgeSteps[i]) ui.Primary(ui.Root, 12 + i * 68, 80, 64, 36, text, command, UiKit.Build, null, 13);
+                else ui.Secondary(ui.Root, 12 + i * 68, 80, 64, 36, text, command);
+            }
+            ui.Secondary(ui.Root, 284, 80, 64, 36, "Reset", "module.nudge reset");
+            ui.Secondary(ui.Root, 352, 80, 92, 36, "Unlock (F)", "module.nudge unlock");
+            ui.Primary(ui.Root, 448, 80, 100, 36, "Place", "module.nudge place", UiKit.Build);
+        }
+
+        // forward is where he looks, along the foundation it was locked to
+        [ConsoleCommand("module.nudge")]
+        private void CcModuleNudge(ConsoleSystem.Arg arg)
+        {
+            var player = arg.Player();
+            var m = player == null || !CanModule(player) ? null : HeldModule(player);
+            if (m == null) return;
+            var s = ModuleStateOf(player);
+            if (!s.Locked) return;
+            string what = arg.GetString(0);
+            int n = arg.GetInt(1);
+            float grid = s.At.On != null && !s.At.On.IsDestroyed ? s.At.On.transform.eulerAngles.y : s.At.Yaw;
+            var ahead = YawQ(grid + Mathf.Round(Mathf.DeltaAngle(grid, Yaw(player)) / 90f) * 90f);
+            var by = Vector3.zero;
+            switch (what)
+            {
+                case "forward": by = ahead * Vector3.forward; break;
+                case "back": by = ahead * Vector3.back; break;
+                case "left": by = ahead * Vector3.left; break;
+                case "right": by = ahead * Vector3.right; break;
+                case "up": by = Vector3.up; break;
+                case "down": by = Vector3.down; break;
+                case "turn": MoveModule(player, m, s, Vector3.zero, Mathf.Clamp(n, -1, 1) * (s.Step < 0.05f ? 1f : s.Step < 0.25f ? 5f : s.Step < 1f ? 15f : 90f)); return;
+                case "step": s.Step = NudgeSteps[Mathf.Clamp(n, 0, NudgeSteps.Length - 1)]; break;
+                case "reset": by = (s.From - s.At.O) / s.Step; break;
+                case "unlock": ModuleUnlock(player, s); return;
+                case "place": PlaceModule(player, m, s); return;
+                default: return;
+            }
+            MoveModule(player, m, s, by * s.Step, 0f);
         }
 
         private static void ModuleHud(BasePlayer player, ModuleState s, string text)
@@ -9132,21 +9320,28 @@ namespace Oxide.Plugins
             if (s.Hud == text) return;
             s.Hud = text;
             if (text == null) UiKit.Hide(player, ModuleUi);
-            else UiKit.Panel(player, ModuleUi, "Hud", 0.5f, 0f, 0, 168, 560, 46, false, ui => ui.Text(ui.Root, 8, 3, 544, 40, text, 12, ui.T.Text, TextAnchor.MiddleCenter), true);
+            else UiKit.Panel(player, ModuleUi, "Hud", 0.5f, 0f, 0, 168, 640, 46, false, ui =>
+            {
+                var lines = text.Split('\n');         // a text of its own for each: the game shows \n as two letters here
+                for (int i = 0; i < lines.Length; i++) ui.Text(ui.Root, 8, lines.Length == 1 ? 13 : 3 + i * 20, 624, 20, lines[i], 12, ui.T.Text, TextAnchor.MiddleCenter);
+            }, true);
         }
 
         private static bool IsTile(string shortName) => shortName == "foundation" || shortName == "foundation.triangle" || shortName == "floor" || shortName == "floor.triangle";
         private static string ShortOf(string prefab) => System.IO.Path.GetFileNameWithoutExtension(prefab);
 
         // the foundation or floor he means: the one he looks at, below the wall he looks at, or beside the ground he looks at
-        private BuildingBlock TargetTile(RaycastHit hit)
+        private BuildingBlock TargetTile(BasePlayer player, RaycastHit hit)
         {
             var block = hit.GetEntity() as BuildingBlock;
             if (block != null && IsTile(block.ShortPrefabName)) return block;
             var near = new List<BuildingBlock>();
-            Vis.Entities(hit.point, 5f, near, _constructionMask);
+            // the ground in front of a base: the middle of the next tile is 3 m away, its far edge 4.5 m. From up on the base he only has to look that way
+            RaycastHit under;
+            bool above = block == null && Physics.Raycast(player.transform.position + Vector3.up * 0.5f, Vector3.down, out under, 4f, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore) && under.GetEntity() is BuildingBlock;
+            float least = block != null ? 2.6f : above ? 12f : 4.8f;
+            Vis.Entities(hit.point, Mathf.Max(5f, least + 1f), near, _constructionMask);
             BuildingBlock best = null;
-            float least = block != null ? 2.6f : 3.2f;
             foreach (var b in near)
             {
                 if (b == null || b.IsDestroyed || !IsTile(b.ShortPrefabName)) continue;
@@ -9162,9 +9357,18 @@ namespace Oxide.Plugins
         private Spot SpotFor(BasePlayer player, BaseSave b, ModuleState s, RaycastHit hit, BuildingBlock target)
         {
             bool ground = !(hit.GetEntity() is BuildingBlock);
-            var spot = FindSpot(b, ground && s.Beside ? null : target, hit.point, Yaw(player), ground || s.Beside, s.Turn, s.Tile);
-            CheckSpot(player, b, spot);
-            return spot;
+            if (ground && s.Beside) target = null;
+            bool beside = target != null && (ground || s.Beside);
+            Spot first = null;
+            // beside: the side with the most room, the module reaching away from the base
+            foreach (int turn in beside && !s.Turned ? SidesOf(b, s.Tile) : new List<int> { s.Turn })
+            {
+                var spot = FindSpot(b, target, hit.point, Yaw(player), beside, turn, s.Tile);
+                CheckSpot(player, b, spot);
+                if (spot.Why == null) return spot;
+                if (first == null) first = spot;
+            }
+            return first;
         }
 
         private static List<Vector3> CornersAt(string shortName, Vector3 pos, Quaternion rot)
@@ -9197,12 +9401,36 @@ namespace Oxide.Plugins
         private static float Heading(Vector3 v) => Mathf.Atan2(v.x, v.z) * Mathf.Rad2Deg;
         private static int Wrap(int i, int n) => (i % n + n) % n;
 
+        // the foundations of a module, the one in its middle first
+        private static List<Ent> FeetOf(BaseSave b)
+        {
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            var mid = MiddleOf(b);
+            Quaternion rot;
+            return b.Ents.Where(e => e.Parent < 0 && ShortOf(e.Prefab).StartsWith("foundation") && IsTile(ShortOf(e.Prefab)))
+                .OrderBy(e => { var pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot); return Mathf.Round(Dist2D(CentreOf(ShortOf(e.Prefab), pos, rot), mid) * 10f); }).ToList();
+        }
+
+        // the sides of this foundation, first the one from which the rest of the module reaches away
+        private static List<int> SidesOf(BaseSave b, int tile)
+        {
+            var feet = FeetOf(b);
+            if (feet.Count == 0) return new List<int> { 0 };
+            var byEnt = b.Ents.ToDictionary(e => e.Id);
+            Quaternion rot;
+            var foot = feet[Wrap(tile, feet.Count)];
+            var at = EntWorld(Vector3.zero, 0f, foot, byEnt, out rot);
+            var sides = EdgesOf(ShortOf(foot.Prefab), at, rot).ToList();
+            var parts = b.Ents.Where(e => e.Parent < 0).Select(e => EntWorld(Vector3.zero, 0f, e, byEnt, out rot)).ToList();
+            return Enumerable.Range(0, sides.Count).OrderBy(i => parts.Count(p => Vector3.Dot(p - sides[i].Mid, sides[i].Out) > 0.2f)).ThenBy(i => parts.Sum(p => Vector3.Dot(p - sides[i].Mid, sides[i].Out))).ToList();
+        }
+
         private static Spot FindSpot(BaseSave b, BuildingBlock target, Vector3 aim, float view, bool beside, int turn, int tile)
         {
             var byEnt = b.Ents.ToDictionary(e => e.Id);
             Quaternion rot;
             var feet = b.Ents.Where(e => e.Parent < 0 && ShortOf(e.Prefab).StartsWith("foundation") && IsTile(ShortOf(e.Prefab))).ToList();
-            var spot = new Spot { On = target };
+            var spot = new Spot { On = target, Turn = turn };
             if (target != null)
             {
                 string shape = target.ShortPrefabName;
@@ -9225,16 +9453,19 @@ namespace Oxide.Plugins
                 }
                 if (feet.Count > 0)
                 {
-                    // an outer edge of the module against the edge he looks at
-                    var edge = EdgesOf(shape, at, target.transform.rotation).OrderBy(x => Dist2D(x.Mid, aim)).First();
-                    var all = new List<Edge>();
-                    foreach (var e in feet) { var pos = EntWorld(Vector3.zero, 0f, e, byEnt, out rot); all.AddRange(EdgesOf(ShortOf(e.Prefab), pos, rot)); }
-                    var outer = all.Where(x => all.Count(y => (x.Mid - y.Mid).sqrMagnitude < 0.04f) == 1).OrderBy(x => Heading(x.Out)).ToList();
-                    if (outer.Count == 0) outer = all;
-                    var mine = outer[Wrap(turn, outer.Count)];
+                    // the foundation in the middle of the module becomes the next tile, at the edge he looks at
+                    var near = new List<BuildingBlock>();
+                    Vis.Entities(at, 5f, near, LayerMask.GetMask("Construction"));
+                    var tiles = near.Where(x => x != null && !x.IsDestroyed && x != target && IsTile(x.ShortPrefabName) && Mathf.Abs(x.transform.position.y - at.y) < 0.5f).Select(x => CentreOf(x.ShortPrefabName, x.transform.position, x.transform.rotation)).ToList();
+                    var edge = EdgesOf(shape, at, target.transform.rotation).OrderBy(x => tiles.Any(t => Dist2D(t, x.Mid + x.Out * 1.2f) < 0.9f) ? 1 : 0).ThenBy(x => Dist2D(x.Mid, aim)).First();
+                    feet = FeetOf(b);
+                    var foot = feet[Wrap(tile, feet.Count)];
+                    var pos = EntWorld(Vector3.zero, 0f, foot, byEnt, out rot);
+                    var sides = EdgesOf(ShortOf(foot.Prefab), pos, rot).ToList();
+                    var mine = sides[Wrap(turn, sides.Count)];
                     spot.Yaw = Heading(-edge.Out) - Heading(mine.Out);
                     spot.O = edge.Mid - YawQ(spot.Yaw) * mine.Mid;
-                    spot.O.y = at.y - mine.Mid.y;
+                    spot.O.y = at.y - pos.y;
                     spot.How = "BESIDE";
                     return spot;
                 }
@@ -9386,14 +9617,17 @@ namespace Oxide.Plugins
         private void PlaceModule(BasePlayer player, Module m, ModuleState s)
         {
             RaycastHit hit;
-            if (!Physics.Raycast(player.eyes.HeadRay(), out hit, ModuleReach, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore)) { UiKit.Toast(player, "Look at a foundation, a floor or the ground"); return; }
-            var spot = SpotFor(player, m.Save, s, hit, TargetTile(hit));
+            Spot spot;
+            if (s.Locked) { MoveModule(player, m, s, Vector3.zero, 0f); spot = s.At; }       // looks again: something may stand there by now
+            else if (Physics.Raycast(player.eyes.HeadRay(), out hit, ModuleReach, _groundMask | _constructionMask, QueryTriggerInteraction.Ignore)) spot = SpotFor(player, m.Save, s, hit, TargetTile(player, hit));
+            else { UiKit.Toast(player, "Look at a foundation, a floor or the ground"); return; }
             string error = spot.Why;
             long mark = error == null && UndoPoint(player, "before the module '" + m.Save.Name + "'") ? UndoMark(player) : 0;
             var made = error == null ? BuildModule(player, m.Save, spot, out error) : null;
             s.Key = null;
             if (made == null) { UiKit.Toast(player, error, "triangle-alert", UiKit.Warn); return; }
             s.Last = made;
+            ModuleUnlock(player, s);
             AutoTrack(player);                        // a running recording takes the new parts in
             if (IsTracking(player)) foreach (var e in made) TrackBuilt(player, e);
             if (mark != 0) AdminChatCommands?.Call("IslandStep", player, mark);
@@ -9726,6 +9960,20 @@ namespace Oxide.Plugins
                             look(new Vector3(0f, 904f, 66f), home.transform.position);
                             check(press(BUTTON.RELOAD) && s.Turn == 1, "R does not turn");
                             check(press(BUTTON.FIRE_SECONDARY) && s.Beside && press(BUTTON.FIRE_SECONDARY) && !s.Beside, "right click does not switch");
+                            s.Turn = 0; s.Turned = false;
+                            // in front of the foundation: the module becomes the next tile there, not one on top
+                            var next = FindSpot(m.Save, home, home.transform.position + new Vector3(0.2f, 0f, 4f), 0f, true, SidesOf(m.Save, 0)[0], 0);
+                            var centre = next.O + YawQ(next.Yaw) * MiddleOf(m.Save);
+                            check(next.How == "BESIDE" && Dist2D(centre, home.transform.position + Vector3.forward * 3f) < 0.05f, "in front: " + (centre - home.transform.position));
+                            // held and moved: along the foundation he looks along, placed exactly there
+                            s.At = FindSpot(m.Save, home, home.transform.position, 0f, false, 0, 0);
+                            var from = s.At.O;
+                            check(ModuleLock(bot) && s.Locked, "F does not lock");
+                            MoveModule(bot, m, s, Vector3.up * 0.05f, 0f);
+                            MoveModule(bot, m, s, Vector3.zero, 90f);
+                            var kept2 = s.At.O + YawQ(s.At.Yaw) * MiddleOf(m.Save);
+                            check(Dist2D(kept2, home.transform.position) < 0.05f && Mathf.Abs(s.At.O.y - from.y - 0.05f) < 0.001f, "moved to " + (kept2 - home.transform.position));
+                            check(ModuleLock(bot) && !s.Locked, "F does not unlock");
                             check(press(BUTTON.FIRE_PRIMARY) && s.Last != null && s.Last.OfType<BuildingBlock>().Count() == 5, "left click does not place");
                             if (s.Last != null)
                             {
@@ -9785,6 +10033,10 @@ namespace Oxide.Plugins
             ModuleHud(bot, new ModuleState(), "<b>lootroom</b>   <color=#50e060>ON</color>\nLEFT CLICK place  ·  R turn  ·  E other tile  ·  RIGHT CLICK on / beside / free  ·  MIDDLE menu");
             snap("hud-module");
             UiKit.Hide(bot, ModuleUi);
+            var nudged = new ModuleState { At = new Spot { How = "LOCKED", O = Vector3.up * 0.15f } };
+            UiKit.Panel(bot, ModuleLockUi, "Overlay", 0.5f, 0f, 0f, 150f, 560f, 128f, true, ui => DrawNudge(ui, "lootroom", nudged), true);
+            snap("hud-module-lock");
+            UiKit.Hide(bot, ModuleLockUi);
             var small = new BaseSave { Name = "build1" };
             for (int i = 0; i < 9; i++) small.Phases.Add(new Phase { Name = "", Blocks = 20 * i });
             var smallRun = new Session { Base = small, Tracking = true };
@@ -11170,6 +11422,17 @@ namespace Oxide.Plugins
                 s.Map.Remove(lone.net.ID.Value);
                 lone.Kill();
                 check(Snapshot(bot, s, null).Count == 0, "the old base is taken when nothing of the new one stands");
+
+                // which part is missing, where and why
+                var lost = new Job { Player = bot, Owner = TestId, Base = new BaseSave { Name = "lost" }, O = at, ByEnt = new Dictionary<int, Ent>(), S = new Session() };
+                lost.ByEnt[0] = new Ent { Id = 0, Parent = -1, Prefab = DeployPrefab("cupboard.tool") };
+                lost.ByEnt[1] = new Ent { Id = 1, Parent = -1, Prefab = DeployPrefab("box.wooden.large"), X = 3f, Y = 3f, Z = 3f };
+                lost.ByEnt[2] = new Ent { Id = 2, Parent = 1, Prefab = DeployPrefab("lock.code") };
+                for (int i = 0; i < 3; i++) lost.St[i] = new State { Built = true };
+                lost.Live[0] = put("cupboard.tool", 0f, 0f, null);
+                string first = MissingText(lost, 1), second = MissingText(lost, 2);
+                check(MissingOf(lost).Count == 2 && first.Contains("Large Wood Box</color>, 4 m north-east of the tool cupboard, 3 m higher"), "missing part: " + first);
+                check(second.Contains("Code Lock") && second.Contains("the Large Wood Box it belongs on is missing"), "missing lock: " + second);
 
                 // begun by itself with a box in a base nobody recorded: that base is meant
                 foreach (var e in all()) e.Kill();

@@ -144,7 +144,7 @@ namespace Oxide.Plugins
             {
                 BuildState s;
                 ulong owner = OwnerOf(e);
-                if (owner == 0 || e.net == null || !_build.TryGetValue(owner, out s)) continue;
+                if (owner == 0 || e.net == null || (s = StateAt(owner, e)) == null) continue;
                 if (e is AutoTurret && s.TurretFill) _armed.Add(e.net.ID.Value);
                 if (IsFurnace(e)) { if (s.AutoPower) Burn((BaseOven)e, true); }
                 else if (WantsPower(s, e)) _powered.Add(e.net.ID.Value);
@@ -2901,6 +2901,11 @@ namespace Oxide.Plugins
             catch (System.Exception e) { PrintWarning("Could not read build data, starting empty: " + e.Message); }
             if (_build == null) _build = new Dictionary<ulong, BuildState>();
             foreach (var state in _build.Values) Migrate(state);
+            try { _plots = Interface.Oxide.DataFileSystem.ReadObject<Dictionary<ulong, PlotSettings>>(PlotDataFile); }
+            catch (System.Exception e) { PrintWarning("Could not read the settings of the plots: " + e.Message); }
+            if (_plots == null) _plots = new Dictionary<ulong, PlotSettings>();
+            BuildState now;
+            foreach (var pair in _plots) if (pair.Value.On != null && _build.TryGetValue(pair.Key, out now)) pair.Value.Of[pair.Value.On] = now;      // one and the same object again
         }
 
         // switch and item of an older version -> entry in AutoParts
@@ -2944,7 +2949,103 @@ namespace Oxide.Plugins
             Puts("migrate.test: " + (good ? "PASS" : "FAIL\n" + a + "\n" + b));
         }
 
-        private void SaveBuildStates() => Interface.Oxide.DataFileSystem.WriteObject(BuildDataFile, _build);
+        private void SaveBuildStates()
+        {
+            Interface.Oxide.DataFileSystem.WriteObject(BuildDataFile, _build);
+            Interface.Oxide.DataFileSystem.WriteObject(PlotDataFile, _plots);
+        }
+
+        // ---------- every plot has settings of its own: _build holds those of the plot he is on ----------
+
+        private const string PlotDataFile = "AdminChatCommands_Plots";
+        private class PlotSettings { public string On; public Dictionary<string, BuildState> Of = new Dictionary<string, BuildState>(); }       // On = the plot whose settings are in _build
+        private Dictionary<ulong, PlotSettings> _plots = new Dictionary<ulong, PlotSettings>();
+
+        // Lobby: he builds on this island from now on. A new one starts with the settings he had last, but without symmetry
+        private void PlotEntered(BasePlayer player, string key)
+        {
+            PlotSettings mine;
+            if (!_plots.TryGetValue(player.userID, out mine)) _plots[player.userID] = mine = new PlotSettings();
+            if (mine.On == key && mine.Of.ContainsKey(key)) return;
+            var last = StateOf(player);
+            last.Pick = null;
+            BuildState next;
+            if (!mine.Of.TryGetValue(key, out next)) mine.Of[key] = next = mine.On == null ? last : FreshCopy(last);     // the very first plot: settings from before plots had their own
+            mine.On = key;
+            _build[player.userID] = next;
+            SaveBuildStates();
+            Moved(player);
+            Refresh(player);
+            GradeBar(player, player.GetActiveItem());
+        }
+
+        private static BuildState FreshCopy(BuildState from)
+        {
+            var s = Newtonsoft.Json.JsonConvert.DeserializeObject<BuildState>(Newtonsoft.Json.JsonConvert.SerializeObject(from));
+            s.HasCenter = s.Enabled = false;
+            s.CenterX = s.CenterY = s.CenterZ = s.Axis = 0f;
+            s.CenterInfo = "";
+            s.Orders.Clear();
+            s.Shape.Clear();
+            s.Order = 0;
+            return s;
+        }
+
+        // PlotTools: another base comes to this island. The settings he has now stay the pattern for the next plot
+        private void ForgetPlot(ulong id, string key)
+        {
+            PlotSettings mine;
+            if (_plots.TryGetValue(id, out mine)) mine.Of.Remove(key);
+        }
+
+        // after a reload: the settings of the plot this part stands on, else those he has now
+        private BuildState StateAt(ulong owner, BaseEntity e)
+        {
+            PlotSettings mine;
+            BuildState s;
+            string key = _plots.TryGetValue(owner, out mine) && mine.Of.Count > 1 ? PlotTools?.Call("IslandOf", e) as string : null;
+            return key != null && mine.Of.TryGetValue(key, out s) || _build.TryGetValue(owner, out s) ? s : null;
+        }
+
+        // RCON: every plot keeps its own settings, a new one starts with a copy without symmetry
+        [ConsoleCommand("plotsettings.test")]
+        private void ConPlotSettingsTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null) return;
+            var problems = new List<string>();
+            var bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", new Vector3(0f, 720f, 0f)) as BasePlayer;
+            bot.enableSaving = false;
+            bot.userID = 9301UL;
+            bot.UserIDString = "9301";
+            bot.Spawn();
+            try
+            {
+                var a = StateOf(bot);
+                a.HasCenter = a.Enabled = true; a.Orders.Add(4); a.CenterX = 5f;
+                a.GradeType = 2; a.LockCode = "1234"; a.AutoParts["wall.doorway"] = "door.hinged.metal";
+                PlotEntered(bot, "one");
+                if (StateOf(bot) != a || a.ActiveOrder != 4) problems.Add("the first plot loses the settings from before");
+                PlotEntered(bot, "two");
+                var b = StateOf(bot);
+                if (b == a || b.GradeType != 2 || b.LockCode != "1234" || b.AutoParts.Count != 1) problems.Add("a new plot does not start with the settings he had");
+                if (b.HasCenter || b.ActiveOrder != 0 || b.Orders.Count != 0) problems.Add("a new plot starts with symmetry");
+                b.GradeType = 3; b.AutoParts.Clear();
+                PlotEntered(bot, "one");
+                if (StateOf(bot) != a || a.GradeType != 2 || a.ActiveOrder != 4 || a.AutoParts.Count != 1) problems.Add("the first plot does not keep its own settings");
+                SaveBuildStates();
+                LoadBuildStates();
+                a = StateOf(bot);
+                if (a.GradeType != 2 || _plots[9301].Of["one"] != a) problems.Add("the settings are not the same object after loading");
+                PlotEntered(bot, "two");
+                if (StateOf(bot).GradeType != 3) problems.Add("the second plot forgets its settings after loading");
+                ForgetPlot(9301, "one");
+                PlotEntered(bot, "one");
+                if (StateOf(bot).GradeType != 3 || StateOf(bot).HasCenter) problems.Add("a plot with another base keeps old settings");
+            }
+            catch (System.Exception e) { problems.Add("stopped: " + e); }
+            finally { _build.Remove(9301); _plots.Remove(9301); _where.Remove(9301); SaveBuildStates(); bot.Kill(); }
+            Puts("plotsettings.test: " + (problems.Count == 0 ? "PASS" : "FAIL\n" + string.Join("\n", problems)));
+        }
 
         private readonly List<BuildingGrade.Enum> _grades = new List<BuildingGrade.Enum>();
         private readonly Dictionary<BuildingGrade.Enum, List<GradeOption>> _skins = new Dictionary<BuildingGrade.Enum, List<GradeOption>>();
