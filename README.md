@@ -262,8 +262,12 @@ scan, quick save, register and refill boxes, preview and delete of every saved p
 `/phase save [name]`, `/phase 0` (preview), `/phase back`, `/base new|name|auto|scan`, `/load <name>`, `/refill`.
 - Autosave (every 2 minutes, on leaving and on plugin reload; `/base auto` switches it off) writes the running phase
   without ending it; the next save replaces it.
-- Scan (`/base scan`) takes everything on the island that is not recorded yet into the running phase: parts from before the
-  recording and parts of teammates, also on the island of a teammate.
+- Another base may stand on the same plot: what is there when a recording begins ("New base", `/build start Name`, or by itself)
+  is left out, also what you build onto it afterwards. A foundation always counts for the new base, even when it touches the old one.
+  When you come back, recording goes on with the base you saved last. RCON `base.oldtest` checks this.
+- Scan (`/base scan`) takes everything on the island that is not recorded yet into the running phase: parts of teammates, also on
+  the island of a teammate, or a base from before the recording if nothing is recorded yet. Next to a new base the old one is left
+  out; scan again within 30 seconds to take it in too.
 - A preview puts the phase in place of your base and brings the base back afterwards, box contents included.
 
 What was torn down again: within one phase it is a mistake or a test and is not shown. The exception is the way out to a part

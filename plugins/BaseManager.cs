@@ -185,6 +185,9 @@ namespace Oxide.Plugins
             public bool Paused;                                                 // stopped by hand: nothing starts by itself
             public string Label;                                                // name for the running phase
             public float Removed = -1000f;                                      // when a part was last taken away
+            public HashSet<ulong> Old;                                          // net ids of what stood on the plot when the recording began: another base, never taken in by itself
+            public bool OldAuto, OldTold;                                       // began by itself with a first part: what that one is built onto is no other base; he knows that parts are left out
+            public float ScanOld = -1000f;                                      // when a scan found nothing but old parts: the next one takes them
             public HashSet<BaseEntity> Only;                                    // quick save: exactly these parts, contents included
         }
 
@@ -1448,6 +1451,7 @@ namespace Oxide.Plugins
                 var draft = SessionOf(player);
                 if (draft != null && draft.Tracking && !BasesOf(player).Contains(draft.Base))
                 {
+                    if (draft.Map.Count == 0) MarkOld(player, draft);
                     Rename(player, draft.Base, name); // the recording that started by itself gets its name
                     return;
                 }
@@ -1469,13 +1473,14 @@ namespace Oxide.Plugins
             var s = OpenSession(player, b);
             if (Partial(player, s)) { SendReply(player, PartialText); return; }
             b.Finished = b.Quick = false;             // it grows again; a quick save of the same name no longer replaces it
+            if (b.Phases.Count == 0 && s.Map.Count == 0) MarkOld(player, s);
             s.Tracking = true;
             s.Paused = false;
             SendReply(player, "Recording '" + b.Name + "': phase " + Running(b) + " is running (build, upgrade, tear down).\n" + PhaseHelp);
         }
 
         // recording goes on at a built copy of b near the player; null = there is none
-        private Copy Continue(BasePlayer player, BaseSave b)
+        private Copy Continue(BasePlayer player, BaseSave b, ulong before = ulong.MaxValue)
         {
             var copy = FindCopy(player, b);
             if (copy == null) return null;
@@ -1485,11 +1490,49 @@ namespace Oxide.Plugins
             s.Map.Clear(); foreach (var pair in copy.Map) s.Map[pair.Key] = pair.Value;
             s.Groups.Clear(); foreach (var pair in copy.Groups) s.Groups[pair.Key] = pair.Value;
             s.Pending.Clear();
+            MarkOld(player, s, before);
             s.Tracking = true;
             s.Paused = false;
             StoreAnchor(s);
             SaveData();
             return copy;
+        }
+
+        // ---------- another base on the same plot ----------
+
+        private Vector4? _testPlot;                   // only during base.oldtest
+
+        // everything that stands now and is not of this base; before = net id of the part that is being built this moment
+        private void MarkOld(BasePlayer player, Session s, ulong before = ulong.MaxValue, bool auto = false)
+        {
+            var plot = _testPlot ?? Lobby?.Call("BuildPlot", player) as Vector4?;
+            s.OldAuto = auto;
+            s.OldTold = false;
+            s.ScanOld = -1000f;
+            s.Old = plot == null ? null : new HashSet<ulong>(IslandParts(plot.Value, e => e.OwnerID != 0 && Savable(e) && e.net.ID.Value < before && !s.Map.ContainsKey(e.net.ID.Value) &&
+                !(e is DecayEntity && s.Groups.ContainsKey(((DecayEntity)e).buildingID))).Select(e => e.net.ID.Value));
+        }
+
+        private static bool IsOld(Session s, BaseEntity e) => s.Old != null && e != null && e.net != null && s.Old.Contains(e.net.ID.Value) && !s.Map.ContainsKey(e.net.ID.Value);
+
+        // Built onto the other base, so it belongs to that one: a lock on its door, a box or a wall in it. A foundation always
+        // belongs to the new base, also when it touches the old one.
+        private static bool OntoOld(Session s, BaseEntity e)
+        {
+            if (s.Old == null || s.Old.Count == 0) return false;
+            var root = e;
+            while (root.GetParentEntity() != null) root = root.GetParentEntity();
+            var building = (root as DecayEntity)?.GetBuilding();
+            if (s.OldAuto)
+            {
+                s.OldAuto = false;
+                s.Old.Remove(root.net.ID.Value);
+                if (building != null) foreach (var x in building.decayEntities) if (x != null && x.net != null) s.Old.Remove(x.net.ID.Value);
+                return false;
+            }
+            if (IsOld(s, root)) return true;
+            if (root != e || building == null || e is BuildingBlock && IsFoundation((BuildingBlock)e)) return false;
+            return building.decayEntities.Any(x => IsOld(s, x)) && !building.decayEntities.Any(x => x != null && x.net != null && s.Map.ContainsKey(x.net.ID.Value));
         }
 
         // ---------- build islands: recording and saving by themselves ----------
@@ -1520,7 +1563,7 @@ namespace Oxide.Plugins
 
         // On a build island recording needs no command: the first part (or opening the menu) goes on with the player's base
         // that stands here, else starts a new one. That one enters the list of bases with its first save.
-        private void AutoTrack(BasePlayer player)
+        private void AutoTrack(BasePlayer player, BaseEntity first = null)
         {
             if (!OnIsland(player)) return;
             var s = SessionOf(player);
@@ -1533,13 +1576,15 @@ namespace Oxide.Plugins
                 bool near = s.HasAnchor && Dist2D(me, s.O) <= CopyRange;
                 if (near && (s.Tracking || Standing(s))) { if (!s.Base.Finished) s.Tracking = true; return; }
             }
-            foreach (var b in BasesOf(player).Where(b => !b.Finished && b.HasAnchor && b.Phases.Count > 0 && Dist2D(me, new Vector3(b.AX, 0f, b.AZ)) <= CopyRange).ToList())
-                if (Continue(player, b) != null)
+            ulong before = first?.net?.ID.Value ?? ulong.MaxValue;
+            // two of them on one plot: the one he worked on last
+            foreach (var b in BasesOf(player).Where(b => !b.Finished && b.HasAnchor && b.Phases.Count > 0 && Dist2D(me, new Vector3(b.AX, 0f, b.AZ)) <= CopyRange).Reverse().OrderByDescending(SavedAt, StringComparer.Ordinal).ToList())
+                if (Continue(player, b, before) != null)
                 {
                     UiKit.Toast(player, "Recording phase " + Running(b) + " of '" + b.Name + "'", "circle-check", UiKit.Success);
                     return;
                 }
-            NewDraft(player);
+            NewDraft(player, before, true);
         }
 
         // everything that stands on the island and is not recorded yet joins the running phase: parts from before the recording,
@@ -1555,8 +1600,19 @@ namespace Oxide.Plugins
             if (s != null && s.Base.Finished) { SendReply(player, "'" + s.Base.Name + "' is finished. Switch recording on again or start a new base."); return; }
             if (Partial(player, s)) { SendReply(player, PartialText); return; }
             if (s == null) { SendReply(player, "Switch recording on first."); return; }
-            int added = Record(s, IslandParts((Vector4)plot, e => e.OwnerID != 0 && Savable(e)));
-            UiKit.Toast(player, added == 0 ? "Everything here is already recorded" : added + (added == 1 ? " part" : " parts") + " added to phase " + Running(s.Base) + " of '" + s.Base.Name + "'", "circle-check", UiKit.Success);
+            int left, added = Scan(s, IslandParts((Vector4)plot, e => e.OwnerID != 0 && Savable(e)), out left);
+            if (left > 0) UiKit.Toast(player, (added > 0 ? added + " parts added, " : "") + left + " parts of the base from before are left out" + (added > 0 ? "" : ". Scan again to take them in too"), "info");
+            else UiKit.Toast(player, added == 0 ? "Everything here is already recorded" : added + (added == 1 ? " part" : " parts") + " added to phase " + Running(s.Base) + " of '" + s.Base.Name + "'", "circle-check", UiKit.Success);
+        }
+
+        // without the other base on this plot, unless nothing else is there to take: then the second scan in a row takes it
+        private int Scan(Session s, List<BaseEntity> parts, out int left)
+        {
+            if (s.Map.Count == 0 && s.Pending.Count == 0 || Time.realtimeSinceStartup - s.ScanOld < 30f) s.Old = null;
+            left = parts.RemoveAll(e => IsOld(s, e));
+            int added = Record(s, parts);
+            s.ScanOld = added == 0 && left > 0 ? Time.realtimeSinceStartup : -1000f;
+            return added;
         }
 
         // takes standing parts into the running phase, in the order they were built; parts the base already has are only recognised
@@ -1580,13 +1636,14 @@ namespace Oxide.Plugins
             return added;
         }
 
-        private void NewDraft(BasePlayer player)
+        private void NewDraft(BasePlayer player, ulong before = ulong.MaxValue, bool auto = false)
         {
             var job = JobOf(player);
             if (job != null && job.Restore) { SendReply(player, "End the preview first: /phase back."); return; }
             int n = 1;
             while (FindBase(player, "build" + n) != null) n++;
             var s = OpenSession(player, new BaseSave { Name = "build" + n });
+            MarkOld(player, s, before, auto);
             s.Tracking = true;
             UiKit.Toast(player, "Recording phase 0 of a new base. Middle mouse, then Phases", "circle-check", UiKit.Success);
         }
@@ -1900,7 +1957,7 @@ namespace Oxide.Plugins
             var player = planner.GetOwnerPlayer();
             var e = go.ToBaseEntity();
             if (player == null || e == null) return;
-            AutoTrack(player);
+            AutoTrack(player, e);
             if (!IsTracking(player)) return;
             timer.Once(TrackDelay, () => TrackBuilt(player, e));
         }
@@ -1910,7 +1967,7 @@ namespace Oxide.Plugins
             if (_quiet || deployer == null) return;
             var player = deployer.GetOwnerPlayer();
             if (player == null) return;
-            AutoTrack(player);
+            AutoTrack(player, entity);
             if (!IsTracking(player)) return;
             timer.Once(TrackDelay, () => { TrackBuilt(player, entity); TrackBuilt(player, slotEntity); });
         }
@@ -1930,6 +1987,13 @@ namespace Oxide.Plugins
         {
             var s = player != null ? SessionOf(player) : null;
             if (s == null || !s.Tracking || !Savable(e) || s.Map.ContainsKey(e.net.ID.Value)) return;
+            if (OntoOld(s, e))
+            {
+                s.Old.Add(e.net.ID.Value);
+                if (!s.OldTold) UiKit.Toast(player, "Built onto the base from before: not recorded in '" + s.Base.Name + "'", "info");
+                s.OldTold = true;
+                return;
+            }
             if (!s.HasAnchor) SetAnchor(s, e);
             var ent = MakeEnt(s, e);
             s.Pending.Add(EventFor(ent.Id, e, 0));
@@ -2426,6 +2490,7 @@ namespace Oxide.Plugins
         {
             var set = new HashSet<BaseEntity>();
             var buildings = new HashSet<ulong>();
+            bool looked = false;
             foreach (var nid in s.Map.Keys.ToList())
             {
                 var e = BaseNetworkable.serverEntities.Find(new NetworkableId(nid)) as BaseEntity;
@@ -2448,8 +2513,9 @@ namespace Oxide.Plugins
                     if (area.Stored && d != null && d.buildingID != 0) buildings.Add((ulong)d.buildingID);
                 }
             }
-            else if (buildings.Count == 0)
+            else if (buildings.Count == 0 && (s.Old == null || s.Pending.Count == 0))
             {
+                looked = true;
                 // nothing tracked yet: the building the player looks at
                 RaycastHit hit;
                 if (Physics.Raycast(player.eyes.HeadRay(), out hit, 40f, _constructionMask, QueryTriggerInteraction.Ignore))
@@ -2465,6 +2531,7 @@ namespace Oxide.Plugins
                 foreach (var e in building.buildingBlocks) if (Savable(e)) set.Add(e);
                 foreach (var e in building.decayEntities) if (Savable(e)) set.Add(e);
             }
+            if (!looked && s.Only == null && (area == null || area.Stored)) set.RemoveWhere(e => IsOld(s, e));      // the new base touches the old one
             foreach (var e in set.ToList()) AddChildren(e, set);
             return set.OrderBy(Depth).ThenBy(e => Mathf.Floor(e.transform.position.y / 1.5f))
                 .ThenBy(e => e is BuildingBlock && IsFoundation((BuildingBlock)e) ? 0 : 1).ThenBy(e => e.transform.position.y).ToList();
@@ -6383,7 +6450,7 @@ namespace Oxide.Plugins
             int built = 0, better = 0, removed = 0;
             if (b != null)
                 foreach (var ev in (IsOpen(b) ? b.Events.Skip(PhaseStart(b, running)) : Enumerable.Empty<Ev>()).Concat(s.Pending)) { if (ev.T == 0) built++; else if (ev.T == 1) better++; else removed++; }
-            ui.Text(card, 40, 39, 400, 18, built + " built  ·  " + better + " upgraded  ·  " + removed + " removed in this phase", 12, ui.T.Muted);
+            ui.Text(card, 40, 39, 400, 18, built + " built  ·  " + better + " upgraded  ·  " + removed + " removed in this phase" + (s?.Old != null && s.Old.Count > 0 ? "  ·  base from before left out" : ""), 12, ui.T.Muted);
 
             ui.Text(card, 20, 72, 90, 30, "Base", 13, ui.T.Muted);
             ui.Text(card, 20, 108, 90, 18, "Phase name", 13, ui.T.Muted);
@@ -11031,6 +11098,106 @@ namespace Oxide.Plugins
         }
 
         // RCON: change a saved base and keep or discard it, name and photo along with it, and power for what is loaded
+        // RCON: a new base is recorded while another one stands on the plot
+        [ConsoleCommand("base.oldtest")]
+        private void CcOldTest(ConsoleSystem.Arg arg)
+        {
+            if (arg.Connection != null || _testing) return;
+            _testing = true;
+            ClearTest();
+            _bases[TestId] = new List<BaseSave>();
+            var problems = new List<string>();
+            Action<bool, string> check = (ok, text) => { if (!ok) problems.Add(text); };
+            var at = new Vector3(0f, 700f, 700f);
+            BasePlayer bot = null;
+            try
+            {
+                bot = GameManager.server.CreateEntity("assets/prefabs/player/player.prefab", at + Vector3.up * 5f) as BasePlayer;
+                bot.enableSaving = false;
+                bot.userID = TestId;
+                bot.UserIDString = TestId.ToString();
+                bot.Spawn();
+                _testPlot = new Vector4(at.x, at.y, at.z, 30f);
+                const string foot = "foundation/foundation", wall = "wall/wall";
+                Func<string, float, float, BaseEntity, BaseEntity> put = (name, x, z, onto) =>
+                {
+                    bool block = name.Contains("/");
+                    var e = GameManager.server.CreateEntity(block ? "assets/prefabs/building core/" + name + ".prefab" : DeployPrefab(name), at + new Vector3(x, block ? 0f : 0.1f, z));
+                    e.OwnerID = TestId;
+                    if (e is StabilityEntity) ((StabilityEntity)e).grounded = true;
+                    e.Spawn();
+                    if (onto == null) ((DecayEntity)e).AttachToBuilding(BuildingManager.server.NewBuildingID()); else ((DecayEntity)e).AttachToBuilding((DecayEntity)onto);
+                    return e;
+                };
+                Func<string, float, float, BaseEntity, BaseEntity> build = (name, x, z, onto) => { var e = put(name, x, z, onto); TrackBuilt(bot, e); return e; };
+                Func<BaseSave, int> parts = x => Replay(x, x.Events.Count).Count(p => p.Value.Built);
+                Func<List<BaseEntity>> all = () => IslandParts(_testPlot.Value, e => e.OwnerID == TestId && Savable(e));
+
+                // the old one, recorded and saved
+                NewDraft(bot);
+                var a = build(foot, 0f, 0f, null);
+                build(foot, 3f, 0f, a);
+                build(wall, 1.5f, 0f, a);
+                SavePhase(bot, SessionOf(bot), "old", false, true);
+                var oldBase = SessionOf(bot).Base;
+                check(parts(oldBase) == 3, "the first base has " + parts(oldBase) + " parts");
+
+                // a new one beside it: a box and a wall in the old one are not part of it, a foundation that touches it is
+                NewDraft(bot);
+                var s = SessionOf(bot);
+                check(s.Base != oldBase && s.Old?.Count == 3, "start: " + s.Old?.Count + " old parts instead of 3");
+                build("box.wooden.large", 0f, 0f, a);
+                check(s.Map.Count == 0, "a box in the old base is recorded");
+                var n = build(foot, 15f, 0f, null);
+                build(wall, 15f, 1.5f, n);
+                build(wall, 0f, 1.5f, a);
+                check(s.Map.Count == 2, s.Map.Count + " parts recorded instead of 2");
+                build(foot, 6f, 0f, a);
+                check(SavePhase(bot, s, "new", false, true) == Saved.Done && parts(s.Base) == 3, "phase 0 of the new base has " + parts(s.Base) + " parts instead of 3");
+                check(parts(oldBase) == 3, "the old base changed");
+
+                // scan: what stands without a record joins, the old one only when asked twice
+                put(foot, 15f, 9f, null);
+                int left;
+                check(Scan(s, all(), out left) == 1 && left == 5, "scan takes the old base, or not the new part: " + left + " left out");
+                check(Scan(s, all(), out left) == 0 && left == 5, "the next scan takes the old base");
+                check(Scan(s, all(), out left) == 5 && left == 0, "the second scan in a row does not take the old base");
+
+                // everything of the new one torn down while he looks at the old one: that one is not saved in its place
+                NewDraft(bot);
+                s = SessionOf(bot);
+                var lone = build(foot, -15f, 0f, null);
+                s.Map.Remove(lone.net.ID.Value);
+                lone.Kill();
+                check(Snapshot(bot, s, null).Count == 0, "the old base is taken when nothing of the new one stands");
+
+                // begun by itself with a box in a base nobody recorded: that base is meant
+                foreach (var e in all()) e.Kill();
+                _sessions.Remove(TestId);
+                a = put(foot, 0f, 0f, null);
+                put(foot, 3f, 0f, a);
+                put(foot, 15f, 0f, null);
+                var box = put("box.wooden.large", 0f, 0f, a);
+                NewDraft(bot, box.net.ID.Value, true);
+                s = SessionOf(bot);
+                check(s.Old?.Count == 3, "begun by itself: " + s.Old?.Count + " old parts instead of 3");
+                TrackBuilt(bot, box);
+                check(SavePhase(bot, s, "auto", false, true) == Saved.Done && parts(s.Base) == 3, "begun by itself: " + parts(s.Base) + " parts instead of 3");
+            }
+            catch (Exception e) { problems.Add(e.ToString()); }
+            finally
+            {
+                _testPlot = null;
+                _sessions.Remove(TestId);
+                ClearTestParts();
+                if (bot != null && !bot.IsDestroyed) bot.Kill();
+                _bases.Remove(TestId);
+                SaveData();
+                _testing = false;
+            }
+            Puts("base.oldtest: " + (problems.Count == 0 ? "PASS" : "FAIL\n" + string.Join("\n", problems)));
+        }
+
         [ConsoleCommand("base.edittest")]
         private void CcEditTest(ConsoleSystem.Arg arg)
         {

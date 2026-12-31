@@ -20,7 +20,7 @@ namespace Oxide.Plugins
             "Symmetry: name one bed and the others get the name too, teammates' beds beside them as well, N becomes S on the other side",
             "Mortar: get on one and you see where the shell lands, /mortar switches it",
             "Autofill: boxes you place or spray into an ammo, guns ... box are filled, lockers too; /easybox get ammo fills any box you hit",
-            "Phases: back to the end of the last phase, and for every gone part you choose mistake or wanted",
+            "Phases: start a new base while the old one still stands on your plot, the old one is left out by itself",
             "Bases and modules you save go to GitHub by themselves and come from there every 10 minutes (only who may /ver update, /ver auto switches it)",
             "/admin only turns noclip, god mode and buffs off, admin commands keep working",
             "Hammer: left click upgrades to your building grade, off in the menu under Building grade"
