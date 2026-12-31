@@ -2620,6 +2620,126 @@ namespace Oxide.Plugins
         private List<BaseEntity> TwinsOf(BasePlayer player, BaseEntity source) =>
             HasBuffs(player) && StateOf(player).ActiveOrder > 1 ? Mine(player, DeployableTwins(source, StateOf(player))) : null;
 
+        // ---- a bed gets a name: the symmetric ones and those of teammates beside them too, N becomes S, SW becomes NE ----
+
+        private void CanRenameBed(BasePlayer player, SleepingBag bed, string name)
+        {
+            if (player == null || bed == null || !HasBuffs(player) || StateOf(player).ActiveOrder < 2) return;
+            NextTick(() =>          // the game has checked and shortened the name by then
+            {
+                if (bed == null || bed.IsDestroyed || player == null) return;
+                var team = new HashSet<ulong>(player.Team?.members ?? new List<ulong>()) { player.userID, bed.deployerUserID };
+                int named = NameTwins(bed, StateOf(player), team, beds => Mine(player, beds));
+                if (named > 0) SendReply(player, "Symmetry: " + named + (named == 1 ? " more bed" : " more beds") + " named.");
+            });
+        }
+
+        private const float BesideBed = 4f;       // a teammate's bed this close belongs to the same spot
+
+        private static int NameTwins(SleepingBag bed, BuildState state, HashSet<ulong> team, System.Func<List<SleepingBag>, List<SleepingBag>> allowed)
+        {
+            Vector3 center = state.Center, from = bed.transform.position;
+            var spots = Spots(bed, state).Select(s => s.Key).ToList();
+            var names = new Dictionary<SleepingBag, string>();
+            foreach (var spot in new[] { from }.Concat(spots))
+            {
+                string name = TurnName(bed.niceName, Bearing(spot - center) - Bearing(from - center));
+                if (spot != from) foreach (var twin in SameAt(bed, spot).OfType<SleepingBag>()) names[twin] = name;
+                var near = new List<SleepingBag>();
+                Vis.Entities(spot, BesideBed, near);
+                // of every teammate the nearest one; own beds beside it have their own names
+                foreach (var his in near.Where(b => b != null && !b.IsDestroyed && b.isServer && b.deployerUserID != 0 && b.deployerUserID != bed.deployerUserID && Mathf.Abs(b.transform.position.y - spot.y) < 1.5f)
+                    .Distinct().OrderBy(b => Vector3.Distance(b.transform.position, spot)).GroupBy(b => b.deployerUserID).Select(g => g.First()))
+                    if (!names.ContainsKey(his)) names[his] = name;
+            }
+            names.Remove(bed);
+            int named = 0;
+            foreach (var b in allowed(names.Keys.Where(b => b.deployerUserID == 0 || team.Contains(b.deployerUserID)).ToList()))
+            {
+                if (b.niceName == names[b]) continue;
+                b.niceName = names[b];
+                b.SendNetworkUpdate();
+                b.NotifyPlayer(b.deployerUserID);
+                named++;
+            }
+            return named;
+        }
+
+        private static float Bearing(Vector3 v) => Mathf.Atan2(v.x, v.z) * Mathf.Rad2Deg;       // 0 = north, 90 = east
+
+        private static readonly string[] Winds = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }, LongWinds = { "north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest" };
+
+        // The last direction in the name, turned. Short ones count in capitals, or in any case as the last word ("compound n")
+        private static string TurnName(string name, float degrees)
+        {
+            var found = System.Text.RegularExpressions.Regex.Matches(name ?? "", @"(?<![\w'’])(?:(north|south)[ -]?(east|west)|north|south|east|west|[ns][ew]?|[ew])(?![\w'’])", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                .Cast<System.Text.RegularExpressions.Match>().Where(m => m.Length > 2 || m.Value == m.Value.ToUpperInvariant() || m.Index + m.Length == name.TrimEnd().Length).LastOrDefault();
+            if (found == null) return name;
+            string word = found.Value, plain = word.Replace(" ", "").Replace("-", "");
+            bool full = plain.Length > 2;
+            int at = System.Array.FindIndex(full ? LongWinds : Winds, w => string.Equals(w, plain, System.StringComparison.OrdinalIgnoreCase));
+            string turned = (full ? LongWinds : Winds)[(int)Mathf.Repeat(at + Mathf.Round(degrees / 45f), 8f)];
+            if (word == word.ToUpperInvariant()) turned = turned.ToUpperInvariant();
+            else if (word == word.ToLowerInvariant()) turned = turned.ToLowerInvariant();
+            else turned = char.ToUpperInvariant(turned[0]) + turned.Substring(1);
+            string all = name.Substring(0, found.Index) + turned + name.Substring(found.Index + word.Length);
+            return all.Length > 24 ? all.Substring(0, 22) + ".." : all;       // as the game does
+        }
+
+        private void BedTest(List<string> problems)
+        {
+            foreach (var t in new[]
+            {
+                "Respawn Compound N|180|Respawn Compound S", "Base SW|180|Base NE", "N|90|E", "compound n|180|compound s", "NW 2|90|NE 2", "Tom's E|180|Tom's W", "North Gate|180|South Gate", "north-west|180|southeast",
+                "Main|180|Main", "so far n|120|so far se", "S|-90|E", "N|240|SW", "s bed|180|s bed", "Respawn at Compound XX N|135|Respawn at Compound XX SE"
+            })
+            {
+                var p = t.Split('|');
+                string got = TurnName(p[0], float.Parse(p[1], System.Globalization.CultureInfo.InvariantCulture)), want = p[2].Length > 24 ? p[2].Substring(0, 22) + ".." : p[2];
+                if (got != want) problems.Add("bed name " + t + ": " + got);
+            }
+            const ulong me = 2UL, mate = 3UL, stranger = 4UL;
+            var at = new Vector3(300f, 760f, -400f);
+            var beds = new List<SleepingBag>();
+            System.Func<Vector3, ulong, SleepingBag> put = (v, who) =>
+            {
+                var b = (SleepingBag)GameManager.server.CreateEntity(PartPrefab("bed"), at + v, Quaternion.identity);
+                b.OwnerID = me;
+                b.deployerUserID = who;
+                b.enableSaving = false;
+                b.Spawn();
+                beds.Add(b);
+                return b;
+            };
+            try
+            {
+                foreach (int mode in new[] { 2, 4, MirrorB })
+                {
+                    var state = new BuildState { AutoLock = false, AutoPower = false, HasCenter = true, Center = at, Enabled = true };
+                    state.Orders.Add(mode);
+                    var mine = put(new Vector3(-1f, 0f, 12f), me);
+                    var his = put(new Vector3(1.5f, 0f, 12f), mate);
+                    put(new Vector3(-3.5f, 0f, 12f), stranger).niceName = "his own";
+                    put(new Vector3(-1f, 0f, 9.5f), me).niceName = "second";
+                    Physics.SyncTransforms();
+                    CopyDeployable(null, mine, state);
+                    CopyDeployable(null, his, state);
+                    Physics.SyncTransforms();
+                    foreach (var b in SleepingBag.sleepingBags) if (b != null && !b.IsDestroyed && b.OwnerID == me && Vector3.Distance(b.transform.position, at) < 30f && !beds.Contains(b)) beds.Add(b);
+                    mine.niceName = "Respawn Compound N";
+                    int named = NameTwins(mine, state, new HashSet<ulong> { me, mate }, x => x);
+                    string all = string.Join(", ", beds.Where(b => !b.IsDestroyed).Select(b => b.deployerUserID + b.niceName.Replace("Respawn Compound", "")).OrderBy(x => x, System.StringComparer.Ordinal).ToArray());
+                    string wanted = mode == 4 ? "2 E, 2 N, 2 S, 2 W, 2second, 3 E, 3 N, 3 S, 3 W, 4his own" : "2 N, 2 S, 2second, 3 N, 3 S, 4his own";
+                    if (all != wanted || named != (mode == 4 ? 7 : 3)) problems.Add("beds " + ModeName(mode) + ": " + named + " named, " + all);
+                    foreach (var b in beds) if (!b.IsDestroyed) b.Kill();
+                    beds.Clear();
+                    Physics.SyncTransforms();
+                }
+            }
+            catch (System.Exception e) { problems.Add("beds: " + e); }
+            finally { foreach (var b in beds) if (b != null && !b.IsDestroyed) b.Kill(); }
+        }
+
         // deployables: same prefab at the symmetric pivots
         private static List<BaseEntity> DeployableTwins(BaseEntity source, BuildState state)
         {
@@ -5968,6 +6088,7 @@ namespace Oxide.Plugins
             finally
             {
                 MirrorTest(problems);
+                BedTest(problems);
                 foreach (var e in cupboards) if (!e.IsDestroyed) e.Kill();
                 foreach (var b in all()) b.Kill();
                 clear();
@@ -6125,6 +6246,7 @@ namespace Oxide.Plugins
                 copy.OwnerID = source.OwnerID;
                 copy.enableSaving = source.enableSaving;
                 copy.skinID = source.skinID;
+                if (copy is SleepingBag) ((SleepingBag)copy).deployerUserID = ((SleepingBag)source).deployerUserID;      // read in Spawn; else nobody can respawn there
                 copy.Spawn();
                 var decay = copy as DecayEntity;
                 if (decay != null) decay.AttachToBuilding(null);
