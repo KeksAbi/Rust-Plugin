@@ -1280,6 +1280,32 @@ namespace Oxide.Plugins
             return null;
         }
 
+        // another one of this name comes from GitHub: his own gets a free name and stays as it is. true = done, else why not
+        private object SyncRename(BasePlayer player, string path, string to)
+        {
+            string name = System.IO.Path.GetFileNameWithoutExtension(path);
+            if (!ValidName(to)) return "cannot be renamed";
+            if (!path.StartsWith("modules/"))
+            {
+                var b = FindBase(player, name);
+                if (b == null || FindBase(player, to) != null) return "cannot be renamed";
+                if (SessionOf(player)?.Base == b) return "is being recorded right now";
+                Rename(player, b, to);
+                if (b.Name == to) return true;
+                return "cannot be renamed";
+            }
+            var list = ModulesOf(player.userID);
+            var m = list.FirstOrDefault(x => x.Save.Name == name);
+            if (m == null || list.Any(x => x.Save.Name == to)) return "cannot be renamed";
+            m.Save.Name = to;
+            InvalidateCaches(m.Save);
+            WriteSafe(ModuleFile, _modules);
+            return true;
+        }
+
+        // every server counts for itself: a "build1" of his from another server is a different base
+        private bool Used(BasePlayer player, string name) => FindBase(player, name) != null || true.Equals(Sync?.Call("SyncUsed", (ulong)player.userID, "bases/" + name + ".json"));
+
         private static bool Readable(BaseSave b) => b != null && ValidName(b.Name) && b.Ents != null && b.Events != null && b.Phases != null && b.Phases.Count > 0;
 
         // what hangs on a saved base that is gone: its recording and its photos
@@ -1758,7 +1784,7 @@ namespace Oxide.Plugins
             var job = JobOf(player);
             if (job != null && job.Restore) { SendReply(player, "End the preview first: /phase back."); return; }
             int n = 1;
-            while (FindBase(player, "build" + n) != null) n++;
+            while (Used(player, "build" + n)) n++;
             var s = OpenSession(player, new BaseSave { Name = "build" + n });
             MarkOld(player, s, before, auto);
             s.Tracking = true;
@@ -5232,7 +5258,7 @@ namespace Oxide.Plugins
             if (name == null)
             {
                 int n = 1;
-                while (FindBase(player, "quick" + n) != null) n++;
+                while (Used(player, "quick" + n)) n++;
                 name = "quick" + n;
             }
             name = CleanName(name);
@@ -10468,6 +10494,11 @@ namespace Oxide.Plugins
                             string basePath = "bases/" + m.Save.Name + ".json", asBase = JsonConvert.SerializeObject(Portable(m.Save));
                             check(SyncImport(bot, basePath, asBase, false) == null && SyncExport(bot).ContainsKey(basePath), "sync: base not taken");
                             check(SyncImport(bot, basePath, asBase.Replace("\"Desc\":\"\"", "\"Desc\":\"x\""), false) != null, "sync: wrote over a base");
+                            string free = "bases/sync-free.json";
+                            check(true.Equals(SyncRename(bot, basePath, "sync-free")) && SyncExport(bot).ContainsKey(free) && !SyncExport(bot).ContainsKey(basePath) && SyncRename(bot, basePath, "x") is string, "sync: base not renamed");
+                            check(SyncImport(bot, basePath, asBase, false) == null && SyncRename(bot, basePath, "sync-free") is string, "sync: both bases, or two of one name");
+                            string was = m.Save.Name;
+                            check(true.Equals(SyncRename(bot, path, "sync-free")) && m.Save.Name == "sync-free" && true.Equals(SyncRename(bot, "modules/sync-free.json", was)) && m.Save.Name == was, "sync: module not renamed");
                             if (_bases.Remove(997)) SaveData();
                             Publish(bot, m, false);
                             check(shown() == null, "browser: still shown");

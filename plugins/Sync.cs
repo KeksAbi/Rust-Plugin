@@ -38,6 +38,7 @@ namespace Oxide.Plugins
             public Dictionary<string, string[]> Known = new Dictionary<string, string[]>();    // item -> hash of the content here and git hash on GitHub at the last sync
             public Func<Dictionary<string, string>> Export = () => new Dictionary<string, string>();
             public Func<string, string, bool, string> Import;
+            public Func<string, string, string> Rename;                 // path, new name; null = done, else why not
             public Func<string, Dictionary<string, string>> Tree;       // commit -> path -> git hash
             public Func<string, string, byte[]> Fetch;                  // commit, path
             public Action Race;                 // only the test: somebody else is faster
@@ -47,6 +48,7 @@ namespace Oxide.Plugins
         {
             public Dictionary<string, byte[]> Send = new Dictionary<string, byte[]>(), Take = new Dictionary<string, byte[]>();
             public Dictionary<string, string> Tree;
+            public Dictionary<string, string> Free = new Dictionary<string, string>();      // taken although another one of this name is here: that one gets this name
             public List<string> Clash = new List<string>(), Other = new List<string>(), Done = new List<string>(), Notes = new List<string>();     // Other: waits for the other direction
             public Dictionary<string, string> State = new Dictionary<string, string>();     // of the clashes: both hashes
             public bool Again;      // something could not be taken right now
@@ -235,7 +237,12 @@ namespace Oxide.Plugins
         {
             var lines = new List<string>();
             if (plan.Done.Count > 0) lines.Add("<color=#40ff40>" + (push ? "On GitHub" : "From GitHub") + "</color>: " + Names(plan.Done));
-            var clash = plan.Clash.Where(p => _named.Add(side.Id + "|" + p + "|" + plan.State[p])).ToList();
+            var clash = plan.Clash.Where(p => _named.Add(side.Id + "|" + p + "|" + plan.State[p] + (push ? "|push" : ""))).ToList();
+            if (push && clash.RemoveAll(p => !plan.State[p].EndsWith("|") && !plan.State[p].StartsWith("|")) > 0)
+            {
+                _seen.Remove(side.Id);      // fetching keeps both
+                _look.Enqueue(new KeyValuePair<ulong, string>(side.Id, Newest));
+            }
             if (clash.Count > 0) lines.Add("<color=#ffb040>Different here and on GitHub, left alone</color>: " + Names(clash) + ". /ver push force = yours, /ver update force = the ones from GitHub");
             lines.AddRange(plan.Notes.Where(n => _named.Add(side.Id + "|" + n)));
             return string.Join("\n", lines.ToArray());
@@ -286,7 +293,21 @@ namespace Oxide.Plugins
                 return files;
             };
             side.Import = (path, json, replace) => BaseManager == null || player == null || !player.IsConnected ? "you have left" : BaseManager.Call("SyncImport", player, path, json, replace) as string;
+            side.Rename = (path, name) =>
+            {
+                if (BaseManager == null || player == null || !player.IsConnected) return "you have left";
+                var done = BaseManager.Call("SyncRename", player, path, name);
+                return true.Equals(done) ? null : done as string ?? "needs the newest BaseManager";
+            };
             return side;
+        }
+
+        // from BaseManager, which looks for a name: has he something of this name on GitHub? Only what is known already, it must not wait
+        private object SyncUsed(ulong id, string path)
+        {
+            Lazy<string> folder;
+            var tree = _tree.Value;
+            return tree != null && IsOwn(path) && _folders.TryGetValue(id, out folder) && folder.IsValueCreated && tree.ContainsKey(path.Insert(path.IndexOf('/') + 1, folder.Value + "/"));
         }
 
         // ---- what is here ----
@@ -427,6 +448,12 @@ namespace Oxide.Plugins
                         catch (JsonException) { }
                 }
                 if (what == "clash" && force) what = push ? (data == null ? "" : "send") : there == null ? "" : "take";
+                // two different ones: the one here gets another name, so both stay
+                if (what == "clash" && !push && data != null && there != null && IsOwn(path) && side.Rename != null)
+                {
+                    plan.Free[path] = FreeName(path, p => local.Keys.Concat(tree.Keys).Concat(plan.Free.Values).Contains(p, StringComparer.OrdinalIgnoreCase));
+                    what = "take";
+                }
                 if (what == "same") side.Known[Key(side, path)] = new[] { here, there };
                 else if (what == "clash") { plan.Clash.Add(path); plan.State[path] = here + "|" + there; }
                 else if (what == "send" && push) plan.Send[path] = data;
@@ -434,6 +461,16 @@ namespace Oxide.Plugins
                 else if (what != "") plan.Other.Add(path);
             }
             return plan;
+        }
+
+        // bases/build1.json -> bases/build1-2.json; a name has 24 characters at most
+        private static string FreeName(string path, Func<string, bool> used)
+        {
+            string folder = path.Substring(0, path.IndexOf('/') + 1), name = Path.GetFileNameWithoutExtension(path), free;
+            if (name.Length > 20) name = name.Substring(0, 20);
+            int n = 2;
+            while (used(free = folder + name + "-" + n + ".json")) n++;
+            return free;
         }
 
         private static bool Twins(string a, string b) => a != b && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -472,7 +509,7 @@ namespace Oxide.Plugins
             var now = Local(side);
             foreach (var item in plan.Take)
             {
-                string path = item.Key, no = null;
+                string path = item.Key, no = null, free;
                 byte[] old, before;
                 now.TryGetValue(path, out old);
                 local.TryGetValue(path, out before);
@@ -481,8 +518,16 @@ namespace Oxide.Plugins
                     string content = Content(path, item.Value);
                     if ((old == null) != (before == null) || old != null && !old.SequenceEqual(before)) no = "was changed just now, left alone";
                     else if (!IsOwn(path)) Swap(side, Path.Combine(side.Data, Path.GetFileName(path)), item.Value);
+                    else if (plan.Free.TryGetValue(path, out free) && (no = side.Rename(path, Path.GetFileNameWithoutExtension(free))) != null) { }
                     else
                     {
+                        if (free != null)
+                        {
+                            side.Known.Remove(Key(side, path));
+                            plan.Notes.Add("Another " + Names(new[] { path }) + " was on GitHub. Both are here now, yours is called " + Path.GetFileNameWithoutExtension(free));
+                            plan.Other.Add(free);
+                            old = null;
+                        }
                         if (old != null) Save(side, path.Replace('/', '_'), old);
                         _importing = true;      // no save of his: it must not go back to GitHub
                         try { no = side.Import(path, Encoding.UTF8.GetString(item.Value).TrimStart('\uFEFF'), old != null || force); }
@@ -667,7 +712,7 @@ namespace Oxide.Plugins
         {
             string text = plan.Done.Count > 0 ? "<color=#40ff40>" + (push ? "On GitHub now" : "Taken from GitHub") + "</color>: " + Names(plan.Done) + (push ? ". It comes to you on every server." : "")
                 : plan.Clash.Count + plan.Notes.Count > 0 ? (push ? "Nothing was sent." : "Nothing was taken.") : push ? "Nothing new to send." : "Bases, modules and map data are up to date.";
-            if (plan.Clash.Count > 0) text += "\n<color=#ffb040>Different here and on GitHub, left alone</color>: " + Names(plan.Clash) + "\n/ver push force = yours to GitHub, /ver update force = the ones from GitHub to you";
+            if (plan.Clash.Count > 0) text += "\n<color=#ffb040>Different here and on GitHub, left alone</color>: " + Names(plan.Clash) + "\n/ver push force = yours to GitHub, /ver update force = the ones from GitHub to you" + (push && plan.Clash.Any(IsOwn) ? ", /ver update = keep both bases" : "");
             if (plan.Other.Count > 0) text += "\n" + (push ? "Newer on GitHub, /ver update brings: " : "Changed only here, /ver push sends: ") + Names(plan.Other);
             if (plan.Notes.Count > 0) text += "\n" + string.Join("\n", plan.Notes.ToArray());
             if (side.Id != 0 && !side.Personal) text += "\nBases and modules need the newest BaseManager.";
@@ -748,13 +793,14 @@ namespace Oxide.Plugins
                 check(taken && !second && done == true && onHub(fort) == mine[fort], "command during the automatic one");
 
                 _fake = b;
+                b.Head = () => Line(hub, "rev-parse " + Main);
                 his[fort] = "{\"V\":3}";
                 Changed(2);
                 while (works()) yield return null;
-                check(_heard.Count == 1 && _heard[0].Contains("left alone") && onHub(fort) == mine[fort], "conflict");
+                check(_heard.Count == 2 && _heard[0].Contains("Both are here") && his[fort].StartsWith("{\"V\":2") && onHub("bases/fort-2.json") == "{\"V\":3}" && onHub(fort) == mine[fort], "same name: keeps both");
                 Changed(2);
                 while (works()) yield return null;
-                check(_heard.Count == 0, "conflict named twice");
+                check(_heard.Count == 0, "same name: not quiet afterwards");
 
                 string clone = b.Clone, url = b.Url;
                 b.Clone += "2";
@@ -807,6 +853,7 @@ namespace Oxide.Plugins
             var side = new Side { Id = id, Personal = true, Url = "file:///" + hub.Clone.Replace('\\', '/'), Clone = Path.Combine(folder, "clone"), Backup = Path.Combine(folder, "backup"), Data = folder, Map = "test_map", MapFile = Path.Combine(folder, "test_map.map") };
             side.Export = () => new Dictionary<string, string>(bases);
             side.Import = (path, json, replace) => { if (bases.ContainsKey(path) && !replace) return "is different here"; bases[path] = json.Replace("}", ",\"New\":0}"); return null; };
+            side.Rename = (path, name) => { string to = path.Substring(0, path.IndexOf('/') + 1) + name + ".json"; if (bases.ContainsKey(to)) return "cannot be renamed"; bases[to] = bases[path]; bases.Remove(path); return null; };
             side.Tree = commit => Text(hub, "ls-tree -r -z " + commit).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).ToDictionary(l => l.Split('\t')[1], l => l.Split('\t')[0].Split(' ')[2]);
             side.Fetch = (commit, path) => Git(hub, "cat-file blob " + commit + ":" + Far(side, path));
             return side;
@@ -866,7 +913,7 @@ namespace Oxide.Plugins
                 mine[fort] = "{\"V\":3}";
                 push(a, false);
                 his[fort] = "{\"V\":4}";
-                check(push(b, false).Clash.Single() == fort && update(b, false).Clash.Single() == fort && his[fort] == "{\"V\":4}" && onHub(fort) == "{\"V\":3}", "both changed: touched");
+                check(push(b, false).Clash.Single() == fort && his[fort] == "{\"V\":4}" && onHub(fort) == "{\"V\":3}", "both changed: touched");
                 check(push(b, true).Done.Single() == fort && onHub(fort) == "{\"V\":4}", "push force");
                 mine[fort] = "{\"V\":6}";
                 p = update(a, true);
@@ -928,6 +975,14 @@ namespace Oxide.Plugins
                 a.Folder = b.Folder;
                 p = update(a, false);
                 check(mine.Count == 2 && mine[fort].StartsWith("{\"V\":21"), "his bases on another server: " + Words(p, false, a));
+                // his base here has the name of another one there: both stay, the one here gets a new name and goes up too
+                const string second = "bases/fort-2.json";
+                mine[fort] = "{\"V\":30}";
+                a.Known.Clear();
+                p = update(a, false);
+                check(p.Clash.Count == 0 && mine[fort].StartsWith("{\"V\":21") && mine[second] == "{\"V\":30}" && p.Other.Single() == second && mine.Count == 3, "same name: " + Words(p, false, a));
+                check(push(a, false).Done.Single() == second && onHub("bases/bbbb/fort-2.json") == mine[second] && onHub("bases/bbbb/fort.json") == his[fort] && update(a, false).Done.Count == 0, "same name: not sent");
+                check(FreeName("bases/abcdefghijklmnopqrstuvwx.json", x => x.EndsWith("-2.json")) == "bases/abcdefghijklmnopqrst-3.json", "free name");
                 his["bases/big.json"] = "{\"V\":\"" + new string('x', MaxSize) + "\"}";
                 check(push(b, false).Notes.Single().Contains("too big") && FolderOf(1) == "5c6427d98b5554be3295", "limits");
 
