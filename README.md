@@ -250,7 +250,8 @@ Saving by hand:
    recording that already runs.
 2. The first `/base save <name>` also names a base that is still called `build1`, `build2`... `/base save [phase name]` stores what happened since the last save as the next phase. `/base save finish` stores
    the last phase. If parts from earlier phases were removed, a prompt asks whether they were a mistake
-   (`/base yes` takes them out of the earlier phases, `/base no`, default no after 30 s: the removal then belongs to the new phase).
+   (`/base yes` takes them out of the earlier phases, `/base no`, "Show me" marks them where they stood: look at a part and press E to switch it between mistake (red) and wanted (green), R leads back to the question, where "Save my choice" keeps the choice for each part; default no after 30 s: the removal then belongs to the new phase).
+   "Back to the end of phase N" under the list of phases in the menu drops what was built since then, in the save and in the world (asks first, `/undo` brings it back).
    Every save and autosave also stores what is in boxes, lockers and turrets, so previews and loads show them filled. All
    phases show the latest contents. After filling boxes of a finished base, `/base save` (or `/base register`) stores them.
 3. `/base area` saves an existing base that was not recorded: hit two corners with the hammer, set the height in the

@@ -526,7 +526,9 @@ namespace Oxide.Plugins
             ui.ScrollWas = ui.Entering ? null : s.Scroll;
             if (opening) Frame(ui, fresh, player);
             if (opening || s.Nav != nav) { if (board) BoardNav(ui, page, nav.EndsWith("+"), !opening); else DrawNav(ui, nav, !opening); }
-            ui.Add(PageBox, Window, Ui.Group(turning && ui.Motion ? PageTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + (board ? Ui.Rect(0f, BoardNavH, BoardW, BoardPage) : Ui.Rect(0f, NavH, WindowW, WindowH - NavH)), turning && ui.Motion ? 0.08f : 0f, opening ? null : PageBox);
+            // The box stays where it is and only what is in it is drawn again: a new box would lie above the scroll list and hide it
+            if (ui.Entering) ui.Add(PageBox, Window, Ui.Group(turning && ui.Motion ? PageTime : 0f) + "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + (board ? Ui.Rect(0f, BoardNavH, BoardW, BoardPage) : Ui.Rect(0f, NavH, WindowW, WindowH - NavH)), turning && ui.Motion ? 0.08f : 0f, opening ? null : PageBox);
+            ui.Root = ui.Add(PageBox + ".in", PageBox, "{\"type\":\"UnityEngine.UI.Image\",\"color\":\"0 0 0 0\",\"blocksRaycast\":false}" + Ui.Full, 0f, ui.Entering ? null : PageBox + ".in");
             if (board)
             {
                 ui.PageY = BoardNavH;
@@ -534,7 +536,7 @@ namespace Oxide.Plugins
                 {
                     const int w = WindowW, h = WindowH - NavH;
                     float x = (BoardW - w) / 2f, y = (BoardPage - h) / 2f;
-                    ui.Root = ui.Panel(PageBox, x, y, w, h, Board.Window);
+                    ui.Root = ui.Panel(ui.Root, x, y, w, h, Board.Window);
                     ui.Outline(ui.Root, 0f, 0f, w, h, Board.Edge, 0);
                     ui.PageX = x;
                     ui.PageY += y;

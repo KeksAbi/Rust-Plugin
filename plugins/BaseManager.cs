@@ -195,6 +195,8 @@ namespace Oxide.Plugins
             public HashSet<int> Earlier;
             public List<BaseEntity> World;
             public Timer Timeout;
+            public bool Shown;                        // he looks at the marked parts, the question waits
+            public HashSet<int> Wanted = new HashSet<int>();      // of Earlier: judged one by one as part of the build, the rest are mistakes
         }
 
         // ---------- setup ----------
@@ -2524,14 +2526,7 @@ namespace Oxide.Plugins
             {
                 var ask = new Ask { Events = events, Label = label, Finish = finish, Earlier = earlier, World = world };
                 s.Ask = ask;
-                ulong uid = player.userID;
-                ask.Timeout = timer.Once(AskTimeout, () =>
-                {
-                    if (s.Ask != ask) return;
-                    var p = BasePlayer.FindByID(uid);
-                    if (p != null) Answer(p, false);
-                    else s.Ask = null;
-                });
+                WaitForAnswer(player.userID, s, AskTimeout);
                 ShowAsk(player, earlier.Count);
                 SendReply(player, "<color=#ff4030>Warning:</color> " + earlier.Count + " parts from earlier phases were demolished. Were they a mistake? /base yes takes them out of the earlier phases too, /base no shows them there and removes them in this phase (default no, after " + AskTimeout + " s).");
                 return Saved.Asked;
@@ -2657,20 +2652,124 @@ namespace Oxide.Plugins
             return Vector3.Distance(EntWorld(s.O, s.Yaw, ent, byEnt, out rot), e.transform.position) < limit;
         }
 
-        private void ShowAsk(BasePlayer player, int count)
+        private void WaitForAnswer(ulong uid, Session s, float seconds)
         {
-            UiKit.Panel(player, AskUi, "Overlay", 0.5f, 0.5f, 0, 0, 420, 190, true, ui =>
+            var ask = s.Ask;
+            ask.Timeout?.Destroy();
+            ask.Timeout = timer.Once(seconds, () =>
+            {
+                if (s.Ask != ask) return;
+                var p = BasePlayer.FindByID(uid);
+                if (p != null) Answer(p, false);
+                else s.Ask = null;
+            });
+        }
+
+        // The question makes way for the parts it is about: red where they stood, with their name, seen through walls. E brings it back
+        private void ShowMistakes(BasePlayer player)
+        {
+            var s = SessionOf(player);
+            var ask = s?.Ask;
+            if (ask == null || ask.Shown) return;
+            ask.Shown = true;
+            WaitForAnswer(player.userID, s, AskTimeout * 4f);
+            UiKit.Hide(player, AskUi);
+            ShowAskHint(player, ask);
+            MarkMistakes(player, s, ask, 0);
+        }
+
+        private static void ShowAskHint(BasePlayer player, Ask ask) =>
+            UiKit.Panel(player, AskUi, "Hud", 0.5f, 1f, 0, -88, 420, 46, false, ui => AskHint(ui, ask.Earlier.Count - ask.Wanted.Count, ask.Wanted.Count));
+
+        private static void AskHint(UiKit.Ui ui, int mistakes, int wanted) =>
+            ui.Text(ui.Root, 8, 3, 404, 40, "<color=#FF5050>RED</color> mistake: " + mistakes + "   <color=#40FF40>GREEN</color> wanted: " + wanted + "\n<b>Look at a part + E</b> switches it   <b>R</b> done", 13, ui.T.Text, TextAnchor.MiddleCenter);
+
+        // the gone part he looks at, -1 = none
+        private static int AimedMistake(Session s, Ask ask, Vector3 eyes, Vector3 forward)
+        {
+            var byEnt = s.Base.Ents.ToDictionary(e => e.Id);
+            int found = -1;
+            float best = 9f;                          // degrees beside the middle of the part
+            foreach (int id in ask.Earlier)
+            {
+                Ent ent;
+                Quaternion rot;
+                if (!byEnt.TryGetValue(id, out ent)) continue;
+                var to = MiddleOf(s, ent, byEnt) - eyes;
+                float off = Vector3.Angle(forward, to);
+                if (to.magnitude > 60f || off >= best) continue;
+                best = off;
+                found = id;
+            }
+            return found;
+        }
+
+        private static Vector3 MiddleOf(Session s, Ent ent, Dictionary<int, Ent> byEnt)
+        {
+            Quaternion rot;
+            var at = EntWorld(s.O, s.Yaw, ent, byEnt, out rot);
+            var bounds = GameManager.server.FindPrefab(ent.Prefab)?.GetComponent<BaseEntity>()?.bounds;
+            return bounds.HasValue ? at + rot * bounds.Value.center : at;
+        }
+
+        // what hangs on a mistake is one too, and what a wanted part hangs on is wanted
+        private static void SwitchMistake(Session s, Ask ask, int id)
+        {
+            var byEnt = s.Base.Ents.ToDictionary(e => e.Id);
+            bool wanted = !ask.Wanted.Contains(id);
+            Ent ent;
+            if (wanted)
+                for (int x = id; x >= 0 && byEnt.TryGetValue(x, out ent); x = ent.Parent) { if (ask.Earlier.Contains(x)) ask.Wanted.Add(x); }
+            else
+                ask.Wanted.RemoveWhere(w =>
+                {
+                    for (int x = w; x >= 0 && byEnt.TryGetValue(x, out ent); x = ent.Parent) if (x == id) return true;
+                    return false;
+                });
+        }
+
+        // again every second until he answers or goes back
+        private void MarkMistakes(BasePlayer player, Session s, Ask ask, int tick)
+        {
+            if (player == null || !player.IsConnected || s.Ask != ask || !ask.Shown) return;
+            int aimed = AimedMistake(s, ask, player.eyes.position, player.eyes.HeadForward());
+            AsAdmin(player, () =>
+            {
+                if (tick % 4 == 0) DrawModule(player, s.Base, MistakeSpot(s, ask), 1.1f);
+                var byEnt = s.Base.Ents.ToDictionary(e => e.Id);
+                foreach (int id in tick % 4 == 0 ? ask.Earlier.Take(40).Union(new[] { aimed }) : new[] { aimed })
+                {
+                    Ent ent;
+                    if (!byEnt.TryGetValue(id, out ent)) continue;
+                    var at = MiddleOf(s, ent, byEnt);
+                    string name = ShortOf(ent.Prefab).Replace('.', ' ').Replace('_', ' ');
+                    var colour = ask.Wanted.Contains(id) ? Green : Red;
+                    if (tick % 4 == 0) player.SendConsoleCommand("ddraw.text", 1.1f, colour, at, "<size=16><b>" + name + "</b></size>");
+                    if (id == aimed) player.SendConsoleCommand("ddraw.text", 0.3f, colour, at + Vector3.up * 0.35f, "<size=22><b>[E] " + (ask.Wanted.Contains(id) ? "wanted" : "mistake") + "</b></size>");
+                }
+            });
+            timer.Once(0.25f, () => MarkMistakes(player, s, ask, tick + 1));
+        }
+
+        private static Spot MistakeSpot(Session s, Ask ask) =>
+            new Spot { O = s.O, Yaw = s.Yaw, Bad = new HashSet<int>(ask.Earlier.Except(ask.Wanted)), Keep = ask.Wanted, Skip = new HashSet<int>(s.Base.Ents.Select(e => e.Id).Where(id => !ask.Earlier.Contains(id))) };
+
+        private void ShowAsk(BasePlayer player, int count, int wanted = 0)
+        {
+            UiKit.Panel(player, AskUi, "Overlay", 0.5f, 0.5f, 0, 0, 420, wanted > 0 ? 276 : 232, true, ui =>
             {
                 ui.Icon(ui.Root, "triangle-alert", 198, 20, 24, UiKit.Warn);
                 ui.Text(ui.Root, 20, 50, 380, 26, "Were these parts a mistake?", 19, ui.T.Text, TextAnchor.MiddleCenter, UiKit.Display);
                 ui.Text(ui.Root, 30, 78, 360, 40, count + (count == 1 ? " part" : " parts") + " from earlier phases " + (count == 1 ? "is" : "are") + " gone. Yes: never shown again.\nNo: earlier phases show them, this one removes them.", 13, ui.T.Muted, TextAnchor.MiddleCenter);
-                ui.Danger(ui.Root, 20, 136, 184, 36, "Yes, a mistake", "base.ui ask yes");
-                ui.Primary(ui.Root, 216, 136, 184, 36, "No, part of the build", "base.ui ask no", UiKit.Build, null, 13);
+                ui.Danger(ui.Root, 20, 136, 184, 36, count == 1 ? "Yes, a mistake" : "Yes, all mistakes", "base.ui ask yes");
+                ui.Primary(ui.Root, 216, 136, 184, 36, count == 1 ? "No, part of the build" : "No, all wanted", "base.ui ask no", UiKit.Build, null, 13);
+                if (wanted > 0) ui.Primary(ui.Root, 20, 180, 380, 36, "Save my choice: " + (count - wanted) + (count - wanted == 1 ? " mistake, " : " mistakes, ") + wanted + " wanted", "base.ui ask picked", UiKit.Success, "check", 13);
+                ui.Secondary(ui.Root, 20, wanted > 0 ? 224 : 180, 380, 36, count == 1 ? "Show me the part first" : "Show me, I decide for each part", "base.ui ask show", "search", 13);
             });
         }
 
         // yes: the removed parts vanish from the earlier phases too; no: they stay there and this phase removes them
-        private void Answer(BasePlayer player, bool yes)
+        private void Answer(BasePlayer player, bool yes, bool picked = false)
         {
             UiKit.Hide(player, AskUi);
             var s = SessionOf(player);
@@ -2678,7 +2777,7 @@ namespace Oxide.Plugins
             var ask = s.Ask;
             s.Ask = null;
             ask.Timeout?.Destroy();
-            Commit(player, s, ask.Events, ask.Label, ask.Finish, yes ? ask.Earlier : null, ask.World);
+            Commit(player, s, ask.Events, ask.Label, ask.Finish, picked && ask.Wanted.Count < ask.Earlier.Count ? new HashSet<int>(ask.Earlier.Except(ask.Wanted)) : yes ? ask.Earlier : null, ask.World);
         }
 
         private void Commit(BasePlayer player, Session s, List<Ev> events, string label, bool finish, HashSet<int> purge, List<BaseEntity> world, bool auto = false)
@@ -3753,16 +3852,27 @@ namespace Oxide.Plugins
             else if (ReadContents(s, true)) SaveData();
             if (!Flush()) { SendReply(player, NotWritten); return; }
             if (b.Phases.Count == 0) { SendReply(player, "Nothing is saved yet."); return; }
+            RunJob(player, TakeDown(player, s, LiveOf(s), Mathf.Clamp(phase, 1, b.Phases.Count) - 1));
+        }
+
+        private static Dictionary<int, BaseEntity> LiveOf(Session s)
+        {
             var live = new Dictionary<int, BaseEntity>();
             foreach (var pair in s.Map)
             {
                 var e = BaseNetworkable.serverEntities.Find(new NetworkableId(pair.Key)) as BaseEntity;
                 if (e != null && !e.IsDestroyed) live[pair.Value] = e;
             }
+            return live;
+        }
+
+        // the base goes, what RestoreBase needs to put it back is kept in the job
+        private Job TakeDown(BasePlayer player, Session s, Dictionary<int, BaseEntity> live, int phaseIndex)
+        {
             bool wasTracking = s.Tracking;
             s.Tracking = false;
             CloseMain(player);
-            var job = BeginJob(player, b, s.O, s.Yaw, Mathf.Clamp(phase, 1, b.Phases.Count) - 1);
+            var job = BeginJob(player, s.Base, s.O, s.Yaw, phaseIndex);
             job.Restore = true;
             job.WasTracking = wasTracking;
             foreach (var pair in live) job.Live[pair.Key] = pair.Value;
@@ -3785,7 +3895,42 @@ namespace Oxide.Plugins
                 job.Others.Add(new KeyValuePair<Session, Dictionary<int, int>>(other, parts));
             }
             KillAll(job);
-            RunJob(player, job);
+            return job;
+        }
+
+        // the phase he can go back to the end of: the one before the running phase, or one more when nothing was changed since then
+        private static int PhaseBefore(Session s)
+        {
+            var b = s.Base;
+            bool changed = s.Pending.Count > 0 || IsOpen(b) && b.Events.Count > PhaseStart(b, b.Phases.Count - 1);
+            return Running(b) - (changed ? 1 : 2);
+        }
+
+        // Everything after phase k is dropped, in the save and in the world: the base stands as it was when phase k was saved
+        private bool BackToPhase(BasePlayer player, Session s, int k)
+        {
+            Action<string> no = text => UiKit.Toast(player, text, "triangle-alert", UiKit.Warn);
+            var b = s?.Base;
+            if (b == null || k < 0 || k >= Running(b)) return false;
+            if (b.Finished || b.Before != null) { no(b.Finished ? "This base is finished" : "Use Discard for a base you are editing"); return false; }
+            if (RoomOf(player.userID) != 0 || JobOf(player)?.Restore == true || s.Held || s.Ask != null || Partial(player, s)) { no("Not now: end the preview, the load or the open question first"); return false; }
+            if (!Standing(s)) { no("This base does not stand here"); return false; }
+            var saved = SavePhase(player, s, null, false, true, true);       // so that what was just built is known, and goes too
+            if (saved != Saved.Done && saved != Saved.NoChanges) return false;
+            var plot = Lobby?.Call("BuildPlot", player) as Vector4?;
+            bool undo = plot.HasValue && UndoPoint(player, plot.Value, "before going back to phase " + k, true);
+            long mark = UndoMark(player);
+            BackupIsland(player, "before going back to phase " + k);
+            var job = JobOf(player);
+            if (job != null) EndJob(job);
+            var live = LiveOf(s);
+            while (b.Phases.Count > k + 1) DeletePhase(player, b, b.Phases.Count - 1);
+            s.Label = null;
+            if (!Flush()) { no(NotWritten); return false; }
+            RestoreBase(player, TakeDown(player, s, live, k));
+            if (undo && player.IsConnected) AdminChatCommands?.Call("IslandStep", player, mark);
+            UiKit.Toast(player, "Back at the end of phase " + k, "circle-check", UiKit.Success);
+            return true;
         }
 
         private void RestoreBase(BasePlayer player, Job job)
@@ -6114,13 +6259,13 @@ namespace Oxide.Plugins
             ui.Text(card, 40, 39, 400, 18, built + " built  ·  " + better + " upgraded  ·  " + removed + " removed in this phase", 12, ui.T.Muted);
 
             ui.Text(card, 20, 72, 90, 30, "Base", 13, ui.T.Muted);
-            ui.Text(card, 20, 110, 90, 30, "Phase name", 13, ui.T.Muted);
+            ui.Text(card, 20, 108, 90, 18, "Phase name", 13, ui.T.Muted);
+            ui.Text(card, 20, 125, 90, 14, "optional", 11, ui.T.Faint);      // not in the field: it would stay there while he types
             if (b != null)
             {
                 ui.Field(card, 114, 72, 330, 30, b.Name, "base.ui phase name", 24);
                 string label = s.Label ?? (IsOpen(b) ? b.Phases[running].Name : null) ?? "";
                 ui.Field(card, 114, 110, 330, 30, label, "base.ui phase label", 40);
-                if (label == "") ui.Text(card, 126, 110, 300, 30, "Optional, for example Honeycomb", 13, ui.T.Faint);
             }
             bool can = b != null && !b.Finished && !preview;
             ui.Primary(card, 20, 154, 268, 40, b != null && b.Finished ? "Finished" : "Save phase " + running, can ? "base.ui phase save" : null, ui.T.Accent, "check", 15);
@@ -6145,7 +6290,17 @@ namespace Oxide.Plugins
             ui.Text(right, 20, 13, 300, 28, "Saved phases", 18, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Display);
             if (count == 0) ui.Text(right, 60, 170, 344, 60, "Nothing saved yet.\nBuild, then save phase 0.", 14, ui.T.Muted, TextAnchor.MiddleCenter);
             if (preview) ui.Primary(right, 20, 386, 424, 38, "Back to my base", "base.ui phase back", UiKit.Success, "rotate-ccw", 14);
-            else ui.Text(right, 20, 386, 424, 38, count == 0 ? "" : "Preview builds the phase in front of you, piece by piece. Your base comes back afterwards.", 12, ui.T.Faint);
+            else if (state.PhaseDelete == 4 && can)
+            {
+                ui.Text(right, 20, 386, 236, 38, "Everything built after phase " + state.Phase + " goes. /undo brings it back.", 12, ui.T.Text);
+                ui.Primary(right, 262, 388, 96, 34, "Go back", "base.ui phase resetyes " + state.Phase, UiKit.Pvp, null, 13);
+                ui.Secondary(right, 364, 388, 80, 34, "No", "base.ui phase resetno", null, 13);
+            }
+            else if (count > 0)
+            {
+                int last = can ? PhaseBefore(s) : -1;
+                ui.Danger(right, 20, 386, 424, 38, last < 0 ? "Back to the last phase" : "Back to the end of phase " + last, last < 0 ? null : "base.ui phase resetask", "rotate-ccw", 13);
+            }
             if (count == 0) return;
             string list = ui.Scroll(524, 122, 440, 332, count * 52 - 6);
             for (int k = 0; k < count; k++)
@@ -6203,6 +6358,8 @@ namespace Oxide.Plugins
                 case "preview": if (b != null && k >= 0 && k < b.Phases.Count) Load(player, b.Name, k.ToString(), null); return;
                 case "back": CloseMain(player); BuildAction(player, "restore"); return;
                 case "delask": ui.PhaseDelete = 2; ui.Phase = k; break;
+                case "resetask": if (s != null && b != null) { ui.PhaseDelete = 4; ui.Phase = PhaseBefore(s); } break;
+                case "resetyes": if (BackToPhase(player, s, k)) return; break;
                 case "delyes":
                     if (ui.PhaseDelete == 2 && b != null) DeletePhase(player, b, ui.Phase);
                     ui.PhaseDelete = 0;
@@ -6643,7 +6800,7 @@ namespace Oxide.Plugins
             public BaseRaid.Result Raid;
             public string RaidPhases;                 // sulfur of every phase with the same tool
             public bool ConfirmDelete;
-            public int PhaseDelete;                   // 0 off, 1 choosing the phase, 2 asking yes/no
+            public int PhaseDelete;                   // 0 off, 1 choosing the phase, 2 asking yes/no, 3 discard?, 4 back to phase?
             public bool Window;                       // the save window or the base browser is open instead
             public bool More;                         // the details of the chosen base instead of the pictures of all
             public string Filter = "all", Search = "";
@@ -6773,8 +6930,8 @@ namespace Oxide.Plugins
                 ui.Text(t, 0, 0, w, 28, filter[1], 13, on ? UiKit.Hex("#111113") : ui.T.Muted, TextAnchor.MiddleCenter, UiKit.Strong);
                 at += w + 4f;
             }
-            ui.Field(bar, 384, 6, 150, 28, state.Search, "base.ui main search", 24);
-            if (state.Search == "") ui.Text(bar, 394, 6, 136, 28, "Name, Enter searches", 12, ui.T.Faint);
+            ui.Icon(bar, "search", 386, 12, 16, ui.T.Muted);
+            ui.Field(bar, 408, 6, 126, 28, state.Search, "base.ui main search", 24);
             ui.Secondary(bar, 540, 6, 100, 28, Sorts[state.Sort], "base.ui main sort", "chevron-down", 12);
             ui.Secondary(bar, 728, 6, 146, 28, "BASE BROWSER", "base.ui browse open", "users", 13);
             if (!alone) ui.Secondary(bar, 880, 6, 146, 28, "SAVE BUILD", "base.ui save open", "download", 13);
@@ -7301,7 +7458,7 @@ namespace Oxide.Plugins
                 case "phase": PhaseAction(player, action, arg); break;
                 case "act": CmdBase(player, "base", new[] { action }); break;
                 case "area": AreaAction(player, action, ArgFloat(arg, 2)); break;
-                case "ask": Answer(player, action == "yes"); break;
+                case "ask": if (action == "show") ShowMistakes(player); else Answer(player, action == "yes", action == "picked"); break;
                 case "build": BuildAction(player, action); break;
                 case "desc":
                     SetDesc(player, Typed(arg, 1));
@@ -7572,7 +7729,30 @@ namespace Oxide.Plugins
 
         private void OnPlayerInput(BasePlayer player, InputState input)
         {
-            if (input == null || ModuleInput(player, input)) return;
+            if (input == null) return;
+            if (input.WasJustPressed(BUTTON.USE) || input.WasJustPressed(BUTTON.RELOAD))
+            {
+                var s = SessionOf(player);
+                var ask = s?.Ask;
+                if (ask != null && ask.Shown)
+                {
+                    if (input.WasJustPressed(BUTTON.RELOAD))
+                    {
+                        ask.Shown = false;
+                        WaitForAnswer(player.userID, s, AskTimeout);
+                        UiKit.Hide(player, AskUi);
+                        ShowAsk(player, ask.Earlier.Count, ask.Wanted.Count);
+                        return;
+                    }
+                    int id = AimedMistake(s, ask, player.eyes.position, player.eyes.HeadForward());
+                    if (id < 0) return;
+                    SwitchMistake(s, ask, id);
+                    WaitForAnswer(player.userID, s, AskTimeout * 4f);
+                    ShowAskHint(player, ask);
+                    return;
+                }
+            }
+            if (ModuleInput(player, input)) return;
             bool fire = input.WasJustPressed(BUTTON.FIRE_PRIMARY);
             bool middle = input.WasJustPressed(BUTTON.FIRE_THIRD);
             if (!fire && !middle) return;
@@ -8387,7 +8567,7 @@ namespace Oxide.Plugins
             public BuildingBlock On;                  // its building takes the module in, null = stands alone
             public HashSet<int> Skip = new HashSet<int>();                          // already there
             public Dictionary<int, string> Swap = new Dictionary<int, string>();    // foundation without ground -> floor
-            public HashSet<int> Bad = new HashSet<int>();
+            public HashSet<int> Bad = new HashSet<int>(), Keep = new HashSet<int>();       // Keep: green, also what hangs on another part
             public string Why, How;
         }
 
@@ -8979,7 +9159,7 @@ namespace Oxide.Plugins
             int left = 240;                           // lines, each is a message to the client
             foreach (var e in b.Ents.OrderBy(e => spot.Bad.Contains(e.Id) ? 0 : e.Prefab.Contains("/building core/") ? 1 : 2))
             {
-                if (e.Parent >= 0 || spot.Skip.Contains(e.Id)) continue;
+                if (e.Parent >= 0 && !spot.Bad.Contains(e.Id) && !spot.Keep.Contains(e.Id) || spot.Skip.Contains(e.Id)) continue;
                 Quaternion rot;
                 var pos = EntWorld(spot.O, spot.Yaw, e, byEnt, out rot);
                 string name = ShortOf(e.Prefab);
@@ -8996,12 +9176,12 @@ namespace Oxide.Plugins
                     Vector3 m = ent.bounds.center, x = ent.bounds.extents;
                     foreach (var v in new[] { new Vector3(-x.x, -x.y, -x.z), new Vector3(x.x, -x.y, -x.z), new Vector3(x.x, x.y, x.z), new Vector3(-x.x, x.y, x.z) }) c.Add(pos + rot * (m + v));
                 }
-                bool red = spot.Bad.Contains(e.Id) || spot.Why != null && spot.Bad.Count == 0;
+                bool red = spot.Bad.Contains(e.Id) || spot.Why != null && spot.Bad.Count == 0, green = spot.Keep.Contains(e.Id) || e.Prefab.Contains("/building core/");
                 for (int i = 0; i < c.Count && left > 0; i++)
                 {
                     Vector3 p = c[i], q = c[(i + 1) % c.Count];
                     if (!drawn.Add(Vector3Int.RoundToInt((p + q) * 10f))) continue;
-                    Line(player, duration, red ? Red : e.Prefab.Contains("/building core/") ? Green : Cyan, p + Vector3.up * 0.05f, q + Vector3.up * 0.05f);
+                    Line(player, duration, red ? Red : green ? Green : Cyan, p + Vector3.up * 0.05f, q + Vector3.up * 0.05f);
                     left--;
                 }
             }
@@ -9411,6 +9591,23 @@ namespace Oxide.Plugins
             ModuleHud(bot, new ModuleState(), "<b>lootroom</b>   <color=#50e060>ON</color>\nLEFT CLICK place  ·  R turn  ·  E other tile  ·  RIGHT CLICK on / beside / free  ·  MIDDLE menu");
             snap("hud-module");
             UiKit.Hide(bot, ModuleUi);
+            var small = new BaseSave { Name = "build1" };
+            for (int i = 0; i < 9; i++) small.Phases.Add(new Phase { Name = "", Blocks = 20 * i });
+            var smallRun = new Session { Base = small, Tracking = true };
+            smallRun.Pending.Add(new Ev());
+            Action<int, int, string> page = (ask, k, name) => { UiKit.ShowBuild(bot, PhasesPage, false, false, ui => DrawPhases(ui, smallRun, null, new UiState { PhaseDelete = ask, Phase = k }, true)); snap(name); };
+            page(0, 0, "phases-list");
+            page(2, 1, "phases-delete");              // drawn over the one before: the list has to stay visible
+            page(4, 8, "phases-back");
+            ShowAsk(bot, 1);
+            snap("ask-mistake");
+            UiKit.Hide(bot, AskUi);
+            UiKit.Panel(bot, AskUi, "Hud", 0.5f, 1f, 0, -88, 420, 46, false, ui => AskHint(ui, 2, 1));
+            snap("ask-mistake-shown");
+            UiKit.Hide(bot, AskUi);
+            ShowAsk(bot, 3, 1);
+            snap("ask-mistake-picked");
+            UiKit.Hide(bot, AskUi);
             var draft = new Draft();
             UiKit.ShowBuild(bot, BasesPage, false, false, ui => DrawSavePage(ui, draft));
             snap("bases-save-new");
@@ -10657,6 +10854,36 @@ namespace Oxide.Plugins
                 s = SessionOf(bot);
                 check(copy != null && copy.Matched == copy.Total && s.Tracking, "the standing base is not found again: " + (copy == null ? "none" : copy.Matched + "/" + copy.Total));
                 check(SavePhase(bot, s, null, false) == Saved.NoChanges, "saving after a restart finds changes");
+
+                // built on and torn down, autosaved, then back to the end of the last phase
+                int phases = b.Phases.Count, last = phases - 1;
+                var stood = world();
+                check(PhaseBefore(s) == last - 1, "nothing changed: back goes to phase " + PhaseBefore(s));
+                root = BaseNetworkable.serverEntities.OfType<BuildingBlock>().First(e => e.OwnerID == TestId && !e.IsDestroyed);
+                build(square, 0f, 0f, 6f, 0f, 2);
+                SaveRunning(bot, s);
+                kill(BaseNetworkable.serverEntities.OfType<BuildingBlock>().First(e => e.OwnerID == TestId && !e.IsDestroyed && e != root && s.Map.ContainsKey(e.net.ID.Value)));
+                build(square, 3f, 0f, 6f, 0f, 2);
+                check(PhaseBefore(s) == last, "changed: back goes to phase " + PhaseBefore(s));
+                check(BackToPhase(bot, s, last), "back to the last phase was refused");
+                s = SessionOf(bot);
+                check(world().SequenceEqual(stood) && b.Phases.Count == phases && !IsOpen(b) && s.Tracking, "back to the last phase: " + world().Count + " parts instead of " + stood.Count + ", " + b.Phases.Count + " phases, recording " + s.Tracking);
+                check(SavePhase(bot, s, null, false) == Saved.NoChanges, "saving after going back finds changes");
+
+                // two parts of earlier phases gone: one was a mistake, the other one belongs to the build
+                root = BaseNetworkable.serverEntities.OfType<BuildingBlock>().First(e => e.OwnerID == TestId && !e.IsDestroyed);
+                var pair2 = new[] { build(square, 0f, 0f, 9f, 0f, 2), build(square, 6f, 0f, 9f, 0f, 2) };
+                check(SavePhase(bot, s, null, false) == Saved.Done, "the two parts were not saved");
+                var ids = pair2.Select(e => s.Map[e.net.ID.Value]).ToArray();
+                int with = b.Phases.Count - 1;
+                foreach (var e in pair2) kill(e);
+                check(SavePhase(bot, s, null, false) == Saved.Asked && s.Ask.Earlier.SetEquals(ids), "no question about the two parts");
+                var eye = at + new Vector3(3f, 4f, 0f);
+                check(AimedMistake(s, s.Ask, eye, (MiddleOf(s, b.Ents.First(e => e.Id == ids[1]), b.Ents.ToDictionary(e => e.Id)) - eye).normalized) == ids[1] && AimedMistake(s, s.Ask, eye, Vector3.back) == -1, "looking at a gone part finds another one");
+                SwitchMistake(s, s.Ask, ids[1]);
+                Answer(bot, false, true);
+                var showed = shown(with);
+                check(b.Phases.Count == with + 2 && showed.All(e => e.Id != ids[0]) && showed.Any(e => e.Id == ids[1]) && shown(with + 1).All(e => e.Id != ids[1]), "one mistake, one wanted: the phases show something else");
             }
             catch (Exception e) { problems.Add(e.ToString()); }
             _quiet = true;
@@ -10753,6 +10980,13 @@ namespace Oxide.Plugins
                 BaseNetworkable.serverEntities.OfType<BuildingBlock>().First(e => e.OwnerID == TestId && !e.IsDestroyed && Vector3.Distance(e.transform.position, at + Vector3.right * 6f) < 0.1f).Kill();
                 SaveEdit(bot, b);
                 check(s.Ask != null, "no question about the part of phase 0");
+                ShowMistakes(bot);
+                var red = MistakeSpot(s, s.Ask);
+                check(s.Ask.Shown && red.Bad.Count == 1 && !red.Skip.Overlaps(red.Bad) && red.Skip.Count == b.Ents.Count - 1, "show: marks something else");
+                var back = new InputState();
+                back.current.buttons = (int)BUTTON.RELOAD;
+                OnPlayerInput(bot, back);
+                check(s.Ask != null && !s.Ask.Shown, "show: R does not bring the question back");
                 Answer(bot, true);
                 check(b.Before == null && b.Finished && b.Phases.Count == 2 && !IsOpen(b) && b.Phases[1].Name == "b", "save: phases or state changed");
                 check(parts(b) == 6 && Replay(b, b.Phases[0].End).Count(p => p.Value.Built) == 2, "save: " + parts(b) + " parts in the base");
