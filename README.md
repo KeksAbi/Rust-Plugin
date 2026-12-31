@@ -108,7 +108,8 @@ Type `/help` in game: a window with groups that fold out, admin groups only for 
 - `/rambo [real|hv|pyro|he|smoke|40mm|c4 [frequency]]` (no word = on/off with a normal rocket, `/rambo off` = off; `c4` puts a C4 where each bullet or pellet lands, `c4 1234` an RF C4 that waits for frequency 1234): every bullet fires a
   rocket or grenade of the chosen type (rockets: real, high velocity, incendiary; grenades: F1, smoke, 40 mm HE), buckshot one per pellet, and ammo never runs out. The gun's own bullet is
   simulated by the game client, so it still flies along; fire rate and recoil stay the gun's own. Thrown explosives (C4, satchels, grenades) never run out and the server throw
-  cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends
+  cooldown is cleared, so the next throw is ready as soon as the client's throw animation ends.
+  With `real`, `hv` or `pyro` and a rocket launcher in hand, holding the left mouse button fires one of these rockets every 0.2 s; the magazine goes 1, 0, 1 with every rocket and reloading is blocked
 - `/admin` switches your own admin rights off and on again (you stay on the list), `/admin list`,
   `/admin give <player | profile link | SteamID64>`, `/admin remove <name | SteamID64>`. Only the owners from `users.cfg` give and take,
   not those who got admin from somebody. RCON `admin.test`. Also `/giveadmin`, `/adminlist`
