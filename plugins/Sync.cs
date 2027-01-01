@@ -600,13 +600,13 @@ namespace Oxide.Plugins
                 foreach (var file in new[] { "sync-index", "sync-index.lock" }) File.Delete(Path.Combine(side.Clone, file));
                 Git(side, "read-tree " + head);
                 var sent = new Dictionary<string, string>();
-                foreach (var item in plan.Send) sent[item.Key] = Checked(Encoding.ASCII.GetString(Git(side, "hash-object -w --stdin", item.Value)).Trim());
-                Git(side, "update-index --add --index-info", Encoding.ASCII.GetBytes(string.Concat(sent.Select(s => "100644 " + s.Value + "\t" + Far(side, s.Key) + "\n"))));
+                foreach (var item in plan.Send) sent[item.Key] = Store(side, item.Value);
+                Git(side, "update-index --add" + string.Concat(sent.Select(s => " --cacheinfo 100644," + s.Value + "," + Far(side, s.Key))));      // MaxItems keeps it short enough for a command line
                 // --missing-ok: else git loads the contents of all files, both maps too
                 string commit = Line(side, "commit-tree " + Line(side, "write-tree --missing-ok") + " -p " + head + " -m \"Shared from a server with /git push\"");
                 side.Race?.Invoke();
                 string said;
-                if (Run(side, "push --porcelain origin " + commit + ":" + Main, null, 600, out said) == null)
+                if (Run(side, "push --porcelain origin " + commit + ":" + Main, 600, out said) == null)
                 {
                     if (attempt == 0 && Regex.IsMatch(said, @"\[(remote )?rejected\]")) continue;      // somebody was faster: compare again, he may have changed the same
                     throw Explain(said);
@@ -622,10 +622,10 @@ namespace Oxide.Plugins
             string said;
             if (Directory.Exists(side.Clone))
             {
-                if (Run(side, "fetch -q --depth 1 origin +" + Main + ":" + Main, null, 120, out said) != null) return;
+                if (Run(side, "fetch -q --depth 1 origin +" + Main + ":" + Main, 120, out said) != null) return;
                 Wipe(side.Clone);       // broken or locked after an abort: it holds nothing of its own
             }
-            if (Run(side, "clone -q --bare --depth 1 --single-branch --branch main --filter=blob:none \"" + side.Url + "\" \"" + side.Clone + "\"", null, 120, out said) != null) return;
+            if (Run(side, "clone -q --bare --depth 1 --single-branch --branch main --filter=blob:none \"" + side.Url + "\" \"" + side.Clone + "\"", 120, out said) != null) return;
             Wipe(side.Clone);
             throw Explain(said);
         }
@@ -634,10 +634,19 @@ namespace Oxide.Plugins
         private static string Line(Side side, string args) => Checked(Text(side, args).Trim());
         private static string Text(Side side, string args) => Encoding.UTF8.GetString(Git(side, args));
 
-        private static byte[] Git(Side side, string args, byte[] input = null)
+        // Nothing goes to git through its input: on a server with a UTF-8 console Mono puts a byte order mark in front of it
+        private static string Store(Side side, byte[] data)
+        {
+            string file = Path.Combine(side.Clone, "sync-item");
+            File.WriteAllBytes(file, data);
+            try { return Line(side, "hash-object -w --no-filters \"" + file + "\""); }
+            finally { File.Delete(file); }
+        }
+
+        private static byte[] Git(Side side, string args)
         {
             string said;
-            var data = Run(side, args, input, 120, out said);
+            var data = Run(side, args, 120, out said);
             if (data == null) throw Explain(said);
             return data;
         }
@@ -663,7 +672,7 @@ namespace Oxide.Plugins
         }
 
         // null = failed, then said is what git answered. Arguments: only hashes, own folders and fixed words
-        private static byte[] Run(Side side, string args, byte[] input, int seconds, out string said)
+        private static byte[] Run(Side side, string args, int seconds, out string said)
         {
             if (_gone) throw new Problem("Stopped.");
             var info = new ProcessStartInfo("git", (args.StartsWith("clone ") ? "" : "--git-dir=\"" + side.Clone + "\" ") + "-c core.askPass= -c gc.auto=0 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 " + args)
@@ -679,14 +688,11 @@ namespace Oxide.Plugins
             _process = process;
             MemoryStream output = new MemoryStream(), errors = new MemoryStream();
             var readers = new[] { Task.Run(() => process.StandardOutput.BaseStream.CopyTo(output)), Task.Run(() => process.StandardError.BaseStream.CopyTo(errors)) };
-            var writer = Task.Run(() =>
-            {
-                try { if (input != null) process.StandardInput.BaseStream.Write(input, 0, input.Length); process.StandardInput.Close(); }
-                catch (IOException) { }     // git has ended already, its exit code tells
-            });
+            try { process.StandardInput.Close(); }
+            catch (IOException) { }         // git has ended already, its exit code tells
             bool ended = process.WaitForExit(seconds * 1000);
             if (!ended) Kill(process);
-            bool read = Task.WaitAll(readers, 10000) && writer.Wait(10000);
+            bool read = Task.WaitAll(readers, 10000);
             _process = null;
             if (!ended || !read) { said = "timeout: " + args.Split(' ')[0]; return null; }
             said = Encoding.UTF8.GetString(output.ToArray()) + Encoding.UTF8.GetString(errors.ToArray());
@@ -761,7 +767,7 @@ namespace Oxide.Plugins
             Side hub = null, a = null, b = null;
             var setup = Task.Run(() => { hub = TestHub(root, out other); a = TestSide(hub, root, "a", 1, mine); b = TestSide(hub, root, "b", 2, his); });
             while (!setup.IsCompleted) yield return null;
-            Func<string, string> onHub = path => { string said; var data = Run(hub, "cat-file blob " + Main + ":" + path, null, 60, out said); return data == null ? null : Encoding.UTF8.GetString(data); };
+            Func<string, string> onHub = path => { string said; var data = Run(hub, "cat-file blob " + Main + ":" + path, 60, out said); return data == null ? null : Encoding.UTF8.GetString(data); };
             var end = DateTime.UtcNow.AddSeconds(60);
             Func<bool> works = () => (_busy || _waiting.Count > 0) && DateTime.UtcNow < end;
             try
@@ -849,8 +855,9 @@ namespace Oxide.Plugins
             var hub = new Side { Clone = Path.Combine(root, "hub.git") };
             Git(hub, "init -q --bare");
             foreach (var set in new[] { "uploadpack.allowFilter true", "uploadpack.allowAnySHA1InWant true" }) Git(hub, "config " + set);
-            other = Checked(Encoding.ASCII.GetString(Git(hub, "hash-object -w --stdin", new byte[] { 65, 66 })).Trim());
-            string seed = Checked(Encoding.ASCII.GetString(Git(hub, "mktree", Encoding.ASCII.GetBytes("100644 blob " + other + "\tkeep.txt\n"))).Trim());
+            other = Store(hub, new byte[] { 65, 66 });
+            Git(hub, "update-index --add --cacheinfo 100644," + other + ",keep.txt");
+            string seed = Line(hub, "write-tree");
             Git(hub, "update-ref " + Main + " " + Line(hub, "commit-tree " + seed + " -m seed"));
             return hub;
         }
@@ -879,7 +886,7 @@ namespace Oxide.Plugins
                 string other;
                 var hub = TestHub(root, out other);
                 Func<string> head = () => Line(hub, "rev-parse " + Main);
-                Func<string, string> onHub = path => { string said; var data = Run(hub, "cat-file blob " + Main + ":" + path, null, 60, out said); return data == null ? null : Encoding.UTF8.GetString(data); };
+                Func<string, string> onHub = path => { string said; var data = Run(hub, "cat-file blob " + Main + ":" + path, 60, out said); return data == null ? null : Encoding.UTF8.GetString(data); };
 
                 Dictionary<string, string> mine = new Dictionary<string, string>(), his = new Dictionary<string, string>();
                 Side a = TestSide(hub, root, "a", 1, mine), b = TestSide(hub, root, "b", 2, his);
