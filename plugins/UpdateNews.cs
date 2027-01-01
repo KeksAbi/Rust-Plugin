@@ -17,6 +17,8 @@ namespace Oxide.Plugins
         // What players read after an update, one line each. It stands here and not in a text file, so it arrives with the plugins (/ver update).
         private static readonly string[] News =
         {
+            "Fixed: a hidden item piled up in the inventory of builders, more of them the longer you played",
+            "Symmetry: no copy of a wall ends up in a frame that stands half a wall higher or lower, and 4-WAY is now called 4-SIDED",
             "New tab Footprints in the build menu (/footprints): upload a footprint like a 2x2, others add whole bases on it with photos and tips",
             "Build plots: you start in a black suit, your own clothes stay on if you wear any. /suit dresses your whole team",
             "Bases of every player go to GitHub by themselves (everybody can see them there, without your name) and come to you on every server",

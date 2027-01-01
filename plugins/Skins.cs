@@ -157,6 +157,8 @@ namespace Oxide.Plugins
             if (item != null && Real(player) && _choice.ContainsKey(player.userID)) Apply(player, item);
         }
 
+        private const string CraftStock = "craft stock";        // AdminChatCommands.StockMark: the hidden ingredients of builders
+
         private void Apply(BasePlayer player, Item item)
         {
             if (_suited.Contains(item.uid.Value)) { WearSuit(item); return; }
@@ -175,6 +177,7 @@ namespace Oxide.Plugins
 
         private void Wear(Item item, ItemDefinition target, ulong skin)
         {
+            if (item.text == CraftStock) return;      // swapped it would miss in the stock, which put in a new one every 2 seconds
             if (item.info == target)
             {
                 if (item.skin == skin) return;

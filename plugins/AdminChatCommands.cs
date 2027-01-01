@@ -1714,6 +1714,8 @@ namespace Oxide.Plugins
         private static void FillStock(BasePlayer player)
         {
             var main = player.inventory.containerMain;
+            // what another plugin made out of the stock: it is no stock any more and would pile up
+            foreach (var item in main.itemList.Where(i => i.position >= MainSlots && i.amount == StockAmount && i.text != StockMark).ToList()) { item.RemoveFromContainer(); item.Remove(); }
             var there = new HashSet<ItemDefinition>();
             foreach (var item in main.itemList)
                 if (item.text == StockMark)
@@ -1789,6 +1791,10 @@ namespace Oxide.Plugins
                 main.itemList.First(i => i.text == StockMark).amount = 3;
                 UpdateStock(bot);
                 if (main.itemList.Any(i => i.text == StockMark && i.amount < StockAmount / 2)) problems.Add("used up stock is not filled again");
+                // another plugin turns one into another item (a chosen skin of the wooden spear did): it must not pile up
+                int full = main.itemList.Count;
+                for (int i = 0; i < 4; i++) { main.itemList.First(x => x.info.shortname == "spear.wooden" && x.position >= MainSlots).text = null; UpdateStock(bot); }
+                if (main.itemList.Count != full) problems.Add("the stock grows: " + main.itemList.Count + " items instead of " + full);
                 _lobbyBuffs[9200] = false;
                 UpdateStock(bot);
                 if (main.itemList.Count != 2 || main.capacity != MainSlots + 1 || bot.inventory.GetAmount(ItemManager.FindItemDefinition("wood").itemid) != 10) problems.Add("after creative " + main.itemList.Count + " items, " + main.capacity + " slots");
@@ -2572,9 +2578,9 @@ namespace Oxide.Plugins
         // The modes of the symmetry. BuildState.Orders holds them: 2, 3, 4, 6 = turned that often, the ones below are mirrored
         private const int MirrorA = 101, MirrorB = 102, Quad = 104;      // over the axis, square to it, both
 
-        private static string ModeName(int mode) => mode == MirrorA || mode == MirrorB ? "SINGLE" : mode == Quad ? "QUAD" : mode + "-WAY";
+        private static string ModeName(int mode) => mode == MirrorA || mode == MirrorB ? "SINGLE" : mode == Quad ? "QUAD" : mode + "-SIDED";
 
-        private static string ModeList(List<int> modes) => string.Join(", ", modes.Select(n => n == MirrorA ? "single" : n == MirrorB ? "single across" : n == Quad ? "quad" : n + "-way").ToArray());
+        private static string ModeList(List<int> modes) => string.Join(", ", modes.Select(n => n == MirrorA ? "single" : n == MirrorB ? "single across" : n == Quad ? "quad" : n + "-sided").ToArray());
 
         // one copy: turned around the centre, or mirrored over an upright plane through it
         private struct Move
@@ -4371,7 +4377,7 @@ namespace Oxide.Plugins
             state.ContainerColour = 3;
             state.HasCenter = state.Enabled = state.AutoLock = true;
             state.LockCode = "4821";
-            state.CenterInfo = "8 foundations: single, single across, quad, 2-way";
+            state.CenterInfo = "8 foundations: single, single across, quad, 2-sided";
             state.Orders.AddRange(new[] { MirrorA, MirrorB, Quad, 2 });
             state.Shape.AddRange(new[] { 0f, 1.5f, 2.6f, 0f, 0f, -1.5f, -2.6f, 0f });
             state.Order = 2;
@@ -6072,7 +6078,7 @@ namespace Oxide.Plugins
         private BuildingBlock SpawnCopy(BuildingBlock source, Vector3 center, Move move, ulong ownerId, uint colour, List<Vector3> reserved)
         {
             Vector3 copyCenter = SlotOf(source, center, move);
-            if (SlotTaken(copyCenter, reserved) || Foreign(ownerId, copyCenter)) return null;
+            if (SlotTaken(copyCenter, reserved) || InWall(source, copyCenter) && !InWall(source, WorldCenter(source)) || Foreign(ownerId, copyCenter)) return null;
             if (Refused(source, PlaceOf(source, center, move), TurnOf(source, move)))
             {
                 TellRefused(BasePlayer.FindByID(ownerId));
@@ -6329,9 +6335,19 @@ namespace Oxide.Plugins
                 {
                     int before = all().Count;
                     Copy(make(part.Path, at + part.At, part.Yaw), base4);
-                    if (all().Count != before + 4) problems.Add("base 4-WAY: " + (all().Count - before) + " of 4 " + part.Path.Substring(part.Path.LastIndexOf('/') + 1) + " at " + part.At);
+                    if (all().Count != before + 4) problems.Add("base 4-SIDED: " + (all().Count - before) + " of 4 " + part.Path.Substring(part.Path.LastIndexOf('/') + 1) + " at " + part.At);
                 }
                 foreach (var e in all()) e.Kill();
+                // a frame stands where a copy would go: no wall in it, also half a wall higher or lower, but one on top of it
+                foreach (float up in new[] { 0f, 1.5f, -1.5f, 3f })
+                {
+                    make(core + "wall.frame/wall.frame.prefab", at + new Vector3(-10.5f, 0f, 0f), 180f);
+                    Physics.SyncTransforms();
+                    Copy(make(WallPrefab, at + new Vector3(10.5f, up, 0f), 0f), base4);
+                    int walls = all().Count(e => e.ShortPrefabName == "wall");
+                    if (walls != (up == 3f ? 4 : 3)) problems.Add("a frame in the way, wall " + up + " m higher: " + walls + " walls");
+                    foreach (var e in all()) e.Kill();
+                }
 
                 foreach (var shape in modes)
                 {
@@ -6504,6 +6520,17 @@ namespace Oxide.Plugins
             foreach (var block in found)
                 if (block != null && !block.IsDestroyed && SameSlot(WorldCenter(block), slotCenter)) return true;
             return false;
+        }
+
+        // A wall half a wall higher or lower than the wall or frame that stands there: the centres are 1.5 m apart, yet they are in each other.
+        // On top of each other (also on a half or low wall) they only touch.
+        private static bool InWall(BuildingBlock part, Vector3 center)
+        {
+            if (!part.ShortPrefabName.StartsWith("wall")) return false;
+            var found = new List<BuildingBlock>();
+            Vis.Entities(center, 3f, found, LayerMask.GetMask("Construction"));
+            return found.Any(b => b != part && !b.IsDestroyed && b.ShortPrefabName.StartsWith("wall") && Dist2D(WorldCenter(b), center) < 0.5f &&
+                Mathf.Abs(WorldCenter(b).y - center.y) < (b.bounds.size.y + part.bounds.size.y) / 2f - 0.25f);
         }
 
         // same footprint centre (within 0.5 m) and height band: a half or low wall blocks a wall (0.75-1 m apart),
