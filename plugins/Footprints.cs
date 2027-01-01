@@ -421,7 +421,7 @@ namespace Oxide.Plugins
             ui.Text(card, 10, photo + 5, w - 20, 22, UiKit.Plain(e.Name), 15, ui.T.Text, TextAnchor.MiddleLeft, UiKit.Strong);
             int n = e.Parent == null ? VariationsOf(e).Count() : 0;
             ui.Text(card, 10, photo + 26, w - 20, 18, (e.Parent == null ? Amount(n, "variation") : e.Photos.Count > 1 ? e.Photos.Count + " photos" : e.Plan.Count > 0 ? Parts(e.Plan) : "Variation") + "  ·  by " + UiKit.Plain(e.Author ?? "somebody"), 12, e.Parent == null && n > 0 ? ui.T.Accent : ui.T.Muted);
-            if (h - photo > 62f) ui.Text(card, 10, photo + 45, w - 20, h - photo - 50f, e.Desc == "" ? "-" : UiKit.Plain(e.Desc.Length > 76 ? e.Desc.Substring(0, 75).Trim() + "…" : e.Desc), 12, ui.T.Muted, TextAnchor.UpperLeft);
+            if (h - photo > 62f) ui.Text(card, 10, photo + 45, w - 20, h - photo - 50f, UiKit.Plain(e.Desc.Length > 76 ? e.Desc.Substring(0, 75).Trim() + "…" : e.Desc), 12, ui.T.Muted, TextAnchor.UpperLeft);
             ui.Outline(card, 0, 0, w, h, ui.T.Edge, 0);
         }
 
