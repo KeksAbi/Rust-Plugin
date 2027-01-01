@@ -149,7 +149,8 @@ namespace Oxide.Plugins
         private void Run(string[] args, ulong by, Action<string> say, bool shared = false)
         {
             string what = args.Length > 0 ? args[0].ToLowerInvariant() : "";
-            bool head = May(by);
+            bool head = May(by), all = what == "all";
+            if (all) what = "";
             if (what == "add" || what == "remove" || what == "list")
             {
                 if (what != "list" && by != 0 && !IsHead(by)) { say("Only the owner of the server changes the list."); return; }
@@ -158,7 +159,7 @@ namespace Oxide.Plugins
             }
             if (what != "" && what != "update" && what != "back" && what != "push" && what != "auto" && what != "confirm" && what != "1" && what != "2")
             {
-                say("/git = compare with GitHub and show the open features, /git update = bring bases, modules, map data and the plugins of main from there, /git update <feature> = one feature, /git push = send your bases and modules and the map data there, /git update force or /git push force = also what both sides changed, /git auto = bases and modules by themselves on or off, /git back = undo the last update, /git list, /git add <name>, /git remove <name> = who may update");
+                say("/git = compare with GitHub and show the open features, /git all = the same with every detail, /git update = bring bases, modules, map data and the plugins of main from there, /git update <feature> = one feature, /git push = send your bases and modules and the map data there, /git update force or /git push force = also what both sides changed, /git auto = bases and modules by themselves on or off, /git back = undo the last update, /git list, /git add <name>, /git remove <name> = who may update");
                 return;
             }
             // his own bases and modules are everybody's business
@@ -170,7 +171,7 @@ namespace Oxide.Plugins
             try
             {
                 if (what == "back") Back(say);
-                else if (what == "") Ask(head ? 1f : 9f, say, state => Load(state, _heads.Keys, say, () => Show(state, head, say)));
+                else if (what == "") Ask(head ? 1f : 9f, say, state => Load(state, _heads.Keys, say, () => Show(state, head, all, say)));
                 else if (what != "update") Choose(what, say);
                 else
                 {
@@ -215,31 +216,43 @@ namespace Oxide.Plugins
             if (push) start(null); else Ask(0f, say, state => start(state.Commit));
         }
 
-        private void Show(State state, bool head, Action<string> say)
+        // short: what differs and one group per answer; all: author, versions, handoff and the files that collide
+        private void Show(State state, bool head, bool all, Action<string> say)
         {
+            const string green = "<color=#40ff40>", orange = "<color=#ffb040>", grey = "<color=#a0a0a0>", end = "</color>";
             var has = Disk();
             var target = Target(state, _now);
             var old = target.Where(f => has(f.Key, null) == false && !has(f.Key, f.Value)).Select(f => f.Key).ToList();
             var missing = target.Where(f => has(f.Key, null) && !has(f.Key, f.Value)).Select(f => f.Key).ToList();
-            string text = "GitHub: " + state.Commit.Substring(0, 7) + " from " + state.Date + "\nThis server: " +
-                (_now == null ? "version unknown, /git update makes it known" : Main(_now) + string.Concat(_now.Features.Select(f => " + " + Label(f)).ToArray()));
-            if (old.Count + missing.Count == 0) text = "<color=#40ff40>Everything is up to date</color>, " + target.Count + " plugins. " + text;
-            else text = "<color=#ffb040>Not the same as on GitHub</color>. " + text +
+            string text = old.Count + missing.Count == 0 ? green + "Everything is up to date" + end : orange + "Not the same as on GitHub" + end +
                 (old.Count > 0 ? "\nDifferent: " + Names(old) : "") + (missing.Count > 0 ? "\nMissing: " + Names(missing) : "") +
-                (head ? "\n/git update copies them from GitHub. The plugins restart, so not in the middle of a match." : "");
-            var open = _heads.Keys.OrderBy(n => n).Select(n => Head(n, state)).Where(f => f != null && !In(f, state)).ToList();
-            if (open.Count > 0) text += "\nOpen features" + (head ? " (/git update <name>)" : "") + ":";
-            foreach (var f in open)
+                (head ? "\n" + grey + "/git update gets them, the plugins restart" + end : "");
+            if (_now == null) text += "\nVersion of this server unknown" + (head ? ", /git update makes it known" : "");
+            else if (_now.Commit != state.Commit) text += "\nGitHub has a newer main: " + state.Date;
+            if (all) text += "\n" + grey + "GitHub:" + end + " " + Main(state) + ", " + state.Date + (_now == null ? "" : "\n" + grey + "This server:" + end + " " + Main(_now) + string.Concat(_now.Features.Select(f => " + " + Label(f)).ToArray()));
+
+            var groups = new[] { green + "Installed", green + "Fits", orange + "Collides", orange + "Needs /git update first", grey + "Changes no plugin" }.Select(t => new { Title = t + end, Lines = new List<string>() }).ToArray();
+            foreach (var f in _heads.Keys.OrderBy(n => n).Select(n => Head(n, state)).Where(f => f != null && !In(f, state)))
             {
                 var plan = Decide(_now, state, f, LinkOf(f, state), g => In(g, state), has);
-                string fits = _now != null && _now.Features.Any(g => g.Commit == f.Commit) ? "<color=#40ff40>installed</color>"
-                    : f.Files.Count == 0 ? "changes no plugin"
-                    : plan.No != null ? plan.No
-                    : plan.Clashes.Count > 0 ? "<color=#ffb040>collides</color>: " + string.Join("; ", plan.Clashes.Select(c => Words(c, f)).ToArray())
-                    : "<color=#40ff40>fits</color>" + (plan.Up ? ", brings the newer main along" : "");
-                text += "\n- " + Label(f) + " by " + f.Author + ", made for " + f.Base.Substring(0, 7) + (_now != null && f.Base == _now.Commit ? " (this server)" : f.Base == state.Commit ? " (newest main)" : "") +
-                    ", " + (Signed(f) ? "handoff signed" : f.Hand != null ? "handoff outdated" : "no handoff") + ": " + fits;
+                int group = _now != null && _now.Features.Any(g => g.Commit == f.Commit) ? 0 : f.Files.Count == 0 ? 4 : plan.No != null ? 3 : plan.Clashes.Count > 0 ? 2 : 1;
+                string line = f.Name;
+                if (all)
+                {
+                    line += grey + " (" + f.Commit.Substring(0, 7) + ") by " + f.Author + ", for " + f.Base.Substring(0, 7) + (_now != null && f.Base == _now.Commit ? " (this server)" : f.Base == state.Commit ? " (newest main)" : "") +
+                        ", " + (Signed(f) ? "handoff signed" : f.Hand != null ? "handoff outdated" : "no handoff") + end;
+                    if (group == 1 && plan.Up) line += "\n   brings the newer main along";
+                    if (group == 2) line += string.Concat(plan.Clashes.Select(c => "\n   " + Words(c, f)).ToArray());
+                    if (group == 3) line += "\n   " + plan.No;
+                }
+                else if (group == 2) line += grey + " with " + string.Join(", ", plan.Clashes.Select(c => c.Who == null ? "the newer main" : c.Who == "" ? "changes by hand" : c.Who).ToArray()) + end;
+                groups[group].Lines.Add(line);
             }
+            // names alone share a line, everything with an explanation gets its own
+            for (int i = 0; i < groups.Length; i++)
+                if (groups[i].Lines.Count > 0)
+                    text += "\n\n" + groups[i].Title + (all || i == 2 ? string.Concat(groups[i].Lines.Select(l => "\n- " + l).ToArray()) : ": " + string.Join(", ", groups[i].Lines.ToArray()));
+            if (groups.Any(g => g.Lines.Count > 0)) text += "\n\n" + grey + (head ? "/git update <name> takes one" + (all ? "" : ", ") : "") + (all ? "" : "/git all shows details") + end;
             say(text);
         }
 
@@ -734,7 +747,10 @@ namespace Oxide.Plugins
                 want("update", "up to date", "a-one b-two c1"); runs("one two");    // main takes nothing away
                 want("", "Everything is up to date", "a-one b-two c1");
                 want("update three", "Warning, no merge handoff", "a-one b-two c1");    // the same file twice
-                want("", "three and one both changed A", "a-one b-two c1");
+                want("", "- three<color=#a0a0a0> with one</color>", "a-one b-two c1");
+                want("", "Installed</color>: one, two", "a-one b-two c1");
+                want("", "Fits</color>: new", "a-one b-two c1");
+                want("all", "three and one both changed A", "a-one b-two c1");
                 want("confirm", "Both is not possible", "a-one b-two c1");
                 want("1", "nothing was changed", "a-one b-two c1");
                 want("2", "nothing to choose", "a-one b-two c1");
@@ -744,9 +760,10 @@ namespace Oxide.Plugins
                 want("update both", "Warning, no merge handoff", "a-one b-two c1");     // merged, but nobody signed
                 sign("both", "one", false); hands["both"] = hands["both"].Replace(id("main0"), id("main9")); _features.Clear();
                 want("update both", "Warning, no merge handoff", "a-one b-two c1");     // signed for another main
-                want("", "handoff outdated", "a-one b-two c1");
+                want("all", "handoff outdated", "a-one b-two c1");
                 sign("both", "one", true); _features.Clear();
-                want("", "both (" + id("both").Substring(0, 7) + ") by bTester, made for " + id("main0").Substring(0, 7) + " (this server), handoff signed: <color=#40ff40>fits", "a-one b-two c1");
+                want("all", "both<color=#a0a0a0> (" + id("both").Substring(0, 7) + ") by bTester, for " + id("main0").Substring(0, 7) + " (this server), handoff signed", "a-one b-two c1");
+                want("", "Fits</color>: both", "a-one b-two c1");
                 want("update both", "one is part of both", "a-both b-two c1"); runs("two both");
                 want("back", "are back", "a-one b-two c1"); runs("one two");
                 put("A", "by hand");
