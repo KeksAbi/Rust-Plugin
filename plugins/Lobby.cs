@@ -1047,7 +1047,7 @@ namespace Oxide.Plugins
 
         // ---------- solo: alone in the lobby. LobbyTargets does it: own targets, nothing seen or heard of the others ----------
 
-        [PluginReference] private Plugin LobbyTargets;
+        [PluginReference] private Plugin LobbyTargets, Skins;
         private readonly HashSet<ulong> _solo = new HashSet<ulong>();
 
         private static bool RealPlayer(BasePlayer p) => p != null && !p.IsNpc && !p.IsBot;
@@ -1387,6 +1387,7 @@ namespace Oxide.Plugins
                 Put(ItemManager.CreateByName("building.planner", 1), inv.containerBelt, 0, 1);
                 Put(ItemManager.CreateByName("hammer", 1), inv.containerBelt, 1, 1);
             }
+            if (room.ModeKey == "build") Skins?.Call("SuitUp", player);        // the standard clothes there; own ones stay on
             AdminChatCommands?.Call("UpdateStock", player);      // material in hidden slots, also while a raid prepares: the client only offers to craft what the inventory could pay for
         }
 
@@ -2998,6 +2999,7 @@ namespace Oxide.Plugins
                 {
                     GiveBuild(bot, new Room { ModeKey = mode, Phase = "prep" });
                     if (inv.containerBelt.itemList.Count != (mode == "build" ? 2 : 0) || inv.containerMain.itemList.Any(i => i.position < MainSlots)) problems.Add(mode + ": the builder does not start with the right things");
+                    if (Skins != null && inv.containerWear.itemList.Count != (mode == "build" ? 4 : 0)) problems.Add(mode + ": the builder wears " + inv.containerWear.itemList.Count + " pieces");
                     if (AdminChatCommands != null && !inv.containerMain.itemList.Any(i => i.position >= MainSlots)) problems.Add(mode + ": no hidden building material");
                 }
                 SetBuffs(bot, null);
