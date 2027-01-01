@@ -2506,7 +2506,8 @@ namespace Oxide.Plugins
         private bool Built(BaseEntity e) => e != null && e.OwnerID != 0 && (e.OwnerID.IsSteamId() || _bots.ContainsKey(e.OwnerID)) && !e.IsDestroyed && !(e is BoatBuildingBlock) && !(e is BaseVehicle) &&
             (e is BuildingBlock || e is GrowableEntity || _deployed.Contains(e.prefabID)) && !e.HasParent();
 
-        // The island a part belongs to. Beyond every plot (outside): the nearest island that its builder is on or owns, else the nearest one.
+        // The island a part belongs to. Beyond every plot (outside): the nearest island that its builder owns or has built
+        // along on, else the nearest one. Not where he is right now: that changes, and the part would move to another island with him.
         // Null = none: lobby, arenas, caves, and what an admin builds far out on the map
         private Arena IslandOf(BaseEntity e, out bool outside)
         {
@@ -2515,8 +2516,6 @@ namespace Oxide.Plugins
             foreach (var a in _plots) if (InSquare(a, p, PlotHalf + PlotEdge)) return a;
             outside = true;
             if (InLobby(e, LobbyRadius + FenceWidth)) return null;
-            Room room;
-            string on = _roomOf.TryGetValue(e.OwnerID, out room) ? PlotOf(room) : null;
             Arena near = null, own = null;
             float best = float.MaxValue, bestOwn = float.MaxValue;
             foreach (var a in _arenas)
@@ -2526,7 +2525,8 @@ namespace Oxide.Plugins
                 if (!a.Build) continue;
                 if (d < best) { best = d; near = a; }
                 ulong holder;
-                if (d < bestOwn && (a.Key == on || _owners.TryGetValue(a.Key, out holder) && holder == e.OwnerID)) { bestOwn = d; own = a; }
+                HashSet<ulong> guests;
+                if (d < bestOwn && (_owners.TryGetValue(a.Key, out holder) && holder == e.OwnerID || _guests.TryGetValue(a.Key, out guests) && guests.Contains(e.OwnerID))) { bestOwn = d; own = a; }
             }
             var island = own ?? near;
             // farther out an admin builds on the map, also when he has a plot
@@ -2816,6 +2816,7 @@ namespace Oxide.Plugins
                     if ((bool)PlotInfo(mate)[3]) problems.Add("who has left the team may still change the plot");
                     Wall(mate);
                     if (at(mate) != null || may(mate, snow.Center) || !pushed(mate, snow) || JoinRoom(mate, _roomOf[host.userID])) problems.Add("who has left the team stays on the plot");
+                    mate.currentTeam = 0UL;        // the game clears this for connected players only, not for a bot
                     team.AddPlayer(mate);
                     if (!JoinRoom(mate, _roomOf[host.userID])) problems.Add("back in the team he does not get in");
                     SetPlotPrivate(host, true);
