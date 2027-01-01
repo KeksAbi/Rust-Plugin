@@ -160,6 +160,7 @@ namespace Oxide.Plugins
         private void Apply(BasePlayer player, Item item)
         {
             if (_suited.Contains(item.uid.Value)) { WearSuit(item); return; }
+            if (item.skin != 0 && SuitSkins.ContainsValue(item.skin)) return;        // the suit from a saved inventory
             var def = Base(item.info);
             int id = ChoiceOf(player, def.shortname);
             if (id == 0) return;
@@ -275,6 +276,12 @@ namespace Oxide.Plugins
                 if (p != player) p.ChatMessage(UiKit.Plain(player.displayName) + " has put your team in suits. Your other clothes are in your inventory.");
             }
             SendReply(player, dressed == 0 ? "Not in a match or while dead." : dressed + " of " + team.Count + (team.Count == 1 ? " player" : " players") + " in a suit.");
+        }
+
+        // Lobby: the standard clothes on a build plot, only for who wears nothing of his own
+        private void SuitUp(BasePlayer player)
+        {
+            if (player.inventory.containerWear.itemList.All(i => i.info.shortname.Contains("backpack"))) Suit(player);
         }
 
         private bool Suit(BasePlayer player)
@@ -471,6 +478,14 @@ namespace Oxide.Plugins
                 if (item == null || item.skin != pair.Value) problems.Add("/suit: " + pair.Key + " has skin " + item?.skin + " instead of " + pair.Value);
                 else Puts("/suit: " + pair.Key + " wears " + item.skin);
             }
+            // on a build plot: dressed when he wears nothing, own clothes stay
+            bot.inventory.Strip();
+            SuitUp(bot);
+            if (bot.inventory.containerWear.itemList.Count != Outfit.Length) problems.Add("no suit on a build plot");
+            bot.inventory.Strip();
+            ItemManager.CreateByName("hoodie", 1).MoveToContainer(bot.inventory.containerWear);
+            SuitUp(bot);
+            if (bot.inventory.containerWear.itemList.Count != 1) problems.Add("the suit replaces own clothes on a build plot");
             _choice.Remove(997);
             _waiting.Remove(997);
             bot.inventory.Strip();
