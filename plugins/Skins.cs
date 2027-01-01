@@ -8,7 +8,7 @@ using UnityEngine;
 namespace Oxide.Plugins
 {
     // Facepunch's server rules forbid handing out skins a player has not bought (facepunch.com/legal/servers, 3c).
-    // So this is a repair bench in a menu: every skin goes through Owns() when it is shown, picked and applied.
+    // So this is a repair bench in a menu: every skin goes through Owns() when it is shown, picked and applied. Only /suit does not: it wears our own workshop skin.
     [Info("Skins", "Alex", "1.0.0")]
     [Description("/skins or the button in the inventory: pick one of your own skins per item, everything you get wears it from then on")]
     public class Skins : RustPlugin
@@ -159,7 +159,7 @@ namespace Oxide.Plugins
 
         private void Apply(BasePlayer player, Item item)
         {
-            if (_suited.Contains(item.uid.Value)) { WearSuit(player, item); return; }
+            if (_suited.Contains(item.uid.Value)) { WearSuit(item); return; }
             var def = Base(item.info);
             int id = ChoiceOf(player, def.shortname);
             if (id == 0) return;
@@ -255,8 +255,9 @@ namespace Oxide.Plugins
 
         // no two of them share a body slot
         private static readonly string[] Outfit = { "movembermoustache", "santahat", "burlap.shirt", "burlap.trousers" };
-        // workshop ids of the skins "Gentleman's Shirt" and "Gentleman's Pants": worn by who owns them, everybody else gets plain burlap
-        private static readonly Dictionary<string, ulong> Gentleman = new Dictionary<string, ulong> { { "burlap.shirt", 2255869247 }, { "burlap.trousers", 2255871111 } };
+        // Our own suit from the workshop. Everybody may wear it: it is not for sale, so the rule about bought skins does not cover it.
+        // Should Facepunch ever accept and sell it, these two have to go through Owns() like all others
+        private static readonly Dictionary<string, ulong> SuitSkins = new Dictionary<string, ulong> { { "burlap.shirt", 3867675177 }, { "burlap.trousers", 3867675776 } };
         // clothes from /suit: the /skin choice stays off them. Forgotten on a reload, then the choice returns once the item is moved
         private readonly HashSet<ulong> _suited = new HashSet<ulong>();
         private const int MainSlots = 24;       // the slots after these are hidden: craft stock and ammo
@@ -293,18 +294,16 @@ namespace Oxide.Plugins
                 if (item == null) { all = false; continue; }
                 _suited.Add(item.uid.Value);        // before it moves: that is when the choice would go on
                 if (item.parent == null && !item.MoveToContainer(inv.containerWear)) { _suited.Remove(item.uid.Value); item.Remove(); all = false; continue; }
-                WearSuit(player, item);
+                WearSuit(item);
             }
             return all;
         }
 
-        private void WearSuit(BasePlayer player, Item item)
+        private void WearSuit(Item item)
         {
             ulong id;
-            Gentleman.TryGetValue(item.info.shortname, out id);
-            bool owns = id != 0 && SkinsOf(item.info).Any(s => s.Value == id && Owns(player, s));
-            if (id != 0 && !owns && !player.blueprints.steamInventory.IsLoaded) _waiting.Add(player.userID);
-            Wear(item, item.info, owns ? id : 0UL);
+            SuitSkins.TryGetValue(item.info.shortname, out id);
+            Wear(item, item.info, id);
         }
 
         // ---------- menu ----------
@@ -458,24 +457,19 @@ namespace Oxide.Plugins
             var worn = bot.inventory.containerWear.itemList.Select(i => i.info.shortname).OrderBy(x => x).ToList();
             if (!suited || !worn.SequenceEqual(Outfit.OrderBy(x => x))) problems.Add("/suit: wears " + string.Join(" ", worn));
             if (hoodie.parent != bot.inventory.containerMain) problems.Add("/suit loses the other clothes");
-            // who owns a Gentleman skin wears it, everybody else plain burlap, and a /skin choice never gets on top
-            foreach (var pair in Gentleman)
+            // everybody wears our suit, and a /skin choice never gets on top
+            foreach (var pair in SuitSkins)
             {
-                var skins = SkinsOf(ItemManager.FindItemDefinition(pair.Key));
-                var gentleman = skins.FirstOrDefault(s => s.Value == pair.Value);
-                var choice = skins.FirstOrDefault(s => s.Value != pair.Value && s.Redirect == null);
-                if (gentleman == null || choice == null) { problems.Add("/suit: no Gentleman skin or no other one for " + pair.Key); continue; }
-                Puts("/suit: " + pair.Key + " wears " + gentleman.Name + " (" + gentleman.Id + ")");
+                var choice = SkinsOf(ItemManager.FindItemDefinition(pair.Key)).FirstOrDefault(s => s.Redirect == null);
+                if (choice == null) { problems.Add("/suit: no skin to choose for " + pair.Key); continue; }
                 _choice[997] = new Dictionary<string, int> { { pair.Key, choice.Id } };
-                foreach (bool owns in new[] { true, false })
-                {
-                    _owned[997] = new Wardrobe { Items = bot.blueprints.steamInventory.Items, Until = Time.realtimeSinceStartup + 60f, Known = { [choice.Id] = true, [gentleman.Id] = owns } };
-                    bot.inventory.Strip();
-                    Suit(bot);
-                    Dress(bot);
-                    var item = bot.inventory.containerWear.itemList.FirstOrDefault(i => i.info.shortname == pair.Key);
-                    if (item == null || item.skin != (owns ? pair.Value : 0UL)) problems.Add("/suit: " + pair.Key + " has skin " + item?.skin + (owns ? " instead of Gentleman" : " instead of none"));
-                }
+                _owned[997] = new Wardrobe { Items = bot.blueprints.steamInventory.Items, Until = Time.realtimeSinceStartup + 60f, Known = { [choice.Id] = true } };
+                bot.inventory.Strip();
+                Suit(bot);
+                Dress(bot);
+                var item = bot.inventory.containerWear.itemList.FirstOrDefault(i => i.info.shortname == pair.Key);
+                if (item == null || item.skin != pair.Value) problems.Add("/suit: " + pair.Key + " has skin " + item?.skin + " instead of " + pair.Value);
+                else Puts("/suit: " + pair.Key + " wears " + item.skin);
             }
             _choice.Remove(997);
             _waiting.Remove(997);
