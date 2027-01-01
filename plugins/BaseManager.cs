@@ -58,7 +58,7 @@ namespace Oxide.Plugins
         private const uint ColourNew = 2, ColourPhase = 13, ColourUp = 1, ColourWarn = 11, ColourOld = 0; // palette: green, yellow, blue, red; 0 = plain grey sheet metal
         private const float MatchDistance = 0.2f;     // a world entity is the saved one when it stands this close
 
-        [PluginReference] private Plugin Lobby, RaidSim, AdminChatCommands, SkyControl, BuildKeys, PlotTools, Sync;
+        [PluginReference] private Plugin Lobby, RaidSim, AdminChatCommands, SkyControl, BuildKeys, PlotTools, Sync, Footprints;
 
         private int _groundMask;
         private int _constructionMask;
@@ -8295,6 +8295,7 @@ namespace Oxide.Plugins
                     else if (action == "biomes") Lobby?.Call("OpenBiomes", player);
                     else if (action == "environment") SkyControl?.Call("OpenSky", player);
                     else if (action == "keybinds") BuildKeys?.Call("OpenKeys", player);
+                    else if (action == "footprints") Footprints?.Call("OpenFootprints", player);
                     else OpenMain(player, SessionOf(player)?.Base.Name);
                     break;
                 case "phase": PhaseAction(player, action, arg); break;

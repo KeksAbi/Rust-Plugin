@@ -592,8 +592,8 @@ namespace Oxide.Plugins
 
         private static readonly string[][] BoardTabs =
         {
-            new[] { "tools", "Build tools", "wrench" }, new[] { "plot", "Plot", "flag" }, new[] { "bases", "Builds", "box" }, new[] { "modules", "Modules", "hexagon" }, new[] { "biomes", "Biomes", "map" },
-            new[] { "environment", "Environment", "sun" }, new[] { "phases", "Phases", "layers" }, new[] { "checklist", "Checklist", "circle-check" },
+            new[] { "tools", "Build tools", "wrench" }, new[] { "plot", "Plot", "flag" }, new[] { "bases", "Builds", "box" }, new[] { "modules", "Modules", "hexagon" }, new[] { "footprints", "Footprints", "layers", "new" }, new[] { "biomes", "Biomes", "map" },
+            new[] { "environment", "Environment", "sun" }, new[] { "phases", "Phases", "skip-forward" }, new[] { "checklist", "Checklist", "circle-check" },
             new[] { "keybinds", "Keybinds", "mouse" }, new[] { "base.settings", "Settings", "settings" }
         };
 
@@ -610,11 +610,13 @@ namespace Oxide.Plugins
                 bool on = tab[0] == page;
                 if (!on && !all) continue;
                 string label = tab[1].ToUpperInvariant();
-                float w = Ui.Width(label, 13) * 0.86f + 37f;
+                float w = Ui.Width(label, 12) * 0.86f + 31f;
                 string t = on ? ui.Panel(NavBar, x, 7f, w, 32f, White) : ui.Tap(NavBar, x, 7f, w, 32f, "base.ui tab " + tab[0], Board.Fill, Board.FillHover, Board.FillPressed, 0);
                 string ink = on ? Hex("#111113") : Board.Muted;
-                ui.Icon(t, tab[2], 8f, 9f, 14f, ink);
-                ui.Text(t, 27f, 0f, w - 28f, 32f, label, 13, ink, TextAnchor.MiddleLeft, Strong);
+                ui.Icon(t, tab[2], 7f, 9f, 14f, ink);
+                ui.Text(t, 24f, 0f, w - 24f, 32f, label, 12, ink, TextAnchor.MiddleLeft, Strong);
+                // a fourth word marks a new tab on its upper edge; take it out once everybody knows the tab
+                if (tab.Length > 3) ui.Text(ui.Panel(NavBar, x + w - 30f, 1f, 28f, 13f, Orange), 0f, 0f, 28f, 13f, tab[3].ToUpperInvariant(), 9, Hex("#160A02"), TextAnchor.MiddleCenter, Strong);
                 x += w + 4f;
             }
             if (Navigation.Length > 0) ui.Secondary(NavBar, BoardW - 111f, 7f, 66f, 32f, "LOBBY", "lobby.ui tab build", null, 12);

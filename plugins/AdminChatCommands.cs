@@ -366,6 +366,7 @@ namespace Oxide.Plugins
                 new[] { "/top", "leaderboard" },
                 new[] { "/skins", "pick the skins you own" },
                 new[] { "/suit", "your whole team in burlap, santa hat and moustache" },
+                new[] { "/footprints", "footprints with a gallery of whole bases, photos and descriptions" },
                 new[] { "/tfound", "minigame on your plots: hand in foundations, draw two by chance" },
                 new[] { "/help [group]", "this window" },
             } },
